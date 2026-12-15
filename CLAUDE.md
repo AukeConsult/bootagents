@@ -104,6 +104,9 @@ with one result. See README.md for the full description.
   When frozen, `env.ROOT` is the exe's folder (`.env`, `secrets.env`, `works/`). A module that is only named by a string
   (skill `runnable:`, `handlers/` auto-import) is invisible to PyInstaller, so the spec collects whole packages; a new
   top-level package or data file needs a line in `bootagents.spec`. `build/` and `dist/` are git-ignored.
+- `AGENT_INTERFACES.md` documents the agent interfaces (wire protocol, start-up arguments, the plain/llm/loop types, writing a
+  new agent, reusing the code in another project). Written by hand: update it when you change `functions.core`, `serve`,
+  the skill fields or the task/limits contract.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.

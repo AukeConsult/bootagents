@@ -342,6 +342,12 @@ To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name
 agent's exact input format is also derived from its handler's schema and shown beside `input`, and an LLM agent is told
 its `output` format in its own prompt so its answer follows it. A test runs each plain skill's handler and checks that
 every field it returns is named in `output`.
+### Agent interfaces
+
+[AGENT_INTERFACES.md](AGENT_INTERFACES.md) documents how to talk to any agent (the A2A messages, states, results and
+registry entry), how an agent process is started, what the plain, LLM and loop types each do and need, and how to write a
+new agent or reuse this code in another project.
+
 ### The skills document
 
 [SKILLS.md](SKILLS.md) is the overall skills document, written for a planning LLM (or a person) to read and use to plan
