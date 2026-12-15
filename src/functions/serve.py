@@ -1,7 +1,7 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
 import os, time, json, atexit, contextlib, collections
 import uvicorn
-from bootagents.registry import REG
+from functions.registry import REG
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor

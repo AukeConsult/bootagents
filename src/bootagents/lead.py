@@ -6,8 +6,8 @@ from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import SendMessageRequest, TaskState
-from bootagents.serve import serve, connect, consume
-from bootagents import llm
+from functions.serve import serve, connect, consume
+from functions import llm
 
 def free_port():
     with socket.socket() as s:

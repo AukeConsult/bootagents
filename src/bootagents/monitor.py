@@ -5,7 +5,7 @@ from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 
 import json
-from bootagents.registry import REG
+from functions.registry import REG
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}

@@ -1,7 +1,7 @@
-"""Tests for the offline stand-in paths of bootagents.llm (no API key, no network)."""
+"""Tests for the offline stand-in paths of functions.llm (no API key, no network)."""
 import asyncio
 import pytest
-from bootagents import llm
+from functions import llm
 
 
 @pytest.fixture(autouse=True)

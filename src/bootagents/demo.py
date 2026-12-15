@@ -4,8 +4,8 @@ goes back to that sub-agent.  bootagents-demo "request"   (answers are read from
 import asyncio, subprocess, sys, httpx, time
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
-from bootagents.serve import connect, consume
-from bootagents import llm
+from functions.serve import connect, consume
+from functions import llm
 
 DEFAULT_REQUEST = "Compare SQLite, Postgres and DuckDB for a small analytics app, and suggest which to pick."
 T0 = time.time()

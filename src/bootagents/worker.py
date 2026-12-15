@@ -4,8 +4,8 @@ import sys
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
-from bootagents.serve import serve
-from bootagents import llm
+from functions.serve import serve
+from functions import llm
 
 class Worker(AgentExecutor):
     def __init__(self, role): self.role, self.jobs = role, {}
