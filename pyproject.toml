@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bootagents"
+version = "0.1.0"
+description = "Multi-process A2A agent demo: a lead agent that spawns sub-agents on demand"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "a2a-sdk[http-server]>=1.0",
+    "anthropic",
+    "httpx",
+    "uvicorn",
+    "starlette",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+bootagents-demo = "bootagents.demo:main"
+bootagents-lead = "bootagents.lead:main"
+bootagents-worker = "bootagents.worker:main"
+bootagents-monitor = "bootagents.monitor:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

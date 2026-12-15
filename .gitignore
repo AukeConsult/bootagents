@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 registry/
 .env
+/apikeys.txt
+
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.idea/

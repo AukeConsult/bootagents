@@ -4,21 +4,27 @@ Multi-process agent demo built on the A2A protocol. A lead agent uses an LLM to 
 Each sub-agent is a new Python process. If a sub-agent needs the human, the lead pauses with `INPUT_REQUIRED`,
 relays the question, and forwards the answer back.
 
-| File | Role |
-|---|---|
-| `lead.py` | Lead agent (port 9300): plans, spawns `worker.py` processes, relays questions, merges results |
-| `worker.py` | Generic sub-agent, started as `python worker.py <role> <port>` |
-| `llm.py` | LLM helpers (planning, work, synthesis). Uses Claude if `ANTHROPIC_API_KEY` is set, else an offline stand-in |
-| `serve.py` | Helper to host an `AgentExecutor` as an A2A server, plus client helpers (`connect`, `consume`) |
-| `monitor.py` | Status page for all running agents: http://127.0.0.1:9000 |
-| `run_ask_demo.py` | Demo driver: starts monitor + lead, sends one request, answers questions from the terminal |
+## Layout
+
+```
+pyproject.toml
+src/bootagents/
+    lead.py       Lead agent (port 9300): plans, spawns worker processes, relays questions, merges results
+    worker.py     Generic sub-agent: python -m bootagents.worker <role> <port>
+    llm.py        LLM helpers (plan, work, synthesize). Claude if ANTHROPIC_API_KEY is set, else offline stand-in
+    serve.py      Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
+    registry.py   Where running agents advertise themselves (override with A2A_REGISTRY)
+    monitor.py    Status page for all running agents: http://127.0.0.1:9000
+    demo.py       Starts monitor + lead, sends one request, answers questions from the terminal
+tests/
+```
 
 ## Setup
 
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e ".[dev]"
 ```
 
 ## Run
@@ -26,7 +32,14 @@ pip install -r requirements.txt
 ```powershell
 # optional: use real Claude instead of the offline stand-in
 $env:ANTHROPIC_API_KEY = "..."
-python run_ask_demo.py "Compare SQLite, Postgres and DuckDB, and suggest which to pick."
+bootagents-demo "Compare SQLite, Postgres and DuckDB, and suggest which to pick."
 ```
 
-Open http://127.0.0.1:9000 while it runs to watch the agent processes.
+Open http://127.0.0.1:9000 while it runs to watch the agent processes. The individual agents can also be started
+with `bootagents-lead`, `bootagents-monitor` and `bootagents-worker <role> <port>`.
+
+## Test
+
+```powershell
+pytest
+```

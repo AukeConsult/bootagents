@@ -4,8 +4,8 @@ from starlette.applications import Starlette
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 
-import json, pathlib, os
-REG = pathlib.Path(os.environ.get("A2A_REGISTRY", pathlib.Path(__file__).parent / "registry"))
+import json
+from bootagents.registry import REG
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}
@@ -43,5 +43,9 @@ ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.com
 p();setInterval(p,1000)</script>"""
 
 app = Starlette(routes=[Route("/", lambda r: HTMLResponse(PAGE)), Route("/api", api)])
-if __name__ == "__main__":
+
+def main():
     uvicorn.run(app, host="127.0.0.1", port=9000, log_level="warning")
+
+if __name__ == "__main__":
+    main()

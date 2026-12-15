@@ -1,6 +1,7 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
-import os, time, json, atexit, pathlib, contextlib, collections
+import os, time, json, atexit, contextlib, collections
 import uvicorn
+from bootagents.registry import REG
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
@@ -77,11 +78,9 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False):
     routes = create_agent_card_routes(card) + create_jsonrpc_routes(handler, rpc_url="/") + [
         Route("/status", lambda r: JSONResponse(executor.status()), methods=["GET"]),
         Route("/dashboard", lambda r: HTMLResponse(PAGE), methods=["GET"])]
-    REG = pathlib.Path(os.environ.get("A2A_REGISTRY", pathlib.Path(__file__).parent / "registry"))
-
     @contextlib.asynccontextmanager
     async def lifespan(app):                      # advertise this agent so the monitor can find it
-        REG.mkdir(exist_ok=True)
+        REG.mkdir(parents=True, exist_ok=True)
         f = REG / f"{port}.json"
         f.write_text(json.dumps(dict(name=name, port=port, pid=os.getpid())))
         atexit.register(lambda: f.unlink(missing_ok=True))

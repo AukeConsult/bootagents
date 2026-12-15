@@ -1,13 +1,13 @@
+
 """You are the human. Sends one request to the lead; whenever a sub-agent needs input you are asked, and your reply
-goes back to that sub-agent.  python run_ask_demo.py "request"   (answers are read from the terminal)"""
+goes back to that sub-agent.  bootagents-demo "request"   (answers are read from the terminal)"""
 import asyncio, subprocess, sys, httpx, time
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
-from serve import connect, consume
-import llm
+from bootagents.serve import connect, consume
+from bootagents import llm
 
-REQUEST = sys.argv[1] if len(sys.argv) > 1 else \
-    "Compare SQLite, Postgres and DuckDB for a small analytics app, and suggest which to pick."
+DEFAULT_REQUEST = "Compare SQLite, Postgres and DuckDB for a small analytics app, and suggest which to pick."
 T0 = time.time()
 def log(m): print(f"[+{time.time()-T0:4.1f}s] {m}", flush=True)
 
@@ -16,8 +16,8 @@ async def ask_human(q):
     try: return (await asyncio.to_thread(input, "  your answer> ")).strip() or "no preference"
     except EOFError: return "no preference"
 
-async def main():
-    procs = [subprocess.Popen([sys.executable, f]) for f in ("monitor.py", "lead.py")]
+async def run(REQUEST):
+    procs = [subprocess.Popen([sys.executable, "-m", f"bootagents.{m}"]) for m in ("monitor", "lead")]
     try:
         async with httpx.AsyncClient() as h:
             for _ in range(60):
@@ -37,4 +37,9 @@ async def main():
         await client.close()
     finally:
         for p in procs: p.terminate()
-asyncio.run(main())
+
+def main():
+    asyncio.run(run(sys.argv[1] if len(sys.argv) > 1 else DEFAULT_REQUEST))
+
+if __name__ == "__main__":
+    main()

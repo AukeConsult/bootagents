@@ -4,8 +4,8 @@ import sys
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
-from serve import serve
-import llm
+from bootagents.serve import serve
+from bootagents import llm
 
 class Worker(AgentExecutor):
     def __init__(self, role): self.role, self.jobs = role, {}
@@ -27,6 +27,9 @@ class Worker(AgentExecutor):
         await up.complete()
     async def cancel(self, context, event_queue): pass
 
-if __name__ == "__main__":
+def main():
     role, port = sys.argv[1], int(sys.argv[2])
     serve(f"sub-{role}", f"Sub-agent: {role}", port, Worker(role), "work", f"Does {role} work")
+
+if __name__ == "__main__":
+    main()
