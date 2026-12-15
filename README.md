@@ -144,6 +144,9 @@ http://127.0.0.1:9000, then:
    Markdown (every entry is a quoted block, so an agent's text cannot break its structure), and **clear** starts a new
    one (a result that arrives after a clear is not added to it).
 
+A banner at the top of the page says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
+with canned text, because `ANTHROPIC_API_KEY` was not set when they started) or green "LIVE Claude" with the model.
+
 Below that is the agent tree, with each agent's status and recent log lines. The runs and the document live in memory in
 the monitor process, so they are gone when the server stops, and only the last 20 runs are kept.
 

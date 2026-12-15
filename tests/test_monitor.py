@@ -123,6 +123,25 @@ def test_answering_an_unknown_or_idle_run_is_refused(client, registry):
 
 # ---------------------------------------------------------------- real agents behind the page
 
+def test_the_page_has_the_mode_banner(client):
+    page = client.get("/").text
+    assert "<div id=mode></div>" in page and "OFFLINE stand-in" in page and "LIVE Claude" in page
+
+
+def test_an_agent_without_an_api_key_reports_that_it_is_offline(client, registry):
+    with agent(Worker, "critic", registry) as port:
+        entry = next(e for e in client.get("/api").json() if e["port"] == port)
+    assert entry["live"] is False and entry["model"] is None and entry["up"] is True
+
+
+def test_an_agent_with_an_api_key_reports_that_it_is_live_and_which_model(client, registry, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-not-a-real-key")       # nothing calls Claude until a task arrives
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-test-model")
+    with agent(Worker, "critic", registry) as port:
+        entry = next(e for e in client.get("/api").json() if e["port"] == port)
+    assert entry["live"] is True and entry["model"] == "claude-test-model"
+
+
 def test_the_page_has_the_document_section(client):
     page = client.get("/").text
     assert "<h1>Document" in page and "api/document.md" in page and "api/document" in page and "id=clr" in page

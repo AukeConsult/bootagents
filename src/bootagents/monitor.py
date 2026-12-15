@@ -133,7 +133,10 @@ button{padding:4px 14px;cursor:pointer}pre.out{background:#f4f4f4;padding:8px;bo
 .ask{margin-top:8px;padding:8px;background:#fff7e6;border-radius:6px}.ask input{width:60%}#msg{color:#c33;margin-left:8px}
 .din,.dout{border-left:4px solid #48c;padding:4px 12px;margin:10px 0;background:#f4f9ff}.dout{border-color:#1a9;background:#f3fbf8}
 .dout.dfail{border-color:#c33;background:#fff5f5}.din pre,.dout pre{margin:4px 0 0;font:13px ui-monospace,monospace;white-space:pre-wrap}
-h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px}summary{cursor:pointer;color:#777;font-size:13px}</style>
+h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px}summary{cursor:pointer;color:#777;font-size:13px}
+#mode{max-width:820px;box-sizing:border-box;padding:8px 14px;border-radius:8px;margin-bottom:14px}#mode:empty{display:none}
+#mode.off{background:#fff3cd;border:1px solid #e6c200;color:#6b5200}#mode.on{background:#e6f6f1;border:1px solid #1a9;color:#0b5a49}</style>
+<div id=mode></div>
 <h1>Send a task</h1>
 <form id=sendform class=c style="max-width:820px;box-sizing:border-box">
 <select id=who></select> <small id=hint></small>
@@ -153,7 +156,11 @@ if(t.some(s=>String(s.port)===cur))who.value=cur;else{const l=t.find(s=>s.name==
 const s=agents.find(x=>String(x.port)===who.value);
 hint.textContent=s&&s.input?`Input: ${s.input} Output: ${s.output}`:''}
 who.onchange=targets;
-async function p(){agents=await (await fetch('api')).json();targets();
+function banner(){const ls=agents.filter(s=>s.up&&!s.parent_port&&s.kind!=='plain'&&typeof s.live==='boolean'),off=ls.filter(s=>!s.live);
+if(off.length){mode.className='off';mode.textContent=`OFFLINE stand-in: ${off.map(s=>s.name).join(', ')} reply with canned text, not real answers. Set ANTHROPIC_API_KEY and restart the server to use Claude.`}
+else if(ls.length){mode.className='on';mode.textContent=`LIVE Claude · ${ls[0].model}`}
+else{mode.className='';mode.textContent=''}}
+async function p(){agents=await (await fetch('api')).json();targets();banner();
 g.innerHTML=agents.map(s=>`<div class=c style="margin-left:${(s.depth||0)*28}px"><h3><span class="d ${!s.up?'down':s.active?'busy':'up'}"></span>${e(s.name)}<small>${e(s.kind||'')}</small></h3>
 <small>${s.up?`pid ${s.pid} · :${s.port} · up ${s.uptime_s}s · <a href="http://127.0.0.1:${s.port}/dashboard">detail</a>`:`:${s.port} · not responding`}</small>
 ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.completed}</b> · errors <b>${s.errors}</b></div>

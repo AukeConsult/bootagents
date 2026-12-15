@@ -28,6 +28,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import TaskState
 import skills
+from functions import llm
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
 from functions.task import MAX_AGENTS, Task, parent_id_of
@@ -107,7 +108,8 @@ class Agent(Runnable, AgentExecutor):
     def run(self):
         s = skills.get(self.role)
         serve(self.role, s.description, self.port, self, "work", s.description,
-              meta=dict(role=self.role, kind=s.kind, depth=self.depth, parent_port=self.parent_port))
+              meta=dict(role=self.role, kind=s.kind, depth=self.depth, parent_port=self.parent_port,
+                        live=llm.LIVE, model=llm.MODEL if llm.LIVE else None))   # the monitor page shows the mode
 
     # ---- logging: lines are kept by Runnable.log/record and sent to the caller as status updates
     async def send(self, up, line: str):
