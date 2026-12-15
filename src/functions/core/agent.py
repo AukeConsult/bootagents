@@ -1,0 +1,167 @@
+"""The standard agent. Every agent process follows the same lifecycle (Agent), whatever its type:
+
+  1. INTAKE   It is handed a task by its caller (another agent, or the human): a task id, and instructions, which are
+              its role's skill plus the task text. The caller's task id, if any, arrives in the message metadata.
+  2. RUN      It works on the task and sends log lines back to its caller as status updates. It may ask the human a
+              question (the task pauses with INPUT_REQUIRED and resumes with the answer).
+  3. SPAWN    Loop agents may delegate: start sub-agents (new processes, bounded by functions.task limits), forward
+              their logs and questions upward, and wait for all their results.
+  4. FINISH   It sends one result back to its caller, then stops any sub-agents it started.
+
+This module holds the base class Agent and what all types share (Job, Done, Pause, Result). The three types are
+base classes of their own, each in its own module, and differ only in how they RUN (the work() method):
+
+  plain_agent.PlainAgent  no LLM: runs one Python function from the tools registry on the task text (read or update a
+                          database, process the input, ...) and returns what it returns.
+  llm_agent.LLMAgent      an LLM conversation with tools: the model may call the tools its skill lists (and ask the
+                          human), the agent runs them and feeds back the results, until the model answers.
+  loop_agent.LoopAgent    an LLMAgent that can also call spawn_subagents. The children's results come back as the tool
+                          result and the loop continues, so it may delegate again or answer.
+
+The process basics (context flags, log buffer, starting and stopping child processes, the parent watch) come from
+Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill names (`runnable:`)."""
+import asyncio, traceback
+from abc import abstractmethod
+from dataclasses import dataclass
+from a2a.server.agent_execution import AgentExecutor
+from a2a.server.tasks import TaskUpdater
+from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
+from a2a.types import TaskState
+import skills
+from functions.core.runnable import Runnable, wait_for_http
+from functions.serve import serve
+from functions.task import MAX_AGENTS, Task, parent_id_of
+
+
+async def wait_for_card(port: int, proc=None, timeout: float = 30.0) -> None:
+    """Wait until the agent on this port serves its A2A agent card."""
+    await wait_for_http(f"http://127.0.0.1:{port}/.well-known/agent-card.json", proc, timeout)
+
+
+@dataclass
+class Done:
+    """work() result: the agent has its final answer."""
+    text: str
+
+@dataclass
+class Pause:
+    """work() result: the agent needs the human. `who` says whose answer resumes it: ("self", None) or ("child", role)."""
+    text: str
+    who: tuple
+
+@dataclass
+class Result:
+    """The outcome of one tool call, as fed back to the model."""
+    text: str
+    error: bool = False
+
+
+class Job:
+    """Everything that must survive between execute() calls while the agent waits for the human."""
+    def __init__(self, task: Task):
+        self.task = task
+        self.asking = None                     # ("self", None) or ("child", role): whose answer we are waiting for
+        self.pending_answer = None             # the human's answer to this agent's own question, until it is used
+        # the LLM conversation (llm and loop agents)
+        self.messages = [{"role": "user", "content": task.text}]
+        self.queue = []                        # tool calls from the last model turn that still have to run
+        self.tool_results = []                 # results of the calls that already ran, for the next model turn
+        self.steps = self.asks = 0
+        # delegation (loop agents)
+        self.left = task.budget                # sub-agents this job may still start (itself and below)
+        self.spawn_id = None                   # the tool call whose sub-agents are running
+        self.subtasks, self.results = [], {}   # that round's sub-agents, and their results by role
+        self.procs, self.bg = [], []
+        self.events = asyncio.Queue()          # ("log"|"ask"|"done"|"fail", role, text) from the sub-agent coroutines
+        self.waiting = []                      # sub-agent questions not yet relayed upward
+        self.answers = {}                      # role -> Future resolved with the answer for that sub-agent
+
+
+class Agent(Runnable, AgentExecutor):
+    default_role: str | None = None            # subclasses may let the role and port be omitted on the command line
+    default_port: int | None = None
+
+    def __init__(self, role, port, depth=0, budget=MAX_AGENTS, parent_port=None):
+        super().__init__()
+        self.role, self.port, self.depth, self.budget, self.parent_port = role, port, depth, budget, parent_port
+        self.jobs: dict[str, Job] = {}
+
+    @property
+    def label(self) -> str:
+        return self.role
+
+    @abstractmethod
+    async def work(self, job: Job, up) -> "Done | Pause":
+        """Run (or continue) the task. Called again after a Pause once the human has answered."""
+
+    # ---- process entry
+    @classmethod
+    def from_argv(cls, argv):
+        p = cls.context_parser()
+        p.add_argument("role", nargs="?", default=cls.default_role)
+        p.add_argument("port", nargs="?", type=int, default=cls.default_port)
+        a = p.parse_args(argv)
+        if a.role is None or a.port is None: p.error("role and port are required")
+        return cls(a.role, a.port, a.depth, a.budget, a.parent_port)
+
+    def run(self):
+        s = skills.get(self.role)
+        serve(self.role, s.description, self.port, self, "work", s.description,
+              meta=dict(role=self.role, kind=s.kind, depth=self.depth, parent_port=self.parent_port))
+
+    # ---- logging: lines are kept by Runnable.log/record and sent to the caller as status updates
+    async def send(self, up, line: str):
+        await up.update_status(TaskState.TASK_STATE_WORKING, message=new_text_message(line))
+
+    async def say(self, up, text: str):
+        await self.send(up, self.log(text))
+
+    # ---- the lifecycle
+    async def execute(self, context, event_queue):
+        tid = context.task_id
+        up = TaskUpdater(event_queue, tid, context.context_id)
+        try:
+            job = self.jobs.get(tid)
+            if job is None:                                              # 1. INTAKE: a new task
+                await event_queue.enqueue_event(new_task_from_user_message(context.message))
+                task = Task(tid, context.get_user_input(), self.role, self.depth, self.budget, parent_id_of(context.message))
+                job = self.jobs[tid] = Job(task)
+                origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
+                await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
+            else:                                                        # resumed: the human answered
+                self.deliver_answer(job, context.get_user_input())
+            await self.drive(job, up)
+        except Exception as e:                       # report the failure through the task state, so the caller sees it
+            traceback.print_exc()
+            self.cleanup(tid)
+            await up.failed(new_text_message(f"{self.role} failed: {e!r}"))
+
+    def deliver_answer(self, job: Job, answer: str):
+        who, job.asking = job.asking, None
+        if who is None: return
+        kind, ref = who
+        if kind == "self": job.pending_answer = answer
+        else: job.answers[ref].set_result(answer)
+
+    async def drive(self, job: Job, up):
+        outcome = await self.work(job, up)                               # 2. RUN (and 3. SPAWN, for loop agents)
+        if isinstance(outcome, Pause):
+            job.asking = outcome.who
+            if outcome.who[0] == "self": await self.say(up, f"needs input: {outcome.text}")
+            await up.requires_input(new_text_message(outcome.text))     # pause; the task stays open
+            return                                                       # the framework re-calls execute() on the reply
+        await self.finish(job, up, outcome.text)                         # 4. FINISH
+
+    async def finish(self, job: Job, up, text: str):
+        await self.say(up, "finished")
+        await up.add_artifact([new_text_part(text)], name=f"{self.role} result")
+        await up.complete()
+        self.cleanup(job.task.id)
+
+    def cleanup(self, tid: str):
+        job = self.jobs.pop(tid, None)
+        if job:
+            for t in job.bg: t.cancel()
+            self.stop(job.procs)
+
+    async def cancel(self, context, event_queue): self.cleanup(context.task_id)

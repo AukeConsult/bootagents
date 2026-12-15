@@ -1,0 +1,87 @@
+"""Type 3, LoopAgent: an LLM loop that can start sub-agents."""
+import asyncio
+from a2a.helpers import new_text_message
+from a2a.types import SendMessageRequest, TaskState
+import skills
+from functions import llm
+from functions.core.agent import Job, Pause, Result, wait_for_card
+from functions.core.llm_agent import LLMAgent
+from functions.core.runnable import Runnable, free_port, resolve_runnable
+from functions.serve import connect, consume
+from functions.task import MAX_CHILDREN, MAX_DEPTH, split_budget, spawn_cost, with_parent
+
+
+class LoopAgent(LLMAgent):
+    """Base class of every loop agent: an LLMAgent that can also start sub-agents (the spawn_subagents tool). Each
+    spawn call runs a round: start the children, forward their logs and questions upward, wait for all results, return
+    them to the model, which may then delegate again or answer. Which code starts for a sub-agent is up to its role: the
+    skill names the runnable (see runnable_for)."""
+    max_steps = 8
+
+    def runnable_for(self, role: str) -> type[Runnable]:
+        """The runnable to start for a sub-agent of this role: the one its skill names (`runnable:`). It is started as
+        `python -m <module> <role> <port> --depth --budget --parent-port`."""
+        return resolve_runnable(skills.get(role).runnable)
+
+    def extra_tools(self, job):
+        return [llm.spawn_tool()] if self.depth < MAX_DEPTH and job.left >= 1 else []
+
+    async def run_call(self, job, up, call):
+        if call.name != llm.SPAWN:
+            return await super().run_call(job, up, call)
+        if job.spawn_id != call.id:                                      # a new round
+            subtasks = llm.unique_roles(call.input.get("subagents", [])[:MAX_CHILDREN])
+            if not subtasks or self.depth >= MAX_DEPTH or job.left < 1:
+                return Result("cannot start sub-agents: depth or budget exhausted", error=True)
+            await self.start_round(job, up, call.id, subtasks)
+        while len(job.results) < len(job.subtasks):
+            if job.asking is None and job.waiting:                       # relay the next sub-agent question upward
+                role, q = job.waiting.pop(0)
+                return Pause(f"[{role}] asks: {q}", ("child", role))
+            kind, role, text = await job.events.get()
+            if kind == "log": await self.send(up, self.record(text))     # a sub-agent's log line, forwarded verbatim
+            elif kind == "ask": job.waiting.append((role, text))
+            elif kind == "fail": raise RuntimeError(f"{role} failed: {text}")
+            else: job.results[role] = text
+        report = "\n\n".join(f"## {role}\n{text}" for role, text in job.results.items())
+        self.end_round(job)
+        return Result(report)
+
+    async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict]):
+        n, child_budget = split_budget(job.left, len(subtasks))
+        job.left -= spawn_cost(n, child_budget, self.depth + 1)
+        job.spawn_id, job.subtasks, job.results = call_id, subtasks[:n], {}
+        await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
+        ports = [free_port() for _ in job.subtasks]
+        for s, p in zip(job.subtasks, ports):
+            job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], port=p, budget=child_budget))
+        await asyncio.gather(*[wait_for_card(p, proc) for p, proc in zip(ports, job.procs)])
+        job.bg = [asyncio.create_task(self.run_child(job, s, p)) for s, p in zip(job.subtasks, ports)]
+
+    def end_round(self, job: Job):
+        for t in job.bg: t.cancel()
+        self.stop(job.procs)
+        job.procs, job.bg, job.subtasks, job.results, job.spawn_id = [], [], [], {}, None
+
+    async def run_child(self, job: Job, s: dict, port: int):
+        """Talk to one sub-agent: forward its logs, park its questions until the answer arrives, collect its result."""
+        role = s["role"]
+        def on_status(state, text):
+            if text and state == TaskState.TASK_STATE_WORKING: job.events.put_nowait(("log", role, text))
+        try:
+            client = await connect(f"http://127.0.0.1:{port}")
+            msg = with_parent(new_text_message(s["task"], role=1), job.task.id)
+            while True:
+                r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
+                if r["state"] == TaskState.TASK_STATE_INPUT_REQUIRED:
+                    fut = asyncio.get_running_loop().create_future(); job.answers[role] = fut
+                    await job.events.put(("ask", role, r["text"]))
+                    answer = await fut
+                    msg = new_text_message(answer, role=1, task_id=r["task_id"], context_id=r["context_id"])
+                    continue
+                if r["state"] != TaskState.TASK_STATE_COMPLETED:
+                    await job.events.put(("fail", role, r["text"] or f"ended in state {r['state']}")); break
+                await job.events.put(("done", role, "\n".join(r["artifacts"]) or r["text"])); break
+            await client.close()
+        except Exception as e:
+            await job.events.put(("fail", role, repr(e)))

@@ -1,5 +1,6 @@
 ---
 name: summarizer
+runnable: bootagents.worker:Worker
 description: Condenses supplied material into a short, faithful summary.
 use_when: there is a document, thread or set of findings to boil down for a reader.
 avoid_when: the source material does not exist yet, or new facts or opinions are needed.

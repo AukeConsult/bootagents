@@ -1,5 +1,6 @@
 ---
 name: fact_checker
+runnable: bootagents.worker:Worker
 description: Verifies specific claims and flags those that are wrong, outdated or unsupported.
 use_when: statements, numbers or sources need to be checked before they are relied on.
 avoid_when: there are no concrete claims to verify, or the goal is to gather new information.

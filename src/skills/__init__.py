@@ -1,8 +1,12 @@
 """Catalog of agent skills: one markdown file per agent role, next to this module.
 
 Each file starts with a small frontmatter block that tells the planning model when to pick the role, followed by the
-instructions the agent itself runs under. Required: name, description, use_when, avoid_when, asks_user. Optional:
+instructions the agent itself runs under. Required: name, description, use_when, avoid_when, asks_user, runnable.
+Optional:
 
+  runnable  module.path:Class  the runnable (code) started for this role, e.g. bootagents.worker:Worker; a loop agent
+            that picks the role starts exactly this, as `python -m module.path role port ...` (required, so the
+            planner always knows what code a role runs; see functions.core.runnable.resolve_runnable)
   kind      plain | llm | loop   (default llm)
               plain: runs a Python function, no LLM (needs `handler`)
               llm:   one LLM conversation, optionally with tools (`tools`)
@@ -17,7 +21,8 @@ from dataclasses import dataclass
 from importlib import resources
 
 FALLBACK = "generalist"
-FIELDS = ("name", "description", "use_when", "avoid_when", "asks_user")
+FIELDS = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable")
+PATH = r"[\w.]+:\w+"                # module.path:Name, for runnable and handler
 KINDS = ("plain", "llm", "loop")
 KIND_LABEL = {"plain": "plain: Python function, no LLM", "llm": "llm", "loop": "llm loop: can start sub-agents"}
 
@@ -29,6 +34,7 @@ class Skill:
     use_when: str
     avoid_when: str
     asks_user: str
+    runnable: str                   # "module.path:Class": the runnable started for this role
     instructions: str
     spawnable: bool = True          # False for roles that only run as a root agent (the planner never picks them)
     kind: str = "llm"
@@ -53,8 +59,10 @@ def parse(text: str) -> Skill:
     tools = tuple(t.strip() for t in meta.get("tools", "").split(",") if t.strip())
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    if not re.fullmatch(PATH, meta["runnable"]):
+        raise ValueError("runnable must look like module.path:Class")
     if kind == "plain":
-        if not re.fullmatch(r"[\w.]+:\w+", handler):
+        if not re.fullmatch(PATH, handler):
             raise ValueError("a plain skill needs handler: module.path:function")
         if tools:
             raise ValueError("a plain skill runs one handler and takes no tools")
@@ -96,7 +104,8 @@ def get(role: str) -> Skill:
 
 def catalog_text() -> str:
     """Compact catalog of the spawnable roles, for the prompt of an agent that may start sub-agents."""
-    return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}]: {s.description} Use when: {s.use_when} Avoid when: {s.avoid_when}"
+    return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}; starts {s.runnable}]: {s.description} "
+                     f"Use when: {s.use_when} Avoid when: {s.avoid_when}"
                      for s in load().values() if s.spawnable)
 
 
@@ -107,7 +116,7 @@ def catalog_markdown() -> str:
            "instructions shown (a plain agent runs its handler instead).", ""]
     for s in load().values():
         out += [f"## {s.name}", "", s.description, "",
-                f"- **Kind:** {KIND_LABEL[s.kind]}"]
+                f"- **Kind:** {KIND_LABEL[s.kind]}", f"- **Runnable:** `{s.runnable}`"]
         if s.handler: out.append(f"- **Handler:** `{s.handler}`")
         if s.tools: out.append(f"- **Tools:** {', '.join(s.tools)}")
         out += [f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}",

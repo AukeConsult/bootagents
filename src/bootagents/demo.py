@@ -3,7 +3,7 @@ goes back to that sub-agent.  bootagents-demo "request"   (answers are read from
 import asyncio, httpx, time
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
-from functions.runnable import Runnable
+from functions.core.runnable import Runnable
 from functions.serve import connect, consume
 from functions import llm
 from bootagents.lead import Lead

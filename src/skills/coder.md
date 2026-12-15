@@ -1,5 +1,6 @@
 ---
 name: coder
+runnable: bootagents.worker:Worker
 description: Writes or reviews small pieces of code, queries and technical designs.
 use_when: the request needs a snippet, a query, a script outline, or a technical design or review.
 avoid_when: the task is non-technical, or needs a large multi-file build.

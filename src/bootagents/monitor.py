@@ -6,7 +6,7 @@ from starlette.routing import Route
 
 import json
 from functions.registry import REG
-from functions.runnable import Runnable
+from functions.core.runnable import Runnable
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}

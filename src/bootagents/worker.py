@@ -2,10 +2,12 @@
     python -m bootagents.worker <role> <port> [--depth N] [--budget N] [--parent-port P]
 It reads the role's `kind` from the skill catalog (src/skills) and runs as that type of agent:
 plain (a Python function, no LLM), llm (an LLM conversation with tools) or loop (an LLM loop that can start sub-agents).
-The lifecycle and the three types live in functions.agent."""
+The lifecycle (Agent) and the three base classes (PlainAgent, LLMAgent, LoopAgent) live in functions.core."""
 import skills
-from functions.agent import LLMAgent, LoopAgent, PlainAgent
-from functions.runnable import Runnable
+from functions.core.llm_agent import LLMAgent
+from functions.core.loop_agent import LoopAgent
+from functions.core.plain_agent import PlainAgent
+from functions.core.runnable import Runnable
 
 
 class Worker(Runnable):
@@ -15,7 +17,7 @@ class Worker(Runnable):
 
     @classmethod
     def agent_class(cls, kind: str):
-        return {"plain": PlainAgent, "llm": LLMAgent, "loop": WorkerLoop}[kind]
+        return {"plain": PlainAgent, "llm": LLMAgent, "loop": LoopAgent}[kind]
 
     @classmethod
     def from_argv(cls, argv):
@@ -28,10 +30,6 @@ class Worker(Runnable):
 
     def run(self):        # never called: from_argv returns the agent itself, not a Worker
         raise NotImplementedError
-
-
-class WorkerLoop(LoopAgent):
-    def child_runnable(self): return Worker       # sub-agents are started as more Workers
 
 
 main = Worker.main

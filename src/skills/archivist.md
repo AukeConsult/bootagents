@@ -1,5 +1,6 @@
 ---
 name: archivist
+runnable: bootagents.worker:Worker
 kind: llm
 tools: note_add, note_update, note_search, note_list
 description: Answers questions about the stored notes and records or corrects notes, using the notes database tools.

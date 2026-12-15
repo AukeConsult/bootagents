@@ -1,5 +1,6 @@
 ---
 name: critic
+runnable: bootagents.worker:Worker
 description: Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design.
 use_when: a proposal or conclusion should be stress-tested, or the risks of an approach are worth spelling out.
 avoid_when: there is nothing to critique yet, or the user wants options generated rather than judged.

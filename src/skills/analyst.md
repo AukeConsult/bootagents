@@ -1,5 +1,6 @@
 ---
 name: analyst
+runnable: bootagents.worker:Worker
 description: Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation.
 use_when: there are several candidates to compare, or a decision must be made from known facts.
 avoid_when: the facts still have to be found first, or only a summary or a piece of writing is needed.

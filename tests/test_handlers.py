@@ -1,7 +1,7 @@
 """Tests for the example handlers: a SQLite notes database (read and update) and a pure-Python function."""
 import sqlite3
 import pytest
-from handlers import notes, text
+from handlers import dummy, notes, text
 
 
 @pytest.fixture(autouse=True)
@@ -48,6 +48,10 @@ def test_search_cannot_be_used_to_inject_sql():
     notes.note_add("keep me")
     notes.note_search("'; DROP TABLE notes; --")
     assert len(notes.note_list()) == 1
+
+
+def test_dummy_echo_returns_the_input_and_its_length():
+    assert dummy.dummy_echo("abc") == {"echo": "abc", "length": 3}
 
 
 def test_word_stats_processes_its_input():

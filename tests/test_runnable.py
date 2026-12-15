@@ -1,8 +1,8 @@
-"""Tests for functions.runnable.Runnable and the runnables built on it."""
+"""Tests for functions.core.runnable.Runnable and the runnables built on it."""
 import sys
 import pytest
-from functions import runnable
-from functions.runnable import Runnable
+from functions.core import runnable
+from functions.core.runnable import Runnable
 
 
 class Echo(Runnable):

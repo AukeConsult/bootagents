@@ -1,18 +1,38 @@
-"""Tests for the three agent types and the standard lifecycle (functions.agent): in-process tests of each type's
+"""Tests for the three agent types and the standard lifecycle (functions.core.agent): in-process tests of each type's
 work loop, and real multi-process runs through the offline stand-in."""
 import asyncio, json, subprocess, sys, time
 import pytest
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
+from bootagents.dummy import Dummy
 from bootagents.lead import Lead
 from bootagents.monitor import tree_order
-from bootagents.worker import Worker, WorkerLoop
+from bootagents.worker import Worker
 from functions import llm
-from functions.agent import Done, LLMAgent, LoopAgent, Job, Pause, PlainAgent, wait_for_card
-from functions.runnable import free_port
+from functions.core.agent import Agent, Done, Job, Pause, wait_for_card
+from functions.core.llm_agent import LLMAgent
+from functions.core.loop_agent import LoopAgent
+from functions.core.plain_agent import PlainAgent
+from functions.core.runnable import Runnable
+from functions.core.runnable import free_port
 from functions.serve import connect, consume
 from functions.task import MAX_DEPTH, Task
 from handlers import notes
+
+
+# ---------------------------------------------------------------- the base classes
+
+def test_agent_types_are_base_classes_in_one_hierarchy():
+    assert issubclass(Agent, Runnable)
+    assert issubclass(PlainAgent, Agent) and issubclass(LLMAgent, Agent)
+    assert issubclass(LoopAgent, LLMAgent) and not issubclass(LoopAgent, PlainAgent)
+    with pytest.raises(TypeError):                                  # Agent leaves work() to the types
+        Agent("critic", 9400)
+
+
+def test_each_type_lives_in_its_own_core_module():
+    assert (Agent.__module__, PlainAgent.__module__, LLMAgent.__module__, LoopAgent.__module__) == (
+        "functions.core.agent", "functions.core.plain_agent", "functions.core.llm_agent", "functions.core.loop_agent")
 
 
 # ---------------------------------------------------------------- the worker factory
@@ -20,12 +40,12 @@ from handlers import notes
 def test_worker_builds_the_agent_type_of_the_role():
     assert type(Worker.from_argv(["word_counter", "9400"])) is PlainAgent
     assert type(Worker.from_argv(["critic", "9400"])) is LLMAgent
-    assert type(Worker.from_argv(["generalist", "9400"])) is WorkerLoop
-    assert type(Worker.from_argv(["lead", "9400"])) is WorkerLoop
+    assert type(Worker.from_argv(["generalist", "9400"])) is LoopAgent
+    assert type(Worker.from_argv(["lead", "9400"])) is LoopAgent
 
 
 def test_unknown_roles_run_as_the_fallback_generalist():
-    assert type(Worker.from_argv(["worker1", "9400"])) is WorkerLoop
+    assert type(Worker.from_argv(["worker1", "9400"])) is LoopAgent
 
 
 def test_worker_from_argv_reads_process_context():
@@ -43,9 +63,11 @@ def test_lead_defaults_to_the_lead_role_on_9300():
     assert (lead.role, lead.port, lead.depth) == ("lead", 9300, 0) and isinstance(lead, LoopAgent)
 
 
-def test_sub_agents_are_started_as_workers():
-    assert Lead.from_argv([]).child_runnable() is Worker
-    assert Worker.from_argv(["generalist", "9400"]).child_runnable() is Worker
+def test_a_loop_agent_starts_the_runnable_each_role_names():
+    loop = Lead.from_argv([])
+    assert loop.runnable_for("critic") is Worker and loop.runnable_for("word_counter") is Worker
+    assert loop.runnable_for("dummy") is Dummy and loop.runnable_for("lead") is Lead
+    assert loop.runnable_for("critic_2") is Worker and loop.runnable_for("worker1") is Worker     # via the fallback role
 
 
 def test_agent_logs_under_its_role_and_depth():
@@ -70,7 +92,6 @@ class FakeUp:
 
 class FakeLoop(LoopAgent):
     """A loop agent whose sub-agents are simulated: each finishes at once with 'result of <task>'."""
-    def child_runnable(self): return Worker
     async def start_round(self, job, up, call_id, subtasks):
         job.spawn_id, job.subtasks, job.results = call_id, subtasks, {}
         for s in subtasks: job.events.put_nowait(("done", s["role"], f"result of {s['task']}"))
@@ -203,10 +224,42 @@ def test_loop_agent_can_delegate_more_than_once_before_answering(monkeypatch):
     assert len(seen) == 3
 
 
-def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkeypatch):
-    from functions import agent as agent_module
+def test_start_round_starts_the_runnable_of_each_role(monkeypatch):
+    from functions.core import loop_agent
     async def no_wait(*a, **k): pass
-    monkeypatch.setattr(agent_module, "wait_for_card", no_wait)
+    monkeypatch.setattr(loop_agent, "wait_for_card", no_wait)
+    started = []
+
+    class Real(FakeLoop):
+        start_round = LoopAgent.start_round
+        def spawn_child(self, cls, *args, port, budget):
+            started.append((cls, args))
+            return type("P", (), {"terminate": lambda s: None, "wait": lambda s, timeout=None: None})()
+        async def run_child(self, job, s, port): pass
+
+    async def go():
+        agent, job = Real("lead", 9300), job_for("lead")
+        await agent.start_round(job, FakeUp(), "c1", [{"role": "critic", "task": "a"}, {"role": "dummy", "task": "b"},
+                                                      {"role": "worker1", "task": "c"}])
+        agent.end_round(job)
+    asyncio.run(go())
+    assert started == [(Worker, ("critic",)), (Dummy, ("dummy",)), (Worker, ("worker1",))]
+
+
+def test_an_unimportable_runnable_in_a_skill_is_reported_clearly():
+    from functions.core.runnable import resolve_runnable
+    with pytest.raises(ValueError, match="cannot import 'no.such.module'"):
+        resolve_runnable("no.such.module:Thing")
+    with pytest.raises(ValueError, match="not a Runnable subclass"):
+        resolve_runnable("bootagents.worker:skills")
+    with pytest.raises(ValueError, match="not a Runnable subclass"):
+        resolve_runnable("json:JSONDecoder")
+
+
+def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkeypatch):
+    from functions.core import loop_agent
+    async def no_wait(*a, **k): pass
+    monkeypatch.setattr(loop_agent, "wait_for_card", no_wait)
 
     class Proc:
         def terminate(self): pass
@@ -273,13 +326,13 @@ def test_a_spawn_call_at_max_depth_is_refused_not_obeyed(monkeypatch):
 
 # ---------------------------------------------------------------- real processes, offline stand-in
 
-def run_agent(role, task, tmp_path, monkeypatch, timeout=120):
+def run_agent(role, task, tmp_path, monkeypatch, timeout=120, runnable=Worker):
     """Start a real agent process (offline: children inherit this environment), send it a task, return (result, log)."""
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     monkeypatch.setenv("BOOTAGENTS_DB", str(tmp_path / "notes.db"))
     port, lines = free_port(), []
-    proc = Worker.popen(role, port)
+    proc = runnable.popen(role, port)
 
     async def go():
         await wait_for_card(port)
@@ -300,6 +353,19 @@ def test_plain_agent_process_runs_its_function_with_no_llm(tmp_path, monkeypatch
     assert r["state"] == TaskState.TASK_STATE_COMPLETED
     assert json.loads("\n".join(r["artifacts"])) == {"words": 5, "sentences": 2, "longest_word": "three"}
     assert any("[word_counter] running handlers.text:word_stats" in l for l in lines)
+
+
+def test_dummy_is_a_top_level_plain_agent():
+    d = Dummy.from_argv([])
+    assert isinstance(d, PlainAgent) and (d.role, d.port, d.depth) == ("dummy", 9400, 0)
+    assert Dummy.from_argv(["dummy", "9500"]).port == 9500
+
+
+def test_dummy_process_echoes_its_task_with_no_llm(tmp_path, monkeypatch):
+    r, lines = run_agent("dummy", "hello there", tmp_path, monkeypatch, runnable=Dummy)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    assert json.loads("\n".join(r["artifacts"])) == {"echo": "hello there", "length": 11}
+    assert any("[dummy] running handlers.dummy:dummy_echo" in l for l in lines)
 
 
 def test_plain_agent_process_updates_the_database_and_returns_the_row(tmp_path, monkeypatch):
@@ -340,17 +406,28 @@ def test_a_loop_agent_can_start_a_plain_agent_as_a_sub_agent(tmp_path, monkeypat
     assert any(l.startswith("    [word_counter] running handlers.text:word_stats") for l in lines)
 
 
+def test_a_loop_agent_starts_a_sub_agent_from_a_different_runnable(tmp_path, monkeypatch):
+    """The 'dummy' role names bootagents.dummy:Dummy, so the lead starts that code (not a Worker) for it."""
+    request = "Review the draft and then check both [delegate: dummy -> hello there | word_counter -> One two three.]"
+    r, lines = run_agent("lead", request, tmp_path, monkeypatch)       # lead -> worker2 -> dummy and word_counter
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    result = "\n".join(r["artifacts"])
+    assert '"echo": "hello there"' in result and '"words": 3' in result
+    assert any(l.startswith("    [dummy] running handlers.dummy:dummy_echo") for l in lines)
+
+
 # A lead whose sub-agent processes die on startup (run with `python -c`).
 BAD_LEAD = """
 import subprocess, sys
-from bootagents.worker import Worker, WorkerLoop
-from functions.runnable import Runnable
+from bootagents.worker import Worker
+from functions.core.loop_agent import LoopAgent
+from functions.core.runnable import Runnable
 class Broken(Runnable):
     def run(self): pass
     @classmethod
     def popen(cls, *a): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
-class BadLoop(WorkerLoop):
-    def child_runnable(self): return Broken
+class BadLoop(LoopAgent):
+    def runnable_for(self, role): return Broken
 class Bad(Worker):
     @classmethod
     def agent_class(cls, kind): return BadLoop if kind == 'loop' else super().agent_class(kind)

@@ -1,5 +1,6 @@
 ---
 name: lead
+runnable: bootagents.lead:Lead
 kind: loop
 description: Root agent that splits a request into independent parts and delegates them to sub-agents.
 use_when: it is the entry agent that receives the user's request; it is never started as a sub-agent.

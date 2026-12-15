@@ -6,17 +6,22 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `monitor`, `demo`. Each can be started as its own process
-  and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-monitor`).
-- `functions.agent.Agent` implements the A2A lifecycle (`execute` -> `drive` -> `work` -> `finish`). The three agent types
-  only differ in `work()`: `PlainAgent` (no LLM; runs the skill's `handler` function), `LLMAgent` (tool loop with
-  `llm.chat`, capped by `max_steps`) and `LoopAgent(LLMAgent)` (adds the `spawn_subagents` tool; a spawn call is a
-  "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the tool result).
+- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `monitor`, `demo`. Each can be started as its own
+  process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-monitor`).
+  `dummy` is a top-level `PlainAgent` subclass (port 9400, skill `dummy`, handler `handlers.dummy`): the template for a
+  standalone agent of a fixed type, which skips the `Worker` factory. It is also spawnable, as the example of a role whose
+  skill names a runnable other than `Worker`.
+- `functions.core.agent.Agent` implements the A2A lifecycle (`execute` -> `drive` -> `work` -> `finish`), with `Job`,
+  `Done`, `Pause` and `Result`. The three agent types are base classes in their own modules and only differ in `work()`:
+  `core.plain_agent.PlainAgent` (no LLM; runs the skill's `handler` function), `core.llm_agent.LLMAgent` (tool loop with
+  `llm.chat`, capped by `max_steps`) and `core.loop_agent.LoopAgent(LLMAgent)` (adds the `spawn_subagents` tool; a spawn
+  call is a "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the
+  tool result). A new type is a new `Agent` subclass in its own module there.
   `work()` returns `Done(text)` or `Pause(text, who)`; a Pause is how a question to the human suspends the task, and
   `deliver_answer` resumes it (the job keeps the whole LLM message history, queue of pending calls, and spawn state).
 - `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
-  class (`agent_class`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
-  change `functions.agent`. Roles differ only by skill file.
+  class (`agent_class`; a loop agent is just `LoopAgent`, it starts sub-agents by the role's `runnable`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
+  change the classes in `functions.core`. Roles differ only by skill file.
 - `functions.tools` is the registry of Python functions (`@tool(name, description, schema)`), used both as a plain
   agent's `handler` and as an LLM `tools:` entry. Put your functions in `src/handlers/` (every module there is imported
   automatically). Inputs are validated against the schema and calls time out; the LLM can only name registered tools.
@@ -24,19 +29,24 @@ with one result. See README.md for the full description.
 - `functions.task` holds the `Task` contract and the limits (`MAX_DEPTH`, `MAX_CHILDREN`, `MAX_AGENTS`). The caller's task
   id travels in message metadata (`with_parent`/`parent_id_of`); process context (role, depth, budget, parent port)
   travels on the command line.
-- Every runnable subclasses `functions.runnable.Runnable`: call `super().__init__()`, implement `run()`, override
+- Every runnable subclasses `functions.core.runnable.Runnable`: call `super().__init__()`, implement `run()`, override
   `from_argv()` if it takes CLI args, and expose `main = MyClass.main` at module level (the console-script entry point).
   Start one from another with `MyClass.popen(*args)`, which runs `python -m <its module> <args>`.
 - The generic process basics live in `Runnable`, not in `Agent`: context (`port`, `depth`, `budget`, `parent_port` and
   `context_parser()` for their CLI flags), the log buffer (`log`/`record`, shown by the monitor), child processes
   (`spawn_child`, `stop`, `free_port`, `wait_for_http`) and the parent watch (`main` starts it when `parent_port` is set).
   Put anything not specific to A2A there; `Agent` keeps only tasks, status updates, questions and results.
-- `src/functions/` holds the shared core libraries: `agent`, `tools`, `task`, `runnable`, `llm`, `serve`, `registry`.
-  Runnables import from here; nothing in `functions` imports from `bootagents`, and it is never started directly.
+- `src/functions/` holds the shared libraries. The core classes sit under `functions/core/`: `runnable` (`Runnable`),
+  `agent` (`Agent`), `plain_agent`, `llm_agent` and `loop_agent`. The helpers they use stay at the top level: `llm`, `tools`,
+  `serve`, `task`, `registry`. New base classes go in `core`, new helpers beside `llm`. Runnables import from here;
+  nothing in `functions` imports from `bootagents`, and it is never started directly.
   `functions.tools` imports the sibling `handlers` package lazily (`ensure_loaded`), which is the only upward import.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
-  avoid_when, asks_user; optional `kind: plain|llm|loop`, `handler` (plain), `tools` (llm/loop), `spawnable: no`; body:
-  the agent's instructions). A loop agent's prompt lists only the spawnable roles, with their kinds. Add a role by adding
+  avoid_when, asks_user, `runnable: module.path:Class`; optional `kind: plain|llm|loop`, `handler` (plain), `tools`
+  (llm/loop), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
+  (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
+  hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead` and `dummy` have their own. A loop
+  agent's prompt lists only the spawnable roles, with their kinds and runnables. Add a role by adding
   a file; the file name must match `name`, and `generalist` must stay (it is the fallback, and a loop agent so unknown
   roles can still delegate). `lead` is root-only. `python -m skills` prints the catalog.
 - `tests/` holds the pytest suite.
@@ -73,4 +83,4 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
 - The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
   to a process through the environment only.
 - Dependencies are declared in `pyproject.toml` (there is no requirements.txt). The a2a-sdk must be 1.x.
-- Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), random free ports for workers.
+- Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), 9400 (dummy), random free ports for workers.

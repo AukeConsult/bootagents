@@ -1,5 +1,6 @@
 ---
 name: note_finder
+runnable: bootagents.worker:Worker
 kind: plain
 handler: handlers.notes:note_search
 description: Reads the notes database and returns the notes containing a word or phrase. A plain Python function, no LLM.

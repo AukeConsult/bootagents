@@ -1,5 +1,6 @@
 ---
 name: note_editor
+runnable: bootagents.worker:Worker
 kind: plain
 handler: handlers.notes:note_update
 description: Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM.

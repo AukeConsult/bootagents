@@ -12,7 +12,7 @@ def test_catalog_has_the_expected_roles():
 
 def test_every_skill_is_complete():
     for s in skills.load().values():
-        assert all([s.name, s.description, s.use_when, s.avoid_when, s.asks_user, s.instructions]), s.name
+        assert all([s.name, s.description, s.use_when, s.avoid_when, s.asks_user, s.runnable, s.instructions]), s.name
 
 
 def test_get_unknown_role_falls_back_to_generalist():
@@ -34,7 +34,8 @@ def test_parse_rejects_missing_fields():
 
 
 def test_parse_handles_crlf():
-    text = "---\r\nname: x\r\ndescription: d\r\nuse_when: u\r\navoid_when: a\r\nasks_user: q\r\n---\r\nBody\r\n"
+    text = ("---\r\nname: x\r\ndescription: d\r\nuse_when: u\r\navoid_when: a\r\nasks_user: q\r\n"
+            "runnable: bootagents.worker:Worker\r\n---\r\nBody\r\n")
     assert skills.parse(text).instructions == "Body"
 
 
@@ -62,7 +63,7 @@ def test_delegating_prompt_lists_every_spawnable_role():
     assert "- lead [" not in prompt
 
 
-BASE = "name: x\ndescription: d\nuse_when: u\navoid_when: a\nasks_user: q\n"
+BASE = "name: x\ndescription: d\nuse_when: u\navoid_when: a\nasks_user: q\nrunnable: bootagents.worker:Worker\n"
 
 def skill_text(extra=""):
     return f"---\n{BASE}{extra}---\nBody\n"
@@ -71,9 +72,37 @@ def skill_text(extra=""):
 def test_each_skill_has_the_expected_kind():
     assert skills.get("lead").kind == "loop" and skills.get("generalist").kind == "loop"
     assert skills.get("critic").kind == "llm"
+    assert skills.get("dummy").kind == "plain" and skills.get("dummy").spawnable
     word_counter = skills.get("word_counter")
     assert word_counter.kind == "plain" and word_counter.handler == "handlers.text:word_stats"
     assert skills.get("archivist").tools == ("note_add", "note_update", "note_search", "note_list")
+
+
+def test_every_skill_names_the_runnable_to_start():
+    assert skills.get("critic").runnable == "bootagents.worker:Worker"
+    assert skills.get("lead").runnable == "bootagents.lead:Lead"
+    assert skills.get("dummy").runnable == "bootagents.dummy:Dummy"
+
+
+def test_runnable_is_required_and_must_be_module_path_and_class():
+    with pytest.raises(ValueError, match="missing fields: runnable"):
+        skills.parse(skill_text().replace("runnable: bootagents.worker:Worker\n", ""))
+    for bad in ("worker", "bootagents.worker", "bootagents/worker:Worker", ":Worker"):
+        with pytest.raises(ValueError, match="runnable must look like"):
+            skills.parse(skill_text().replace("bootagents.worker:Worker", bad))
+
+
+def test_every_runnable_named_in_the_catalog_resolves_to_a_runnable():
+    from functions.core.runnable import Runnable, resolve_runnable
+    for s in skills.load().values():
+        assert issubclass(resolve_runnable(s.runnable), Runnable), s.name
+
+
+def test_catalog_shows_the_planner_which_runnable_each_role_starts():
+    text, md = skills.catalog_text(), skills.catalog_markdown()
+    assert "- critic [llm; starts bootagents.worker:Worker]:" in text
+    assert "- dummy [plain: Python function, no LLM; starts bootagents.dummy:Dummy]:" in text
+    assert "- **Runnable:** `bootagents.lead:Lead`" in md                      # the full document shows the root-only role too
 
 
 def test_kind_defaults_to_llm():
@@ -115,7 +144,7 @@ def test_every_handler_and_tool_named_in_the_catalog_exists():
 
 def test_prompt_catalog_shows_each_roles_kind():
     text = skills.catalog_text()
-    assert "- word_counter [plain: Python function, no LLM]:" in text and "- critic [llm]:" in text
+    assert "- word_counter [plain: Python function, no LLM; starts " in text and "- critic [llm; starts " in text
 
 
 def test_unique_roles_renames_repeats():

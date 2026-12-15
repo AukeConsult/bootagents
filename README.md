@@ -9,16 +9,20 @@ tools, and LLM loop agents that can start sub-agents.
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, monitor, demo: each can be started as its own process)
+src/bootagents/     the runnables (lead, worker, dummy, monitor, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
+    dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
     monitor.py      Status page: agent tree with recent log lines, http://127.0.0.1:9000
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
-src/functions/      shared core libraries (imported by the runnables, never started directly)
-    runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth, budget,
-                    parent port), log buffer, start/stop child processes, parent watch (plus run, main, popen)
-    agent.py        Agent(Runnable): the A2A lifecycle (intake, run, finish), and the three types: PlainAgent,
-                    LLMAgent, LoopAgent (an LLMAgent that can also start sub-agents)
+src/functions/      shared libraries (imported by the runnables, never started directly)
+    core/           the core classes
+        runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
+                        budget, parent port), log buffer, start/stop child processes, parent watch (plus run, main, popen)
+        agent.py        Agent(Runnable): the A2A lifecycle (intake, run, finish), plus Job, Done, Pause, Result
+        plain_agent.py  PlainAgent(Agent): base class of plain agents (runs a Python function, no LLM)
+        llm_agent.py    LLMAgent(Agent): base class of LLM agents (an LLM conversation with tools)
+        loop_agent.py   LoopAgent(LLMAgent): base class of loop agents (can also start sub-agents)
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
@@ -31,7 +35,7 @@ tests/
 
 ## The agent lifecycle
 
-Each agent (`functions.agent.Agent`) works the same way, whether it is the lead or a sub-agent:
+Each agent (`functions.core.agent.Agent`) works the same way, whether it is the lead or a sub-agent:
 
 1. **Intake.** Its caller (another agent, or the human through the demo) hands it a task: the A2A task id, the
    instruction text, and, for a sub-agent, the caller's own task id in the message metadata. Its role's skill supplies
@@ -39,7 +43,8 @@ Each agent (`functions.agent.Agent`) works the same way, whether it is the lead 
 2. **Run.** It works on the task, sending log lines back to its caller as status updates. How it works depends on its
    type (below). It may ask the human a question: the task pauses with `INPUT_REQUIRED` and resumes with the answer.
 3. **Spawn.** A loop agent whose task has independent parts starts sub-agents (new processes, roles chosen from the
-   skill catalog), forwards their log lines and questions upward, and waits for all their results.
+   skill catalog; for each role it starts the runnable that role's skill names), forwards their log lines and questions
+   upward, and waits for all their results.
 4. **Finish.** It sends one result back to its caller, then stops the sub-agents it started.
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
@@ -54,7 +59,9 @@ answering exits on its own. These process basics (context, logging, child proces
 
 ## The three agent types
 
-A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class.
+A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class. Each
+type is a base class in its own module under `functions/core`, all built on `Agent`, which supplies the lifecycle; a
+type only implements how it works (`work()`).
 
 | Kind | Class | What it does |
 |---|---|---|
@@ -63,6 +70,16 @@ A role's skill file says which type it is (`kind:`). `bootagents.worker` reads i
 | `loop` | `LoopAgent` | An `LLMAgent` that can also call `spawn_subagents`. The children's results come back as the tool result and the loop continues: it can delegate again or answer. Capped at 8 turns, and by the spawn limits. |
 
 Only loop agents start sub-agents; plain and LLM agents are always leaves. `lead` and `generalist` are loop agents.
+
+A runnable can be an agent of a given type directly, without the `Worker` factory: `bootagents.lead` is a loop agent,
+and `bootagents.dummy` is a plain agent (`Dummy(PlainAgent)`) that you can start on its own and send a task to:
+
+```powershell
+bootagents-dummy                  # role 'dummy' on port 9400; echoes any task it is sent (handlers.dummy:dummy_echo)
+```
+
+Copy `dummy.py`, its skill `src/skills/dummy.md` and `src/handlers/dummy.py` as the starting point for a standalone
+plain agent of your own.
 
 ### Writing a plain agent or a tool
 
@@ -120,20 +137,28 @@ An LLM agent can be made to call a tool offline with `[use: tool_name {"json": "
 ## Agent skill catalog
 
 `src/skills/` describes the general function of each role. A loop agent sees the catalog (what each role does, its
-kind, when to use it, when to avoid it) and may only pick roles from it, so its suggestions for which sub-agents to run
-stay within what exists. The planner is told which roles are plain Python functions with no LLM, so it can use them for
-data work. Each LLM agent then runs under its own skill file's instructions.
+kind, **which runnable it starts**, when to use it, when to avoid it) and may only pick roles from it, so its
+suggestions for which sub-agents to run stay within what exists. The planner is told which roles are plain Python
+functions with no LLM, so it can use them for data work. Each LLM agent then runs under its own skill file's
+instructions.
+
+Every skill names the code to run for its role in `runnable: module.path:Class`, for example
+`bootagents.worker:Worker` (the standard agent, which then builds a plain, LLM or loop agent from the role's `kind`),
+`bootagents.lead:Lead` or `bootagents.dummy:Dummy`. When a loop agent spawns a role it resolves that class
+(`LoopAgent.runnable_for`) and starts it as `python -m <module> <role> <port> ...`, so a role can be backed by any
+runnable that takes the standard arguments. Unknown roles fall back to `generalist`, and so to its runnable.
 
 Current roles:
 - **llm:** researcher, analyst, critic, summarizer, writer, coder, fact_checker, archivist (uses the notes tools)
-- **plain:** word_counter, note_finder, note_keeper, note_editor
+- **plain:** word_counter, note_finder, note_keeper, note_editor, and `dummy` (a placeholder that echoes its task; it
+  runs its own runnable, `bootagents.dummy`)
 - **loop:** generalist (the fallback for unknown roles), and `lead` (the root agent; `spawnable: no`, so it is never
   offered as a sub-agent)
 
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
-`description`, `use_when`, `avoid_when` and `asks_user`, plus optionally `kind`, `handler` (plain agents) and `tools`
-(llm and loop agents), then the agent's instructions as the body. For a plain agent, say in `description` or
-`use_when` what input it expects, since that is what the planner reads.
+`description`, `use_when`, `avoid_when`, `asks_user` and `runnable`, plus optionally `kind`, `handler` (plain agents)
+and `tools` (llm and loop agents), then the agent's instructions as the body. For a plain agent, say in `description`
+or `use_when` what input it expects, since that is what the planner reads.
 Print the whole catalog as one document with:
 
 ```powershell

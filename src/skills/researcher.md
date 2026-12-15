@@ -1,5 +1,6 @@
 ---
 name: researcher
+runnable: bootagents.worker:Worker
 description: Gathers facts, background and the available options on a topic.
 use_when: the request needs information collected, such as what exists, how something works, or what the choices are.
 avoid_when: the facts are already supplied, or the task is judging, deciding or writing rather than gathering.

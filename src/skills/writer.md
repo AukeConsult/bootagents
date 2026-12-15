@@ -1,5 +1,6 @@
 ---
 name: writer
+runnable: bootagents.worker:Worker
 description: Drafts polished text for a stated audience, such as an email, a short document or copy.
 use_when: the deliverable is prose that a person will read or send.
 avoid_when: the content is not settled yet, or the task is analysis rather than text.

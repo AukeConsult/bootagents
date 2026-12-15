@@ -9,10 +9,23 @@ The basics every runnable shares live here:
   - a log buffer (log / record) whose lines carry the runnable's label and depth
   - child processes: spawn_child starts a runnable one level deeper wired back to this one, stop ends them
   - the parent watch: a child exits on its own when the runnable that started it stops answering"""
-import argparse, asyncio, collections, os, socket, subprocess, sys, threading, time
+import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, threading, time
 from abc import ABC, abstractmethod
 import httpx
 from functions.task import MAX_AGENTS, format_log
+
+
+def resolve_runnable(path: str) -> "type[Runnable]":
+    """The runnable class a skill names ("module.path:Class"), imported on demand. This is how a loop agent finds the
+    code to start for a role: the skill file says which runnable it is, so nothing here imports from bootagents."""
+    module, _, name = path.partition(":")
+    try:
+        cls = getattr(importlib.import_module(module), name, None)
+    except ImportError as e:
+        raise ValueError(f"runnable {path!r}: cannot import {module!r} ({e})") from e
+    if not (isinstance(cls, type) and issubclass(cls, Runnable)):
+        raise ValueError(f"runnable {path!r} is not a Runnable subclass")
+    return cls
 
 
 def free_port() -> int:

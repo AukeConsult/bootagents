@@ -1,5 +1,6 @@
 ---
 name: word_counter
+runnable: bootagents.worker:Worker
 kind: plain
 handler: handlers.text:word_stats
 description: Counts the words and sentences in a text and finds its longest word. A plain Python function, no LLM.

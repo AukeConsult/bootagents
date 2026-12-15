@@ -1,5 +1,6 @@
 ---
 name: note_keeper
+runnable: bootagents.worker:Worker
 kind: plain
 handler: handlers.notes:note_add
 description: Stores a new note in the notes database and returns the stored row. A plain Python function, no LLM.
