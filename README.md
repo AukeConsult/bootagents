@@ -27,6 +27,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
         loop_agent.py   LoopAgent(LLMAgent): base class of loop agents (can also start sub-agents)
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
+    env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
@@ -121,15 +122,29 @@ pip install -e ".[dev]"
 
 There are three ways to give the agents a task: the web page, a one-shot console demo, and a console client.
 
+### Settings
+
+The basic settings can live in a `.env` file instead of being set in every terminal. Copy `.env.example` to `.env` and
+fill it in (`.env` is git-ignored):
+
+```
+ANTHROPIC_API_KEY=your key
+ANTHROPIC_MODEL=claude-sonnet-5-5
+```
+
+Every runnable reads it when it starts, from the current directory or else the project root. A variable already set in
+the terminal wins over the file, and a blank value in the file is skipped. Without a key the agents use the offline
+stand-in. The file can also set `A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
+apply to agents started afterwards, so restart the server after editing it.
+
 ### From the web page
 
 ```powershell
-# optional: use real Claude instead of the offline stand-in
-$env:ANTHROPIC_API_KEY = "..."
 bootagents-server
 ```
 
-This starts the page and the lead agent and keeps running (Ctrl+C stops everything it started). Open
+By default the agents use the offline stand-in. To use real Claude, put the key and model in a `.env` file (see
+[Settings](#settings)). This starts the page and the lead agent and keeps running (Ctrl+C stops everything it started). Open
 http://127.0.0.1:9000, then:
 
 1. Pick an agent in the list (the lead by default; any other top-level agent you start, such as `bootagents-dummy` or

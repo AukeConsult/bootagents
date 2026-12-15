@@ -97,7 +97,11 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
 - The agent registry lives in the temp dir (`%TEMP%\bootagents-registry`, override with `A2A_REGISTRY`). On Windows,
   `terminate()` skips cleanup hooks, so stale entries can remain; `monitor` removes them.
 - The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
-  to a process through the environment only.
+  to a process through the environment only. Settings (key, `ANTHROPIC_MODEL`, ...) can also come from a git-ignored
+  `.env`, loaded by `functions.env.load()` from `functions/__init__.py` (so before `llm`/`registry` read the
+  environment); real environment variables win, values are never printed, `.env.example` is the template, and I must not
+  create a `.env` containing the user's key. `tests/conftest.py` sets `BOOTAGENTS_NO_ENV_FILE=1` so the suite stays
+  offline whatever `.env` holds; a new test that needs the file must clear that variable (see `tests/test_env.py`).
 - Dependencies are declared in `pyproject.toml` (there is no requirements.txt). The a2a-sdk must be 1.x.
 - Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), 9400 (dummy), random free ports for workers.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
