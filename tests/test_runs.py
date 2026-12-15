@@ -14,7 +14,13 @@ def outcome(state, text="", artifacts=()):
 
 
 def fake_send(monkeypatch, fn):
-    monkeypatch.setattr(runs_module, "send_task", fn)
+    """Replace send_task with fn(url, text, on_status, ask); the brief of each task sent is collected in the returned list."""
+    briefs = []
+    async def send(url, text, on_status=None, ask=None, brief=""):
+        briefs.append(brief)
+        return await fn(url, text, on_status=on_status, ask=ask)
+    monkeypatch.setattr(runs_module, "send_task", send)
+    return briefs
 
 
 async def finish(runs, role="dummy", text="hi"):
@@ -85,6 +91,68 @@ def test_a_context_summary_is_written_after_each_step_with_the_new_log_lines_and
     ctx = [s for s in runs.document.steps if s["type"] == "context"]
     assert [(c["after"], c["text"], c["task_id"]) for c in ctx] == [
         ("input", "summary 1", run.id), ("question", "summary 2", run.id), ("answer", "summary 3", run.id), ("result", "summary 4", run.id)]
+
+
+def test_a_task_is_sent_with_the_earlier_tasks_and_results_but_the_document_shows_only_what_was_typed(monkeypatch):
+    async def send(url, text, on_status=None, ask=None):
+        return outcome(DONE, artifacts=["Oslo\nBergen\nTromso" if "list" in text else "city\nOslo\nBergen\nTromso"])
+    briefs = fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs()
+        await finish(runs, "lead", "list three cities")
+        await finish(runs, "lead", "give it as CSV")
+        return runs
+    runs = asyncio.run(go())
+    assert briefs[0] == ""                                                    # the first task has nothing before it
+    assert briefs[1] == context.brief([("list three cities", "Oslo\nBergen\nTromso")], None)
+    assert "Oslo\nBergen\nTromso" in briefs[1] and "give it as CSV" not in briefs[1]
+    assert [s["text"] for s in runs.document.steps if s["type"] == "input"] == ["list three cities", "give it as CSV"]
+
+
+def test_the_brief_has_the_summary_of_the_task_before_and_leaves_out_failures(monkeypatch):
+    async def summarizer(text): return "summary: cities were listed"
+    results = iter([outcome(FAILED, text="boom"), outcome(DONE, artifacts=["Oslo"]), outcome(DONE, artifacts=["x"])])
+    async def send(url, text, on_status=None, ask=None): return next(results)
+    briefs = fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(summarizer=summarizer)
+        for text in ("fails", "list a city", "csv please"):
+            run = await finish(runs, "lead", text); await run.summary_task
+    asyncio.run(go())
+    assert briefs[1] == "" or "boom" not in briefs[1]
+    assert "Human: fails" not in briefs[2] and "Human: list a city\nResult: Oslo" in briefs[2]
+    assert briefs[2].startswith("Summary so far: summary: cities were listed")
+
+
+def test_a_new_document_starts_a_new_conversation_with_no_brief(monkeypatch):
+    async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["Oslo"])
+    briefs = fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs()
+        await finish(runs, "lead", "list a city")
+        runs.document.new("fresh")
+        await finish(runs, "lead", "csv please")
+    asyncio.run(go())
+    assert briefs == ["", ""]
+
+
+def test_the_first_summary_of_a_task_continues_from_the_document_before(monkeypatch):
+    payloads = []
+    async def summarizer(text): payloads.append(text); return f"summary {len(payloads)}"
+    async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["ok"])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(summarizer=summarizer)
+        run = await finish(runs, "lead", "first"); await run.summary_task
+        n = len(payloads)
+        run = await finish(runs, "lead", "second"); await run.summary_task
+        return n
+    n = asyncio.run(go())
+    assert payloads[n].splitlines()[:3] == ["Goal: second", "Agent: lead", f"Context so far: summary {n}"]       # the new task's first summary
 
 
 def test_a_failed_run_is_summarized_too(monkeypatch):

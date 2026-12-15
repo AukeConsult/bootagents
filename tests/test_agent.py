@@ -98,10 +98,12 @@ class FakeLoop(LoopAgent):
 
 
 def script(monkeypatch, *turns):
-    """Make llm.chat return the given turns in order; returns the list of (messages, tools) it was called with."""
+    """Make llm.chat return the given turns in order; returns the list of (messages, tools) it was called with
+    (the briefs it was given are in script.briefs)."""
     queue, seen = list(turns), []
-    async def chat(role, messages, tools):
-        seen.append(([dict(m) for m in messages], tools))
+    script.briefs = []
+    async def chat(role, messages, tools, brief=""):
+        seen.append(([dict(m) for m in messages], tools)); script.briefs.append(brief)
         return queue.pop(0)
     monkeypatch.setattr(llm, "chat", chat)
     return seen
@@ -150,6 +152,21 @@ def test_llm_agent_runs_a_tool_then_answers(db, monkeypatch):
     assert {t["name"] for t in seen[0][1]} == {"ask_user", "note_add", "note_update", "note_search", "note_list"}
     assert json.loads(tool_results(job)[0]["content"])["text"] == "buy milk"       # the model saw the tool's result
     assert seen[1][0][-1]["role"] == "user" and seen[1][0][-1]["content"][0]["type"] == "tool_result"
+
+
+def test_llm_agent_hands_the_brief_of_its_task_to_every_model_turn(db, monkeypatch):
+    script(monkeypatch, call("note_add", text="x"), text("done"))
+    job = Job(Task("tid-1", "make it CSV", "archivist", brief="Summary so far: cities"))
+    assert work(LLMAgent("archivist", 9400), job) == Done("done")
+    assert script.briefs == ["Summary so far: cities"] * 2
+    assert job.messages[0] == {"role": "user", "content": "make it CSV"}             # the task itself stays as it was written
+
+
+def test_a_brief_travels_in_the_message_metadata_and_a_message_without_one_has_none():
+    from functions.task import brief_of, with_brief
+    msg = with_brief(new_text_message("hi", role=1), "Human: a\nResult: b")
+    assert brief_of(msg) == "Human: a\nResult: b"
+    assert brief_of(with_brief(new_text_message("hi", role=1), "")) == "" and brief_of(new_text_message("hi", role=1)) == ""
 
 
 def test_llm_agent_does_not_offer_tools_it_was_not_given(monkeypatch):

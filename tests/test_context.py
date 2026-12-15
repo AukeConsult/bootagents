@@ -49,6 +49,33 @@ def test_the_offline_summary_copes_with_text_in_another_shape():
     assert context.offline_summary("just some words") == "Goal: just some words. Latest: no news"
 
 
+def test_the_brief_has_the_summary_and_the_exchanges_oldest_first():
+    text = context.brief([("list five cities", "Oslo\nBergen"), ("which is biggest", "Oslo")], "Goal: cities. Latest: done")
+    assert text == ("Summary so far: Goal: cities. Latest: done\n\nRecent exchanges, oldest first:\n\n"
+                    "Human: list five cities\nResult: Oslo\nBergen\n\nHuman: which is biggest\nResult: Oslo")
+
+
+def test_the_brief_is_empty_without_history_and_works_with_only_one_part():
+    assert context.brief([], None) == ""
+    assert context.brief([], "only a summary") == "Summary so far: only a summary"
+    assert context.brief([("q", "a")], None) == "Recent exchanges, oldest first:\n\nHuman: q\nResult: a"
+
+
+def test_the_brief_keeps_line_breaks_so_a_list_or_csv_survives_and_cuts_long_results():
+    csv = "city,country\n" + "\n".join(f"c{i},NO" for i in range(20))
+    assert context.brief([("csv", csv)], None).endswith(csv)
+    cut = context.brief([("t" * 2000, "r" * 9000)], None)
+    assert "t" * context.MAX_TASK not in cut.replace("t" * (context.MAX_TASK - 1) + "…", "") and cut.count("…") == 2
+    assert len(cut) < 100 + context.MAX_TASK + context.MAX_RESULT
+
+
+def test_a_brief_that_is_too_long_drops_the_oldest_exchanges_first_but_keeps_the_newest():
+    pairs = [(f"task {i}", f"{i}" * 2500) for i in range(5)]
+    text = context.brief(pairs, "summary")
+    assert len(text) <= context.MAX_BRIEF + 200 and "task 4" in text and "task 0" not in text and text.startswith("Summary so far: summary")
+    assert context.brief([("only", "x" * 9000)], None).count("Human: only") == 1        # one exchange is never dropped
+
+
 # ---------------------------------------------------------------- the agent
 
 def test_the_context_skill_is_a_standing_llm_role_that_loop_agents_do_not_start():

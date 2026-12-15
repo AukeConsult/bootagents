@@ -4,17 +4,41 @@ After each milestone of a task (it was sent, the agent asked a question, the hum
 sends the context agent a short text made by `payload()`: the goal, the context written so far, the log lines since the
 last summary and what just happened. The agent answers with the new context, which goes into the document as a `context`
 step. Because the previous context is part of the input, the summary is a running one and the input stays small.
-Offline (no API key) the agent has no model, so `offline_summary()` writes a plain one from the same text."""
+Offline (no API key) the agent has no model, so `offline_summary()` writes a plain one from the same text.
+
+The same history goes the other way too: when a task is sent, `brief()` turns the document's earlier tasks and results and
+the newest summary into text that travels in the message metadata, so the agent knows what "it" and "the list" refer to."""
 import re
 
 CONTEXT = "context"                      # the role of the agent that writes it
 MAX_FIELD = 600                          # characters of the goal / of the event put into the payload
 MAX_LINES = 12                           # log lines since the last summary put into the payload
+MAX_TASK = 500                           # characters of an earlier task / of its result in a brief
+MAX_RESULT = 3000
+MAX_BRIEF = 8000                         # characters of a whole brief (the oldest exchanges go first)
+EXCHANGES = 5                            # earlier tasks of the document that go into a brief
 
 
 def one_line(text: str, limit: int = MAX_FIELD) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def clip(text: str, limit: int) -> str:
+    """The start of the text, with its line breaks kept (a list or CSV from an earlier result must stay readable)."""
+    text = str(text).strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def brief(pairs: list[tuple[str, str]], summary: str | None) -> str:
+    """What an agent is told about the conversation so far, next to its new task: the running summary and the last
+    exchanges (what the human asked and what came back), so a request like "give me it as CSV" can be understood.
+    The newest exchanges are kept when it has to be cut; "" when there is nothing earlier."""
+    blocks = [f"Human: {clip(task, MAX_TASK)}\nResult: {clip(result, MAX_RESULT)}" for task, result in pairs]
+    head = f"Summary so far: {clip(summary, 2000)}\n\n" if summary else ""
+    while len(blocks) > 1 and len(head) + sum(map(len, blocks)) > MAX_BRIEF:
+        blocks.pop(0)                                                       # drop the oldest exchange first
+    return (head + ("Recent exchanges, oldest first:\n\n" + "\n\n".join(blocks) if blocks else "")).strip()
 
 
 def payload(goal: str, role: str, previous: str | None, new_lines: list[str], event: str) -> str:

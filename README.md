@@ -197,6 +197,13 @@ goal plus the latest event. Summaries are written in the background, one at a ti
 after the step (even after the result). If the context agent is not running no summaries are added and nothing else
 changes; the page says whether it is. The context agent never asks you a question.
 
+**Follow-up tasks.** Everything in the document is one conversation. When you send a task, the agent is also told what
+came before: the newest context summary and the last five completed tasks with their results (long results are cut, the
+oldest are dropped first). So after "list five cities", the task "give it as CSV" arrives with the list. This reaches
+agents that use Claude (the lead, workers); plain agents and the offline stand-in work from the task text only, and the
+document still shows just what you typed. A lead's sub-agents get only the task the lead writes for them. **new document**
+starts a new conversation with nothing before it.
+
 The document has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
 folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), and it is created
 when the first task is saved. A new server starts a new document named from the time (`document-2026-12-15-153045`).

@@ -18,6 +18,7 @@ class Task:
     depth: int = 0                  # 0 for the root agent
     budget: int = MAX_AGENTS        # sub-agents this agent and its descendants may still start
     parent_id: str | None = None    # the caller's task id, if the caller is an agent
+    brief: str = ""                 # what the caller says came before (earlier tasks and results); "" if nothing
 
     @property
     def can_spawn(self) -> bool:
@@ -49,3 +50,13 @@ def with_parent(message, parent_id: str):
 
 def parent_id_of(message) -> str | None:
     return MessageToDict(message.metadata).get("parent_task")
+
+
+def with_brief(message, brief: str):
+    """Stamp the earlier conversation onto an outgoing message (nothing if there is none)."""
+    if brief: message.metadata.update({"brief": brief})
+    return message
+
+
+def brief_of(message) -> str:
+    return str(MessageToDict(message.metadata).get("brief") or "")

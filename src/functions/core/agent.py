@@ -31,7 +31,7 @@ import skills
 from functions import llm
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
-from functions.task import MAX_AGENTS, Task, parent_id_of
+from functions.task import MAX_AGENTS, Task, brief_of, parent_id_of
 
 
 async def wait_for_card(port: int, proc=None, timeout: float = 30.0) -> None:
@@ -126,7 +126,8 @@ class Agent(Runnable, AgentExecutor):
             job = self.jobs.get(tid)
             if job is None:                                              # 1. INTAKE: a new task
                 await event_queue.enqueue_event(new_task_from_user_message(context.message))
-                task = Task(tid, context.get_user_input(), self.role, self.depth, self.budget, parent_id_of(context.message))
+                task = Task(tid, context.get_user_input(), self.role, self.depth, self.budget,
+                            parent_id_of(context.message), brief_of(context.message))
                 job = self.jobs[tid] = Job(task)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
                 await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")

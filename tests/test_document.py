@@ -139,6 +139,36 @@ def test_markdown_lists_each_context_after_the_task_and_quotes_it():
     assert "\n# not a heading" not in md
 
 
+# ---------------------------------------------------------------- what came before
+
+def done(doc, task_id, text, result, ok=True):
+    doc.start(task_id, "lead", text); doc.finish(task_id, result, ok=ok)
+
+
+def test_earlier_gives_the_finished_tasks_oldest_first_and_the_newest_context():
+    doc = Document()
+    done(doc, "a", "list cities", "Oslo, Bergen"); doc.context("a", "first summary", "result")
+    done(doc, "b", "which is biggest", "Oslo"); doc.context("b", "second summary", "result")
+    assert doc.earlier() == ([("list cities", "Oslo, Bergen"), ("which is biggest", "Oslo")], "second summary")
+    assert doc.earlier("b") == ([("list cities", "Oslo, Bergen")], "first summary")          # without the task asking
+    assert Document().earlier() == ([], None)
+
+
+def test_earlier_leaves_out_failed_tasks_tasks_still_running_and_keeps_only_the_last_few():
+    doc = Document()
+    done(doc, "a", "broken", "boom", ok=False)
+    doc.start("b", "lead", "still running")
+    for i in range(7): done(doc, f"t{i}", f"task {i}", f"result {i}")
+    pairs, summary = doc.earlier(limit=3)
+    assert pairs == [("task 4", "result 4"), ("task 5", "result 5"), ("task 6", "result 6")] and summary is None
+
+
+def test_a_new_document_has_nothing_earlier():
+    doc = Document()
+    done(doc, "a", "x", "y"); doc.new("fresh")
+    assert doc.earlier() == ([], None)
+
+
 # ---------------------------------------------------------------- names
 
 def test_a_new_document_gets_a_name_from_the_time():

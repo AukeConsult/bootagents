@@ -86,6 +86,22 @@ def test_a_live_reply_with_text_and_a_tool_call_becomes_a_turn(fake_anthropic):
     assert fake_anthropic.requests[0]["tools"] == [tool] and fake_anthropic.requests[0]["model"] == llm.MODEL
 
 
+def test_live_the_brief_goes_into_the_system_prompt_and_the_task_stays_the_first_message(fake_anthropic):
+    brief = "Recent exchanges, oldest first:\n\nHuman: list cities\nResult: Oslo, Bergen"
+    asyncio.run(llm.chat("critic", first("make it CSV"), [], brief))
+    asyncio.run(llm.chat("critic", first("no brief"), []))
+    with_brief, without = fake_anthropic.requests
+    assert "Human: list cities\nResult: Oslo, Bergen" in with_brief["system"] and "NEW request" in with_brief["system"]
+    assert with_brief["messages"][0]["content"] == "make it CSV"
+    assert "Oslo" not in without["system"] and "NEW request" not in without["system"]
+    assert "NEW request" not in llm.system_prompt("critic", False)
+
+
+def test_offline_the_brief_is_ignored_so_the_stand_in_still_works_from_the_task_alone():
+    with_brief = asyncio.run(llm.chat("critic", first("compare a and b"), [], "Human: x\nResult: y"))
+    assert with_brief.text == asyncio.run(llm.chat("critic", first("compare a and b"), [])).text != ""
+
+
 def test_the_context_role_answers_with_the_goal_and_the_latest_event_and_never_asks():
     from functions import context
     text = context.payload("suggest which database to pick", "critic", None, [], "the human answered: free")

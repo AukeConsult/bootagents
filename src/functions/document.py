@@ -131,6 +131,14 @@ class Document:
         """The text of the newest context step of the task, or None."""
         return next((s["text"] for s in reversed(self.steps) if s["task_id"] == task_id and s["type"] == "context"), None)
 
+    def earlier(self, task_id: str | None = None, limit: int = 5) -> tuple[list[tuple[str, str]], str | None]:
+        """What came before `task_id` (or before a task about to be sent): the input and result of the last `limit` tasks
+        that completed, oldest first, and the newest context summary written for any other task. Failed tasks are left out."""
+        results = {s["task_id"]: s for s in self.steps if s["type"] == "result" and s["ok"] and s["task_id"] != task_id}
+        pairs = [(s["text"], results[s["task_id"]]["text"]) for s in self.steps if s["type"] == "input" and s["task_id"] in results]
+        summary = next((s["text"] for s in reversed(self.steps) if s["type"] == "context" and s["task_id"] != task_id), None)
+        return pairs[-limit:], summary
+
     def new(self, name: str | None = None) -> None:
         """Start an empty document under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
         name = clean_name(name) if name else self.fresh_name()

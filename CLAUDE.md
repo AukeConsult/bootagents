@@ -19,7 +19,12 @@ with one result. See README.md for the full description.
   role, the previous context, the new log lines, the event) and adds the answer as a `context` step (`after` says which
   milestone); `monitor.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
   port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
-  agent, or a failure: no step, and the run is unaffected. Events for a task not in the document (sent before `new()`)
+  agent, or a failure: no step, and the run is unaffected. The history also goes forward: `Runs.start()` sends each task
+  with a **brief** (`functions.context.brief(*document.earlier())`: the newest summary plus the last 5 completed
+  tasks and their results, capped) in the message metadata (`task.with_brief`/`brief_of`, `Task.brief`, `send_task(brief=)`).
+  `LLMAgent` passes `job.task.brief` to `llm.chat(..., brief)`, which puts it in the live system prompt; the task text
+  stays the first message, so the offline stand-in, plain agents and the document's input are unchanged. Sub-agents are
+  not given it (the lead writes their tasks); a new document is a new conversation. Events for a task not in the document (sent before `new()`)
   are ignored, so there is no generation counter. It is
   saved as `<name>.json` after every change in the work area `works_dir()` (`BOOTAGENTS_WORKS`, relative to the project
   root, default `works/`, git-ignored; names are validated by `clean_name`, never a path); the monitor builds it with a

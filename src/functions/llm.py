@@ -57,8 +57,9 @@ ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying ques
             "without it. Do not ask if a reasonable assumption would do.",
             "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
 
-def system_prompt(role: str, can_spawn: bool, can_ask: bool = True) -> str:
-    """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents."""
+def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str = "") -> str:
+    """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents, and what
+    came before the task (the earlier exchanges with the human) when the caller sent that."""
     skill = skills.get(role)
     s = skill.instructions + f"\n\nThe result you return must be: {skill.output}"
     if can_spawn:
@@ -68,6 +69,10 @@ def system_prompt(role: str, can_spawn: bool, can_ask: bool = True) -> str:
               "have and the format of the result it returns. Roles marked 'plain' run a fixed Python function with no "
               "LLM and fail on input in the wrong format, so give them exactly the input format shown."
               "\n\nRoles:\n" + skills.catalog_text())
+    if brief:
+        s += ("\n\nThe human has already talked to you and other agents in this conversation. The task you are given is "
+              "their NEW request: it may refer back to what is below (\"it\", \"the list\", \"that\"), so use the earlier "
+              "results instead of asking for them again.\n\n" + brief)
     s += "\n\nWhen you answer directly, be concise (under 120 words)."
     return s + (" If essential information is missing, call ask_user." if can_ask else "")
 
@@ -104,12 +109,14 @@ def _call_turn(name: str, args: dict) -> Turn:
     return _turn([{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": name, "input": args}])
 
 
-async def chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
-    """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers."""
+async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = "") -> Turn:
+    """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers;
+    brief is what the caller said came before the task (live Claude gets it in the system prompt; the offline stand-in
+    works from the task alone)."""
     if LIVE:
         can_spawn = any(t["name"] == SPAWN for t in tools)
         can_ask = any(t["name"] == ASK for t in tools)
-        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask), messages=messages)
+        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask, brief), messages=messages)
         if tools: kw["tools"] = tools
         r = await (await _client()).messages.create(**kw)
         return _turn([{"type": "text", "text": b.text} if b.type == "text" else

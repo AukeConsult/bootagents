@@ -2,6 +2,7 @@
 import os, time, json, atexit, contextlib, collections
 import uvicorn
 from functions.registry import REG
+from functions.task import with_brief
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
@@ -98,15 +99,16 @@ async def connect(url):
     return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None))))
 
 
-async def send_task(url, text, on_status=None, ask=None):
+async def send_task(url, text, on_status=None, ask=None, brief=""):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
+    `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
     Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
     from a2a.helpers import new_text_message
     from a2a.types import SendMessageRequest, TaskState
     client = await connect(url)
     try:
-        msg = new_text_message(text, role=1)
+        msg = with_brief(new_text_message(text, role=1), brief)
         while True:
             r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
             if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED or ask is None:

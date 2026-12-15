@@ -23,7 +23,8 @@ class Run:
     url: str                                  # the agent the task was sent to
     role: str                                 # its role, for display
     text: str                                 # the task
-    state: str = "running"                    # running | asking | completed | failed
+    brief: str = ""                           # what came before it in the document, sent along (see context.brief)
+    state: str = "running"                   # running | asking | completed | failed
     logs: list = field(default_factory=list)
     question: str | None = None               # what the agent asked, while state is "asking"
     result: str = ""                          # the result (completed) or the reason (failed)
@@ -59,7 +60,10 @@ class Runs:
     def start(self, url: str, role: str, text: str) -> Run:
         """Send `text` to the agent at `url` in the background; must be called from a running event loop."""
         self.drop_old()
-        run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text)
+        # The agent gets the document's earlier tasks and results with the task, so "make it a CSV" means something; the
+        # document itself shows only what was typed. A new document starts a new conversation.
+        brief = context.brief(*self.document.earlier(limit=context.EXCHANGES))
+        run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text, brief=brief)
         self.document.start(run.id, role, text)
         self.runs[run.id] = run
         run.task = asyncio.create_task(self.drive(run))
@@ -80,7 +84,9 @@ class Runs:
         if before is not None:
             await before                                     # never raises: this method swallows its own errors
         try:
-            text = await self.summarizer(context.payload(run.text, run.role, self.document.latest_context(run.id), fresh, event))
+            # the first summary of a task continues the document's newest one, so the context runs on from task to task
+            previous = self.document.latest_context(run.id) or self.document.earlier(run.id)[1]
+            text = await self.summarizer(context.payload(run.text, run.role, previous, fresh, event))
         except Exception:                                    # no context agent, or it failed: the document just has no summary
             return
         if text:
@@ -126,7 +132,7 @@ class Runs:
             finally: run.reply, run.question, run.state = None, None, "running"
 
         try:
-            r = await send_task(run.url, run.text, on_status=on_status, ask=ask)
+            r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief)
             run.agent_task_id = r.get("task_id")
             if r["state"] == TaskState.TASK_STATE_COMPLETED:
                 run.state, run.result = "completed", "\n".join(r["artifacts"]) or r["text"]

@@ -35,7 +35,7 @@ class LLMAgent(Agent):
             if job.steps >= self.max_steps:
                 raise RuntimeError(f"{self.role} used all {self.max_steps} steps without finishing")
             job.steps += 1
-            turn = await llm.chat(self.role, job.messages, self.tool_specs(job))
+            turn = await llm.chat(self.role, job.messages, self.tool_specs(job), job.task.brief)
             job.messages.append({"role": "assistant", "content": turn.blocks})
             if not turn.calls: return Done(turn.text)
             job.queue = list(turn.calls)
