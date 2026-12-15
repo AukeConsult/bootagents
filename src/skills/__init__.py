@@ -15,7 +15,8 @@ Optional:
   tools     comma-separated tool names an llm/loop agent may call
   spawnable no  to keep a role out of the planner's choices (root-only roles such as lead)
 
-To add a role, drop a new `<name>.md` file here; nothing else needs to change. `python -m skills` prints the catalog."""
+To add a role, drop a new `<name>.md` file here, then refresh the checked-in planning document with
+`python -m skills --write SKILLS.md` (a test fails while it is stale). `python -m skills` prints that document."""
 import functools, re
 from dataclasses import dataclass
 from importlib import resources
@@ -109,19 +110,99 @@ def catalog_text() -> str:
                      for s in load().values() if s.spawnable)
 
 
+def input_hint(s: Skill) -> str:
+    """What task text a caller should write for this role. A plain agent's answer comes from its handler's schema
+    (the same rule functions.tools.args_from_task applies), so it cannot drift from the code."""
+    if s.kind != "plain":
+        return "a self-contained instruction in plain text"
+    from functions import tools
+    tools.ensure_loaded()
+    schema = tools.resolve_handler(s.handler).schema
+    props, required = schema.get("properties", {}), schema.get("required", [])
+    if not required:
+        return "anything (it is ignored)"
+    if len(required) == 1 and props.get(required[0], {}).get("type") == "string":
+        return f"plain text, passed to the function as `{required[0]}`"
+    fields = ", ".join(f"`{k}` ({props.get(k, {}).get('type', 'any')})" for k in required)
+    return f"a JSON object with the fields {fields}"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _role_section(s: Skill) -> list[str]:
+    from functions import tools
+    tools.ensure_loaded()
+    out = [f"### {s.name}", "", s.description, "",
+           f"- **Kind:** {KIND_LABEL[s.kind]}", f"- **Runnable:** `{s.runnable}`",
+           f"- **Input:** {input_hint(s)}"]
+    if s.handler: out.append(f"- **Handler:** `{s.handler}`")
+    if s.tools:
+        out.append("- **Tools:** " + "; ".join(f"`{n}` ({tools.get(n).description.rstrip('.')})" for n in s.tools))
+    out += [f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}", f"- **Asks the user:** {s.asks_user}",
+            "", "Instructions:" if s.kind != "plain" else "What it does:", ""]
+    out += [f"> {line}" if line else ">" for line in s.instructions.splitlines()]
+    return out + [""]
+
+
 def catalog_markdown() -> str:
-    """The overall catalog as one readable document."""
-    out = ["# Agent skill catalog", "",
-           "Agent roles the lead can start. The planning model picks from these; each agent runs under the "
-           "instructions shown (a plain agent runs its handler instead).", ""]
-    for s in load().values():
-        out += [f"## {s.name}", "", s.description, "",
-                f"- **Kind:** {KIND_LABEL[s.kind]}", f"- **Runnable:** `{s.runnable}`"]
-        if s.handler: out.append(f"- **Handler:** `{s.handler}`")
-        if s.tools: out.append(f"- **Tools:** {', '.join(s.tools)}")
-        out += [f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}",
-                f"- **Asks the user:** {s.asks_user}"]
-        if not s.spawnable:
-            out.append("- **Spawnable:** no (root agent only)")
-        out += ["", "Instructions:", "", f"> {s.instructions}", ""]
-    return "\n".join(out)
+    """The overall skills document: written for a planning model (a loop agent) to read and use to plan a task, and
+    for people to read. Generated from the skill files; `python -m skills --write SKILLS.md` refreshes the checked-in
+    copy, and a test keeps it in sync."""
+    from functions.task import MAX_AGENTS, MAX_CHILDREN, MAX_DEPTH
+    spawnable = [s for s in load().values() if s.spawnable]
+    root_only = [s for s in load().values() if not s.spawnable]
+    out = [
+        "# Agent skills: planning guide", "",
+        "Read this to plan a task. You are an agent that can split work into independent parts and hand each part to a "
+        "sub-agent. Each sub-agent runs one **role** from the catalog below. This document says what every role does, "
+        "what input it needs, what it costs, and when to pick it. It is generated from `src/skills/*.md`.", "",
+        "## How agents run", "",
+        "Every role is one of three kinds. The kind decides how the agent works, what it can do and what it costs.", "",
+        "| Kind | What it is | Can start sub-agents | Uses an LLM |",
+        "|---|---|---|---|",
+        "| plain | A fixed Python function (a database lookup or update, a calculation, ...). It runs once on the task text "
+        "and returns the result. | no | no |",
+        "| llm | An LLM conversation. It may call the tools its role lists and ask the user a question, then answers. "
+        "| no | yes |",
+        "| loop | An LLM conversation that can also delegate: it splits its task, starts sub-agents, reads their results "
+        "and may delegate again or answer. | yes | yes |", "",
+        "A sub-agent sees only the task text you give it: not the original request and not what its siblings do. "
+        "It returns one result, which comes back to you as part of the spawn result.", "",
+        "## Limits", "",
+        f"- At most {MAX_CHILDREN} sub-agents per spawn call, and at most {MAX_AGENTS} sub-agents for the whole request, "
+        "counting the sub-agents they start themselves.",
+        f"- Agents nest at most {MAX_DEPTH} levels below the root. An agent at the deepest level cannot start sub-agents, "
+        "so a `loop` role picked there behaves like an `llm` role.",
+        "- Plain and llm agents never start sub-agents. Only loop agents do.",
+        "- A role with a handler or tools only does what those allow; it cannot run arbitrary code.", "",
+        "## How to plan", "",
+        "1. Delegate only when the task has parts that are genuinely independent. A single step needs no sub-agent: "
+        "answer it directly, or use one role.",
+        "2. Pick every role from this catalog by its exact name. Use a role at most once per spawn call (a repeated "
+        "role is renamed `role_2`, `role_3`); the roles under *Root-only roles* are never delegated to.",
+        "3. Prefer a `plain` role for exact data work (looking something up, storing or changing a record, counting). "
+        "It costs no LLM call and is deterministic, but it needs exactly the input its **Input** line shows.",
+        "4. Prefer an `llm` role for a self-contained piece of thinking or writing. Choose a `loop` role only when "
+        "that part itself has independent sub-parts.",
+        "5. Write each task so it stands alone: include every fact, name and number the sub-agent needs.",
+        "6. If one part needs another's result, do not start both together: start the first, read its result, then "
+        "start the next in a later spawn call.",
+        "7. Check **Avoid when** and **Asks the user** before choosing. A role that asks the user pauses the whole "
+        "request until they answer.",
+        "8. When the results are back, merge them into one answer for the user.", "",
+        "## Quick pick", "",
+        "| Role | Kind | Use it to | Input |",
+        "|---|---|---|---|"]
+    out += [f"| `{s.name}` | {s.kind} | {_cell(s.description)} | {_cell(input_hint(s))} |" for s in spawnable]
+    out += ["", "## Roles", ""]
+    for s in spawnable:
+        out += _role_section(s)
+    if root_only:
+        out += ["## Root-only roles", "",
+                "These run only as the top-level agent. They are listed so the catalog is complete; never delegate to "
+                "them.", ""]
+        for s in root_only:
+            out += _role_section(s)
+    return "\n".join(out).rstrip() + "\n"

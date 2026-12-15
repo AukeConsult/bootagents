@@ -30,6 +30,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
+SKILLS.md           the generated skills document for planning: roles, inputs, limits, planning rules
 tests/
 ```
 
@@ -159,11 +160,20 @@ To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name
 `description`, `use_when`, `avoid_when`, `asks_user` and `runnable`, plus optionally `kind`, `handler` (plain agents)
 and `tools` (llm and loop agents), then the agent's instructions as the body. For a plain agent, say in `description`
 or `use_when` what input it expects, since that is what the planner reads.
-Print the whole catalog as one document with:
+### The skills document
+
+[SKILLS.md](SKILLS.md) is the overall skills document, written for a planning LLM (or a person) to read and use to plan
+a task. It explains how the three kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
+role with the input it needs, and a section per role (what it does, runnable, tools, use/avoid/asks). It is generated
+from the skill files, including each plain agent's input format from its handler's schema, so it cannot drift:
 
 ```powershell
-python -m skills
+python -m skills                      # print it
+python -m skills --write SKILLS.md    # refresh the checked-in copy after changing a skill
 ```
+
+A test fails while `SKILLS.md` is out of date. Give it to any LLM as planning context; the loop agents' own prompt uses
+the compact version of the same catalog.
 
 ## Test
 

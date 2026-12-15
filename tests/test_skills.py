@@ -105,6 +105,47 @@ def test_catalog_shows_the_planner_which_runnable_each_role_starts():
     assert "- **Runnable:** `bootagents.lead:Lead`" in md                      # the full document shows the root-only role too
 
 
+def test_checked_in_skills_document_is_up_to_date():
+    from pathlib import Path
+    doc = (Path(__file__).parents[1] / "SKILLS.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert doc == skills.catalog_markdown(), "SKILLS.md is stale: run  python -m skills --write SKILLS.md"
+
+
+def test_skills_document_explains_how_to_plan():
+    md = skills.catalog_markdown()
+    for heading in ("## How agents run", "## Limits", "## How to plan", "## Quick pick", "## Roles", "## Root-only roles"):
+        assert heading in md
+    from functions.task import MAX_AGENTS, MAX_CHILDREN, MAX_DEPTH
+    assert f"At most {MAX_CHILDREN} sub-agents per spawn call" in md and f"at most {MAX_AGENTS} sub-agents" in md
+    assert f"nest at most {MAX_DEPTH} levels" in md                                # limits come from functions.task
+
+
+def test_skills_document_lists_each_role_in_the_right_section():
+    md = skills.catalog_markdown()
+    roles_part, root_part = md.split("## Root-only roles")
+    for name in skills.spawnable_names():
+        assert f"| `{name}` |" in md and f"### {name}\n" in roles_part
+    assert "### lead\n" in root_part and "| `lead` |" not in md                  # root-only: detailed, never in quick pick
+
+
+def test_input_hint_is_derived_from_the_handler_schema():
+    assert skills.input_hint(skills.get("critic")) == "a self-contained instruction in plain text"
+    assert skills.input_hint(skills.get("note_finder")) == "plain text, passed to the function as `query`"
+    assert skills.input_hint(skills.get("note_editor")) == "a JSON object with the fields `id` (integer), `text` (string)"
+
+
+def test_skills_document_describes_the_tools_of_a_role():
+    md = skills.catalog_markdown()
+    assert "`note_add` (Store a new note in the database and return it)" in md
+
+
+def test_multi_line_instructions_stay_inside_the_blockquote():
+    md = skills.catalog_markdown()
+    section = md.split("### analyst\n")[1].split("### archivist\n")[0]
+    quoted = section.split("Instructions:\n\n")[1].strip().splitlines()
+    assert len(quoted) > 1 and all(line.startswith(">") for line in quoted)
+
+
 def test_kind_defaults_to_llm():
     s = skills.parse(skill_text())
     assert (s.kind, s.handler, s.tools) == ("llm", "", ())

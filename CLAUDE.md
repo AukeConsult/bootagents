@@ -48,7 +48,10 @@ with one result. See README.md for the full description.
   hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead` and `dummy` have their own. A loop
   agent's prompt lists only the spawnable roles, with their kinds and runnables. Add a role by adding
   a file; the file name must match `name`, and `generalist` must stay (it is the fallback, and a loop agent so unknown
-  roles can still delegate). `lead` is root-only. `python -m skills` prints the catalog.
+  roles can still delegate). `lead` is root-only. `SKILLS.md` at the project root is the generated planning document
+  (`skills.catalog_markdown()`, written for an LLM to plan with; plain agents' input formats come from their handler's
+  schema). After changing a skill file, a handler's schema or the limits in `functions.task`, run
+  `python -m skills --write SKILLS.md`; a test fails while it is stale. Never edit it by hand.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
