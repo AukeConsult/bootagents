@@ -68,6 +68,9 @@ with one result. See README.md for the full description.
   `serve`, `task`, `registry`. New base classes go in `core`, new helpers beside `llm`. Runnables import from here;
   nothing in `functions` imports from `bootagents`, and it is never started directly.
   `functions.tools` imports the sibling `handlers` package lazily (`ensure_loaded`), which is the only upward import.
+- `functions.agents.AGENTS` is the hardcoded list of every agent role by name with its executable (the runnable,
+  `module:Class`); `agents.table()` prints it. `tests/test_agents_list.py` keeps it equal to the skill catalog, so a new
+  role goes in both.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
   avoid_when, asks_user, `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
   to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
@@ -93,6 +96,14 @@ with one result. See README.md for the full description.
   `tests/conftest.py` points `BOOTAGENTS_SECRETS` at a missing file so tests never see it, and `tests/test_vault.py`
   checks with a canary value that nothing leaks (model messages, logs, results, registry, command line). The `credential_check`
   role and `handlers/credentials.py` are the diagnostic and the template.
+- **Standalone exe** (README "Standalone exe"): `pyinstaller bootagents.spec --noconfirm` builds `dist/bootagents/` (one-folder, on
+  purpose: one-file would unpack per agent process and `terminate()` would only end the stub). `bootagents.__main__`
+  (`bootagents <command>` or `-m <module>`; also the `bootagents` console script and `python -m bootagents`) is the exe's
+  entry point and is not a runnable. It exists because a frozen exe has no `python -m`: `Runnable.popen` still builds
+  `<sys.executable> -m <module> ...`, and in the exe that re-runs itself, which runs the module with `runpy` as `__main__`.
+  When frozen, `env.ROOT` is the exe's folder (`.env`, `secrets.env`, `works/`). A module that is only named by a string
+  (skill `runnable:`, `handlers/` auto-import) is invisible to PyInstaller, so the spec collects whole packages; a new
+  top-level package or data file needs a line in `bootagents.spec`. `build/` and `dist/` are git-ignored.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.

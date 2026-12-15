@@ -146,6 +146,24 @@ python -m venv .venv
 pip install -e ".[dev]"
 ```
 
+### Standalone exe (PyInstaller)
+
+To run on a machine without Python, build a one-folder exe:
+
+```powershell
+pip install -e ".[build]"
+pyinstaller bootagents.spec --noconfirm          # -> dist\bootagents\bootagents.exe (+ _internal\)
+dist\bootagents\bootagents.exe server            # or: demo "request", send 9300 "task", worker <role> <port>, ...
+```
+
+`bootagents.exe <command>` is every console script in one: `server`, `demo`, `monitor`, `lead`, `worker`, `dummy`,
+`context`, `send`. Agents start each other by running the exe again with `-m <module>` (what `python -m` does when not
+frozen), so the whole tree comes from the one folder. Copy the whole folder, not just the exe. `.env`, `secrets.env` and
+the `works/` folder are looked for next to the exe (or in the current directory for `.env`). It is a one-folder build on
+purpose: a one-file exe would unpack itself once per agent process, and on Windows `terminate()` would end only its
+unpacking stub. Rebuild after changing code, skills or handlers; `bootagents.spec` collects the `bootagents`, `functions`,
+`handlers` and `skills` packages whole because roles and handlers are found by name at run time.
+
 ## Run
 
 There are three ways to give the agents a task: the web page, a one-shot console demo, and a console client.

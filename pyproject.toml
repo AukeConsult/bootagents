@@ -18,8 +18,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+build = ["pyinstaller"]
 
 [project.scripts]
+bootagents = "bootagents.__main__:main"
 bootagents-demo = "bootagents.demo:main"
 bootagents-lead = "bootagents.lead:main"
 bootagents-dummy = "bootagents.dummy:main"

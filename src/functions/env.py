@@ -9,11 +9,14 @@ import time (`llm`, `registry`, `handlers.notes`) sees the values. Rules:
 Lines are `NAME=value`, optionally with `export ` in front, quotes around the value and a `# comment` after it."""
 import os
 import re
+import sys
 from pathlib import Path
 
 DISABLE = "BOOTAGENTS_NO_ENV_FILE"
 PATH_VAR = "BOOTAGENTS_ENV"
-ROOT = Path(__file__).resolve().parents[2]            # src/functions/env.py -> the project root
+# The project root: src/functions/env.py -> two levels up. In the PyInstaller exe the code is unpacked somewhere else, so
+# the root is the folder holding the exe: that is where .env, secrets.env and the works/ folder are looked for.
+ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
