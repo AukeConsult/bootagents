@@ -20,6 +20,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 - Agents nest at most 2 levels below the root. An agent at the deepest level cannot start sub-agents, so a `loop` role picked there behaves like an `llm` role.
 - Plain and llm agents never start sub-agents. Only loop agents do.
 - A role with a handler or tools only does what those allow; it cannot run arbitrary code.
+- Credentials are never part of a task. A role that needs one (its **Credentials** line) is handed it by the code that starts it, if the agent starting it holds it. Never write a secret into a task, and do not ask for one.
 
 ## How to plan
 
@@ -40,6 +41,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | plain text naming the options to compare and the goal or constraints that matter, with the known facts included. | plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason. |
 | `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | plain text saying what to look up, change or record, with any note ids or wording needed. | plain text report of what was found or changed, citing note ids. |
 | `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | plain text describing what to write or review; include the language or framework and any code to review. | plain text with the code in fenced blocks, naming the language and any assumptions. |
+| `credential_check` | plain | Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential. | any text (it is ignored). Format: any text (it is ignored). | a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}. |
 | `critic` | llm | Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design. | plain text containing the plan, answer or design to examine, written out in full. | plain text: the top few issues ranked by importance, each with a one-line fix or mitigation. |
 | `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | any text. Format: plain text, passed to the function as `text`. | a JSON object {"echo": the text, "length": its number of characters}. |
 | `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | plain text listing the claims to check, one per line, with their source if known. | plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason. |
@@ -106,6 +108,25 @@ Instructions:
 
 > You are a coder sub-agent. Produce correct, minimal code or a concrete technical design for your task. Name the
 > language and any assumptions. Keep examples short and runnable; explain only what is not obvious from the code.
+
+### credential_check
+
+Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential.
+
+- **Kind:** plain: Python function, no LLM
+- **Runnable:** `bootagents.worker:Worker`
+- **Input:** any text (it is ignored). Format: any text (it is ignored).
+- **Output:** a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}.
+- **Handler:** `handlers.credentials:credential_check`
+- **Credentials:** `demo_token` (held by the agent and passed down by its parent; they never appear in a task or a model query)
+- **Use when:** you need to check that credentials are passed down the agent tree correctly.
+- **Avoid when:** any real work; it only reports on the demo_token credential.
+- **Asks the user:** never.
+
+What it does:
+
+> A plain agent: no LLM. It runs handlers.credentials:credential_check, which reads the demo_token credential inside the tool
+> and reports whether it is there. The credential comes from secrets.env (top-level agent) or from the agent that started it.
 
 ### critic
 

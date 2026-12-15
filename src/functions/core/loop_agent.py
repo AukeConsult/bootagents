@@ -3,7 +3,7 @@ import asyncio
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 import skills
-from functions import llm
+from functions import llm, vault
 from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import Runnable, free_port, resolve_runnable
@@ -45,7 +45,7 @@ class LoopAgent(LLMAgent):
             else: job.results[role] = text
         report = "\n\n".join(f"## {role}\n{text}" for role, text in job.results.items())
         self.end_round(job)
-        return Result(report)
+        return Result(vault.scrub(report))                               # what goes back to the model never has a credential
 
     async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict]):
         n, child_budget = split_budget(job.left, len(subtasks))
@@ -54,7 +54,11 @@ class LoopAgent(LLMAgent):
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
         ports = [free_port() for _ in job.subtasks]
         for s, p in zip(job.subtasks, ports):
-            job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], port=p, budget=child_budget))
+            needs = skills.credentials_of(skills.get(s["role"]))         # names only; the values go down the child's stdin
+            given = [n for n in needs if n in vault.held()]
+            if given: await self.say(up, f"passing credentials to {s['role']}: {', '.join(given)}")
+            job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], port=p, budget=child_budget,
+                                              credentials=needs))
         await asyncio.gather(*[wait_for_card(p, proc) for p, proc in zip(ports, job.procs)])
         job.bg = [asyncio.create_task(self.run_child(job, s, p)) for s, p in zip(job.subtasks, ports)]
 

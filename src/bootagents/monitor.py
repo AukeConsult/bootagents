@@ -224,7 +224,7 @@ function ctxhint(){const on=agents.some(s=>s.up&&!s.parent_port&&s.role==='conte
 dctx.textContent=on?'context summaries: on (the context agent writes one after each step)':'context summaries: off (no context agent is running; bootagents-server starts one)'}
 async function p(){agents=await (await fetch('api')).json();targets();banner();ctxhint();
 g.innerHTML=agents.map(s=>`<div class=c style="margin-left:${(s.depth||0)*28}px"><h3><span class="d ${!s.up?'down':s.active?'busy':'up'}"></span>${e(s.name)}<small>${e(s.kind||'')}</small></h3>
-<small>${s.up?`pid ${s.pid} · :${s.port} · up ${s.uptime_s}s · <a href="http://127.0.0.1:${s.port}/dashboard">detail</a>`:`:${s.port} · not responding`}</small>
+${(s.credentials||[]).length?`<small title="the names of the credentials this agent holds, never their values">credentials: ${e(s.credentials.join(', '))}<br></small>`:''}<small>${s.up?`pid ${s.pid} · :${s.port} · up ${s.uptime_s}s · <a href="http://127.0.0.1:${s.port}/dashboard">detail</a>`:`:${s.port} · not responding`}</small>
 ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.completed}</b> · errors <b>${s.errors}</b></div>
 <table>${s.recent.slice(0,6).map(r=>`<tr><td>${r.id.slice(0,6)}<td>${e(r.input)}<td class="${r.state=='running'||r.state=='input-required'?'r':r.state=='error'?'e':''}">${r.state}<td>${r.secs}s</tr>`).join('')}</table>
 <pre class=l>${e((s.logs||[]).slice(-4).join('\\n'))}</pre>`:''}</div>`).join('')}

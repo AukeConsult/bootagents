@@ -19,8 +19,12 @@ base classes of their own, each in its own module, and differ only in how they R
                           result and the loop continues, so it may delegate again or answer.
 
 The process basics (context flags, log buffer, starting and stopping child processes, the parent watch) come from
-Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill names (`runnable:`)."""
-import asyncio, traceback
+Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill names (`runnable:`).
+
+Credentials (functions.vault): an agent holds the ones its skill, handler and tools declare, taken from secrets.env if it
+is top-level or handed down by its parent. They are used only inside tool code. Everything an agent sends out (log lines,
+the result, a failure, a question) is scrubbed of the values it holds."""
+import asyncio, sys, traceback
 from abc import abstractmethod
 from dataclasses import dataclass
 from a2a.server.agent_execution import AgentExecutor
@@ -28,7 +32,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import TaskState
 import skills
-from functions import llm
+from functions import llm, vault
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
 from functions.task import MAX_AGENTS, Task, brief_of, parent_id_of
@@ -91,6 +95,10 @@ class Agent(Runnable, AgentExecutor):
     def label(self) -> str:
         return self.role
 
+    def credential_names(self) -> tuple[str, ...]:
+        """What this agent holds: its role's credentials (and, for the root loop agent, those of every role it may start)."""
+        return skills.credentials_needed(self.role, root=self.depth == 0)
+
     @abstractmethod
     async def work(self, job: Job, up) -> "Done | Pause":
         """Run (or continue) the task. Called again after a Pause once the human has answered."""
@@ -109,11 +117,12 @@ class Agent(Runnable, AgentExecutor):
         s = skills.get(self.role)
         serve(self.role, s.description, self.port, self, "work", s.description,
               meta=dict(role=self.role, kind=s.kind, depth=self.depth, parent_port=self.parent_port,
-                        live=llm.LIVE, model=llm.MODEL if llm.LIVE else None))   # the monitor page shows the mode
+                        live=llm.LIVE, model=llm.MODEL if llm.LIVE else None,   # the monitor page shows the mode
+                        credentials=vault.held()))                              # and the names (never values) held
 
     # ---- logging: lines are kept by Runnable.log/record and sent to the caller as status updates
     async def send(self, up, line: str):
-        await up.update_status(TaskState.TASK_STATE_WORKING, message=new_text_message(line))
+        await up.update_status(TaskState.TASK_STATE_WORKING, message=new_text_message(vault.scrub(line)))
 
     async def say(self, up, text: str):
         await self.send(up, self.log(text))
@@ -135,9 +144,9 @@ class Agent(Runnable, AgentExecutor):
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
-            traceback.print_exc()
+            print(vault.scrub(traceback.format_exc()), file=sys.stderr)
             self.cleanup(tid)
-            await up.failed(new_text_message(f"{self.role} failed: {e!r}"))
+            await up.failed(new_text_message(vault.scrub(f"{self.role} failed: {e!r}")))
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
@@ -151,13 +160,13 @@ class Agent(Runnable, AgentExecutor):
         if isinstance(outcome, Pause):
             job.asking = outcome.who
             if outcome.who[0] == "self": await self.say(up, f"needs input: {outcome.text}")
-            await up.requires_input(new_text_message(outcome.text))     # pause; the task stays open
+            await up.requires_input(new_text_message(vault.scrub(outcome.text)))   # pause; the task stays open
             return                                                       # the framework re-calls execute() on the reply
         await self.finish(job, up, outcome.text)                         # 4. FINISH
 
     async def finish(self, job: Job, up, text: str):
         await self.say(up, "finished")
-        await up.add_artifact([new_text_part(text)], name=f"{self.role} result")
+        await up.add_artifact([new_text_part(vault.scrub(text))], name=f"{self.role} result")
         await up.complete()
         self.cleanup(job.task.id)
 

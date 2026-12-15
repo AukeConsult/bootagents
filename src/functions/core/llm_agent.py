@@ -1,7 +1,7 @@
 """Type 2, LLMAgent: an LLM conversation that can call tools."""
 import json
 import skills
-from functions import llm, tools
+from functions import llm, tools, vault
 from functions.core.agent import Agent, Done, Job, Pause, Result
 
 
@@ -51,5 +51,6 @@ class LLMAgent(Agent):
         if call.name in skills.get(self.role).tools:
             await self.say(up, f"tool {call.name} {json.dumps(call.input)[:60]}")
             try: return Result(await tools.run(tools.get(call.name), call.input))
-            except Exception as e: return Result(f"{type(e).__name__}: {e}", error=True)   # let the model recover
+            except Exception as e:                                       # let the model recover (it never sees a credential)
+                return Result(vault.scrub(f"{type(e).__name__}: {e}"), error=True)
         return Result(f"unknown tool '{call.name}'", error=True)

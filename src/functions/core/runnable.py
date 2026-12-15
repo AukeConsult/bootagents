@@ -8,10 +8,13 @@ The basics every runnable shares live here:
   - process context: port, depth, budget and parent_port, with the common command-line flags (context_parser)
   - a log buffer (log / record) whose lines carry the runnable's label and depth
   - child processes: spawn_child starts a runnable one level deeper wired back to this one, stop ends them
-  - the parent watch: a child exits on its own when the runnable that started it stops answering"""
+  - the parent watch: a child exits on its own when the runnable that started it stops answering
+  - credentials: a runnable names the credentials it needs (credential_names); a top-level one reads them from
+    secrets.env at startup, a child is handed what its parent holds on its stdin (see functions.vault)"""
 import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, threading, time
 from abc import ABC, abstractmethod
 import httpx
+from functions import vault
 from functions.task import MAX_AGENTS, format_log
 
 
@@ -84,25 +87,42 @@ class Runnable(ABC):
         """Build an instance from command-line arguments (default: no arguments)."""
         return cls()
 
+    def credential_names(self) -> tuple[str, ...]:
+        """The credentials this runnable needs, by name. None by default; an agent takes them from its skill."""
+        return ()
+
     @classmethod
     def main(cls, argv: list[str] | None = None) -> None:
-        """Process entry point: parse arguments, watch the parent (if there is one), then run."""
-        runnable = cls.from_argv(sys.argv[1:] if argv is None else argv)
+        """Process entry point: parse arguments, take the credentials it needs, watch the parent (if there is one), run.
+        Credentials come from the parent on stdin (when it started this process with the vault flag) or, for a top-level
+        process, from secrets.env. Only the names this runnable declares are kept, and they are never put into os.environ."""
+        argv = list(sys.argv[1:] if argv is None else argv)
+        handed = vault.FLAG in argv
+        runnable = cls.from_argv([a for a in argv if a != vault.FLAG])
+        wanted = runnable.credential_names()
+        if handed: vault.hold(vault.read_handoff(sys.stdin.buffer), only=wanted)
+        elif wanted and not runnable.parent_port: vault.hold(vault.load_file(wanted))
         if runnable.parent_port: watch_parent(runnable.parent_port)
         runnable.run()
 
     @classmethod
-    def popen(cls, *args) -> subprocess.Popen:
+    def popen(cls, *args, credentials: dict[str, str] | None = None) -> subprocess.Popen:
         """Start this runnable in a new Python process: python -m <module of cls> <args...>.
         Works from inside a process that was itself started with `python -m <module>` (where the class's module is
-        reported as __main__) by looking up the real module name."""
+        reported as __main__) by looking up the real module name. `credentials` (name -> value) are written to the new
+        process's stdin and nowhere else: not its command line, its environment or any message."""
         module = cls.__module__
         if module == "__main__":
             spec = getattr(sys.modules["__main__"], "__spec__", None)
             if spec is None:
                 raise RuntimeError(f"cannot start {cls.__name__}: run it with `python -m <module>`, not as a script")
             module = spec.name
-        return subprocess.Popen([sys.executable, "-m", module, *map(str, args)])
+        cmd = [sys.executable, "-m", module, *map(str, args)]
+        if not credentials:
+            return subprocess.Popen(cmd)
+        proc = subprocess.Popen(cmd + [vault.FLAG], stdin=subprocess.PIPE)
+        vault.hand_over(proc, credentials)
+        return proc
 
     # ---- process context on the command line
     @classmethod
@@ -116,7 +136,8 @@ class Runnable(ABC):
 
     # ---- logging
     def record(self, line: str) -> str:
-        """Keep an already formatted log line (for the monitor) and return it."""
+        """Keep an already formatted log line (for the monitor) and return it, with any credential value replaced."""
+        line = vault.scrub(line)
         self.logs.append(line)
         return line
 
@@ -125,9 +146,11 @@ class Runnable(ABC):
         return self.record(format_log(self.label, self.depth, text))
 
     # ---- child processes
-    def spawn_child(self, cls: "type[Runnable]", *args, port: int, budget: int) -> subprocess.Popen:
-        """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port."""
-        return cls.popen(*args, port, "--depth", self.depth + 1, "--budget", budget, "--parent-port", self.port)
+    def spawn_child(self, cls: "type[Runnable]", *args, port: int, budget: int, credentials=()) -> subprocess.Popen:
+        """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port.
+        `credentials` are the names the child needs; it is handed those this process holds, on its stdin (see vault)."""
+        return cls.popen(*args, port, "--depth", self.depth + 1, "--budget", budget, "--parent-port", self.port,
+                         credentials=vault.grant(credentials))
 
     @staticmethod
     def stop(procs: list[subprocess.Popen]) -> None:

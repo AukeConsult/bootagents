@@ -19,12 +19,18 @@ input, output. Optional:
   handler   module.path:function  the function a plain agent runs (must be registered with functions.tools.tool)
   tools     comma-separated tool names an llm/loop agent may call
   spawnable no  to keep a role out of the planner's choices (root-only roles such as lead)
+  credentials  comma-separated credential names (never values) the agent must hold, besides those its handler and tools
+            declare themselves; a loop agent lists the ones it hands down to its sub-agents. See functions.vault: values
+            come from secrets.env or from the parent agent and never reach a model. The root agent holds every
+            credential the roles it may start declare, and passes each sub-agent only what that role declares.
 
 To add a role, drop a new `<name>.md` file here, then refresh the checked-in planning document with
 `python -m skills --write SKILLS.md` (a test fails while it is stale). `python -m skills` prints that document."""
 import functools, re
 from dataclasses import dataclass
 from importlib import resources
+
+from functions import vault
 
 FALLBACK = "generalist"
 FIELDS = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output")
@@ -48,6 +54,7 @@ class Skill:
     kind: str = "llm"
     handler: str = ""               # plain agents: "module.path:function"
     tools: tuple[str, ...] = ()     # llm/loop agents: tool names from functions.tools
+    credentials: tuple[str, ...] = ()   # names of credentials the role needs in addition to those of its handler / tools
 
 
 def parse(text: str) -> Skill:
@@ -65,6 +72,8 @@ def parse(text: str) -> Skill:
         raise ValueError(f"skill is missing fields: {', '.join(missing)}")
     kind, handler = meta.get("kind", "llm"), meta.get("handler", "")
     tools = tuple(t.strip() for t in meta.get("tools", "").split(",") if t.strip())
+    credentials = tuple(c.strip() for c in meta.get("credentials", "").split(",") if c.strip())
+    vault.check_names(credentials)
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     if not re.fullmatch(PATH, meta["runnable"]):
@@ -77,7 +86,8 @@ def parse(text: str) -> Skill:
     elif handler:
         raise ValueError("only a plain skill has a handler")
     return Skill(**{f: meta[f] for f in FIELDS}, instructions=m.group(2).strip(),
-                 spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools)
+                 spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools,
+                 credentials=credentials)
 
 
 @functools.lru_cache(maxsize=None)
@@ -110,10 +120,36 @@ def get(role: str) -> Skill:
     return skills.get(role) or skills.get(re.sub(r"_\d+$", "", role)) or skills[FALLBACK]
 
 
+def credentials_of(s: Skill) -> tuple[str, ...]:
+    """The credential names (never values) a role needs: the ones its skill declares plus those of its handler and tools."""
+    from functions import tools
+    names = set(s.credentials)
+    if s.handler: names |= set(tools.resolve_handler(s.handler).credentials)
+    for t in s.tools: names |= set(tools.get(t).credentials)
+    return tuple(sorted(names))
+
+
+def credentials_needed(role: str, root: bool = False) -> tuple[str, ...]:
+    """What an agent of this role must hold: its own credentials, and when it is the root loop agent (the one that hands
+    credentials down) those of every role it may start. Each sub-agent is then handed only its own role's."""
+    s = get(role)
+    names = set(credentials_of(s))
+    if root and s.kind == "loop":
+        for other in load().values():
+            if other.spawnable: names |= set(credentials_of(other))
+    return tuple(sorted(names))
+
+
+def _credential_note(s: Skill) -> str:
+    names = credentials_of(s)
+    return f" Credentials: {', '.join(names)} (passed to it automatically when you hold them; never put them in a task)." if names else ""
+
+
 def catalog_text() -> str:
     """Compact catalog of the spawnable roles, for the prompt of an agent that may start sub-agents."""
     return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}; starts {s.runnable}]: {s.description} "
                      f"Use when: {s.use_when} Avoid when: {s.avoid_when} Input: {input_hint(s)} Output: {s.output}"
+                     f"{_credential_note(s)}"
                      for s in load().values() if s.spawnable)
 
 
@@ -151,6 +187,9 @@ def _role_section(s: Skill) -> list[str]:
     if s.handler: out.append(f"- **Handler:** `{s.handler}`")
     if s.tools:
         out.append("- **Tools:** " + "; ".join(f"`{n}` ({tools.get(n).description.rstrip('.')})" for n in s.tools))
+    if credentials_of(s):
+        out.append("- **Credentials:** " + ", ".join(f"`{n}`" for n in credentials_of(s)) +
+                   " (held by the agent and passed down by its parent; they never appear in a task or a model query)")
     out += [f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}", f"- **Asks the user:** {s.asks_user}",
             "", "Instructions:" if s.kind != "plain" else "What it does:", ""]
     out += [f"> {line}" if line else ">" for line in s.instructions.splitlines()]
@@ -188,7 +227,9 @@ def catalog_markdown() -> str:
         f"- Agents nest at most {MAX_DEPTH} levels below the root. An agent at the deepest level cannot start sub-agents, "
         "so a `loop` role picked there behaves like an `llm` role.",
         "- Plain and llm agents never start sub-agents. Only loop agents do.",
-        "- A role with a handler or tools only does what those allow; it cannot run arbitrary code.", "",
+        "- A role with a handler or tools only does what those allow; it cannot run arbitrary code.",
+        "- Credentials are never part of a task. A role that needs one (its **Credentials** line) is handed it by the code "
+        "that starts it, if the agent starting it holds it. Never write a secret into a task, and do not ask for one.", "",
         "## How to plan", "",
         "1. Delegate only when the task has parts that are genuinely independent. A single step needs no sub-agent: "
         "answer it directly, or use one role.",

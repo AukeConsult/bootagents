@@ -9,10 +9,21 @@ Write a function in the `handlers` package and register it:
 
 The function can do anything Python can (read or update a database, call an API, process its input) and returns a
 string or JSON-serialisable data. Only registered functions can be run: an LLM can ask for a tool by name, but it can
-never name arbitrary code. Inputs are checked against the schema before the function is called."""
+never name arbitrary code. Inputs are checked against the schema before the function is called.
+
+A function that needs a credential declares its name and reads it while it runs, so the value never goes through a
+model or a task:
+
+    @tool("repo_list", "List the repositories of the account.", credentials=["github_token"])
+    def repo_list():
+        token = vault.get("github_token")      # only works inside a tool that declared it; see functions.vault
+
+What the function returns is scrubbed of every held credential value before it is passed on."""
 import asyncio, importlib, json
 from dataclasses import dataclass
 from typing import Callable
+
+from functions import vault
 
 TIMEOUT = 30.0          # seconds a single call may take
 
@@ -26,20 +37,22 @@ class Tool:
     description: str
     schema: dict
     fn: Callable
+    credentials: tuple[str, ...] = ()       # names of the credentials the function reads with vault.get (never in the spec)
 
     def spec(self) -> dict:
-        """The tool as the LLM API wants it."""
+        """The tool as the LLM API wants it. It has no credential field: the model can neither give nor ask for a value."""
         return {"name": self.name, "description": self.description, "input_schema": self.schema}
 
 
-def tool(name: str, description: str, schema: dict | None = None):
+def tool(name: str, description: str, schema: dict | None = None, credentials=()):
     """Decorator: register a function under `name`."""
     schema = schema or {"type": "object", "properties": {}}
+    credentials = vault.check_names(credentials)
     def register(fn):
         old = _REGISTRY.get(name)
         if old and (old.fn.__module__, old.fn.__qualname__) != (fn.__module__, fn.__qualname__):
             raise ValueError(f"tool {name!r} is already registered by {old.fn.__module__}.{old.fn.__qualname__}")
-        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn)
+        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn, credentials)
         return fn
     return register
 
@@ -97,12 +110,14 @@ def args_from_task(t: Tool, text: str) -> dict:
 
 
 async def run(t: Tool, args: dict) -> str:
-    """Validate args, run the function (in a thread, with a timeout) and return its result as a string."""
+    """Validate args, run the function (in a thread, with a timeout) and return its result as a string. While it runs it
+    may read the credentials it declared; its result is scrubbed of every credential value this process holds."""
     errors = validate(args, t.schema)
     if errors:
         raise ValueError(f"bad input for {t.name}: " + "; ".join(errors))
     try:
-        out = await asyncio.wait_for(asyncio.to_thread(t.fn, **args), TIMEOUT)
+        with vault.scope(t.credentials):                 # the thread inherits this context
+            out = await asyncio.wait_for(asyncio.to_thread(t.fn, **args), TIMEOUT)
     except asyncio.TimeoutError:
         raise TimeoutError(f"{t.name} did not finish within {TIMEOUT:g}s") from None
-    return out if isinstance(out, str) else json.dumps(out, default=str)
+    return vault.scrub(out if isinstance(out, str) else json.dumps(out, default=str))

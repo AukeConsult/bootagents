@@ -249,7 +249,7 @@ def test_start_round_starts_the_runnable_of_each_role(monkeypatch):
 
     class Real(FakeLoop):
         start_round = LoopAgent.start_round
-        def spawn_child(self, cls, *args, port, budget):
+        def spawn_child(self, cls, *args, port, budget, credentials=()):
             started.append((cls, args))
             return type("P", (), {"terminate": lambda s: None, "wait": lambda s, timeout=None: None})()
         async def run_child(self, job, s, port): pass
@@ -285,7 +285,7 @@ def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkey
     class Real(FakeLoop):                                        # the real start_round, with no processes behind it
         start_round = LoopAgent.start_round
         def __init__(self, *a, **k): super().__init__(*a, **k); self.budgets = []
-        def spawn_child(self, cls, *args, port, budget): self.budgets.append(budget); return Proc()
+        def spawn_child(self, cls, *args, port, budget, credentials=()): self.budgets.append(budget); return Proc()
         async def run_child(self, job, s, port): pass
 
     async def go():
@@ -442,7 +442,7 @@ from functions.core.runnable import Runnable
 class Broken(Runnable):
     def run(self): pass
     @classmethod
-    def popen(cls, *a): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
+    def popen(cls, *a, credentials=None): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
 class BadLoop(LoopAgent):
     def runnable_for(self, role): return Broken
 class Bad(Worker):

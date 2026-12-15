@@ -81,6 +81,18 @@ with one result. See README.md for the full description.
   (`skills.catalog_markdown()`, written for an LLM to plan with; plain agents' input formats come from their handler's
   schema). After changing a skill file, a handler's schema or the limits in `functions.task`, run
   `python -m skills --write SKILLS.md`; a test fails while it is stale. Never edit it by hand.
+- **Credentials** (`functions.vault`; README "Credentials"): values live in the git-ignored `secrets.env`
+  (`BOOTAGENTS_SECRETS`), never in `.env`/`os.environ` (children inherit that) and never in a model query. A skill
+  (`credentials:`) or `@tool(..., credentials=[...])` declares names; `skills.credentials_needed(role, root)` is what an
+  agent holds (the root loop agent also holds every spawnable role's, so it can hand them down). `Runnable.main` loads
+  them (top-level: from the file; a child: from its stdin, when `Runnable.popen(credentials=...)` added `--secrets-stdin`),
+  `LoopAgent.start_round` passes each child `vault.grant(its role's names)`, a tool reads one with `vault.get` (only
+  inside `tools.run`'s `vault.scope`), and `vault.scrub` runs on tool results, errors, `Runnable.record`, `Agent.send`,
+  results, failures and questions. Do not log, return or print a value, put one in a task, or ask for one with `ask_user`
+  (the answer goes into the conversation). Never read or print `secrets.env`, or create one holding a user's real values;
+  `tests/conftest.py` points `BOOTAGENTS_SECRETS` at a missing file so tests never see it, and `tests/test_vault.py`
+  checks with a canary value that nothing leaks (model messages, logs, results, registry, command line). The `credential_check`
+  role and `handlers/credentials.py` are the diagnostic and the template.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
@@ -116,7 +128,8 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
   agents can start agents. Run runnables with `-m`, never as plain scripts.
 - The agent registry lives in the temp dir (`%TEMP%\bootagents-registry`, override with `A2A_REGISTRY`). On Windows,
   `terminate()` skips cleanup hooks, so stale entries can remain; `monitor` removes them.
-- The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
+- Credentials for agents go in `secrets.env` (git-ignored, template `secrets.env.example`), see the Credentials bullet above.
+  The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
   to a process through the environment only. Settings (key, `ANTHROPIC_MODEL`, ...) can also come from a git-ignored
   `.env`, loaded by `functions.env.load()` from `functions/__init__.py` (so before `llm`/`registry` read the
   environment); real environment variables win, values are never printed, `.env.example` is the template, and I must not

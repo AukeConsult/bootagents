@@ -111,6 +111,33 @@ functions can be run, so a model can name a tool but never arbitrary code. The e
 placeholders over a small SQLite file (`BOOTAGENTS_DB`, default in the temp folder). They are one specific,
 parameterised operation each, so a caller can never run arbitrary SQL; copy that style for your own data.
 
+### Credentials
+
+An agent that needs a password, token or key to reach a resource gets it as a **credential**: a name (`github_token`) and a
+value. The value never goes into a model query, a task, a log line, the document or the agent registry; only the name does,
+and only code inside a tool reads the value.
+
+1. **Put the value in `secrets.env`** (copy `secrets.env.example`; the file is git-ignored; `BOOTAGENTS_SECRETS` names
+   another file). One `NAME=value` per line, the name in capitals: `GITHUB_TOKEN=ghp_...`. It is not loaded into the
+   environment, so child processes do not inherit it.
+2. **Declare the name** where it is used: on the tool, `@tool("repo_list", "...", credentials=["github_token"])`, and
+   read it inside the function with `vault.get("github_token")` (from `functions import vault`). It works only inside a
+   tool that declared the name, and only while the tool runs. A skill may also list `credentials: github_token, db_main`;
+   a loop agent that hands credentials to its own sub-agents lists them there.
+3. **That is all.** A top-level agent reads from `secrets.env` only the names its role declares. When an agent starts a
+   sub-agent it hands it the credentials that role declares, and only those the parent itself holds, so a child can never
+   get more than its parent. The values go through the child's stdin (not its command line, not its environment, not a
+   message). The root loop agent (`lead`) holds every credential any role it may start declares and gives each
+   sub-agent only its own. The planner sees the names in `SKILLS.md` and is told never to write a secret into a task.
+
+As well as keeping values out of prompts, every value an agent holds is replaced by `[secret:name]` in tool results, errors,
+log lines, answers and results before they leave the tool or the agent, so a value a tool returns by mistake still does not
+reach the model, the caller or the document. This catches the value as it is (and JSON-escaped), not a transformed copy, so
+a tool must not return a secret at all, and you must not type one into an answer to an agent's question. A missing
+credential is an error that names it; it is never asked of you through the model. The page shows each agent's credential
+names (not values). Try the plumbing with the `credential_check` role: put `DEMO_TOKEN=anything` in `secrets.env`, restart
+the server, and send it a task; it reports whether the value arrived and a short fingerprint of it.
+
 ## Setup
 
 ```powershell

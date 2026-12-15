@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 registry/
 .env
+/secrets.env
 /apikeys.txt
 /works/
 
