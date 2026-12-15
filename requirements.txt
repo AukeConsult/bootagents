@@ -1,0 +1,5 @@
+a2a-sdk[http-server]>=1.0
+anthropic
+httpx
+uvicorn
+starlette
