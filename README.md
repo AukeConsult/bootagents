@@ -9,12 +9,13 @@ tools, and LLM loop agents that can start sub-agents.
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, send, monitor, demo: each can be started as its own process)
+src/bootagents/     the runnables (lead, worker, dummy, send, monitor, server, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
     dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
     send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
-    monitor.py      Status page: agent tree with recent log lines, http://127.0.0.1:9000
+    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
+    server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
 src/functions/      shared libraries (imported by the runnables, never started directly)
     core/           the core classes
@@ -28,6 +29,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
+    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
@@ -116,14 +118,42 @@ pip install -e ".[dev]"
 
 ## Run
 
+There are three ways to give the agents a task: the web page, a one-shot console demo, and a console client.
+
+### From the web page
+
 ```powershell
 # optional: use real Claude instead of the offline stand-in
 $env:ANTHROPIC_API_KEY = "..."
+bootagents-server
+```
+
+This starts the page and the lead agent and keeps running (Ctrl+C stops everything it started). Open
+http://127.0.0.1:9000, then:
+
+1. Pick an agent in the list (the lead by default; any other top-level agent you start, such as `bootagents-dummy` or
+   `bootagents-worker <role> <port>`, appears there too). The line beside the list shows the input it takes and the
+   output it returns.
+2. Write the task and press **Send**.
+3. The run appears under the form: the agent's log lines stream in as it works, sub-agents included. If an agent asks a
+   question, it appears with an answer box (press Enter or **Answer**). The result is shown when it finishes, or the
+   reason if it failed.
+
+Below the runs is the agent tree, with each agent's status and recent log lines. Runs live in memory in the monitor
+process, so they are gone when the server stops, and only the last 20 are kept.
+
+The page can make agents do work, so it only serves itself: requests must be addressed to `127.0.0.1:9000` or
+`localhost:9000`, a request from another web site's page is refused, and a task can only be sent to a running
+top-level agent, never to a sub-agent or an arbitrary port.
+
+### From the console
+
+```powershell
 bootagents-demo "Compare SQLite, Postgres and DuckDB, and suggest which to pick."
 ```
 
-Open http://127.0.0.1:9000 while it runs to watch the agent tree and each agent's recent log lines. The individual
-runnables can also be started with `bootagents-lead`, `bootagents-dummy`, `bootagents-monitor` and
+`bootagents-demo` starts the monitor and the lead, sends one request, prints the log and the answer, and stops them
+again. The individual runnables can also be started with `bootagents-lead`, `bootagents-dummy`, `bootagents-monitor` and
 `bootagents-worker <role> <port>`, and a task sent to a running one with `bootagents-send` (below).
 
 Without an API key the demo uses an offline stand-in. To see nested sub-agents offline, put a delegation marker in the
