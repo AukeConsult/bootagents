@@ -28,5 +28,8 @@ bootagents-monitor = "bootagents.monitor:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+skills = ["*.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

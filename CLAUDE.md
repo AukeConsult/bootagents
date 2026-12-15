@@ -13,6 +13,10 @@ answer back. See README.md for the full description.
   another with `MyClass.popen(*args)`, which runs `python -m <its module> <args>`.
 - `src/functions/` holds the shared core libraries: `runnable`, `llm`, `serve`, `registry`. Runnables import from
   here; nothing in `functions` imports from `bootagents`, and it is never started directly.
+- `src/skills/` is the worker skill catalog: one `<role>.md` per sub-agent role (frontmatter: name, description,
+  use_when, avoid_when, asks_user; body: the worker's instructions). `llm.plan` restricts the planner to these roles and
+  `llm.work` runs each worker under its skill's instructions. Add a role by adding a file; the file name must match
+  `name`, and `generalist` must stay (it is the fallback). `python -m skills` prints the catalog.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
