@@ -1,6 +1,8 @@
 ---
 name: analyst
 runnable: bootagents.worker:Worker
+input: plain text naming the options to compare and the goal or constraints that matter, with the known facts included.
+output: plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason.
 description: Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation.
 use_when: there are several candidates to compare, or a decision must be made from known facts.
 avoid_when: the facts still have to be found first, or only a summary or a piece of writing is needed.

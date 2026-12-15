@@ -1,6 +1,8 @@
 ---
 name: critic
 runnable: bootagents.worker:Worker
+input: plain text containing the plan, answer or design to examine, written out in full.
+output: plain text: the top few issues ranked by importance, each with a one-line fix or mitigation.
 description: Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design.
 use_when: a proposal or conclusion should be stress-tested, or the risks of an approach are worth spelling out.
 avoid_when: there is nothing to critique yet, or the user wants options generated rather than judged.

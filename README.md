@@ -157,15 +157,21 @@ Current roles:
   offered as a sub-agent)
 
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
-`description`, `use_when`, `avoid_when`, `asks_user` and `runnable`, plus optionally `kind`, `handler` (plain agents)
-and `tools` (llm and loop agents), then the agent's instructions as the body. For a plain agent, say in `description`
-or `use_when` what input it expects, since that is what the planner reads.
+`description`, `use_when`, `avoid_when`, `asks_user`, `runnable`, `input` and `output`, plus optionally `kind`,
+`handler` (plain agents) and `tools` (llm and loop agents), then the agent's instructions as the body.
+
+`input` and `output` say what format the role takes and returns, for example `output: a JSON object {"words",
+"sentences", "longest_word"}.` The planner reads them to write the right task and to know how to use the result. A plain
+agent's exact input format is also derived from its handler's schema and shown beside `input`, and an LLM agent is told
+its `output` format in its own prompt so its answer follows it. A test runs each plain skill's handler and checks that
+every field it returns is named in `output`.
 ### The skills document
 
 [SKILLS.md](SKILLS.md) is the overall skills document, written for a planning LLM (or a person) to read and use to plan
 a task. It explains how the three kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
-role with the input it needs, and a section per role (what it does, runnable, tools, use/avoid/asks). It is generated
-from the skill files, including each plain agent's input format from its handler's schema, so it cannot drift:
+role with the input it needs and the output it returns, and a section per role (what it does, runnable, input, output,
+tools, use/avoid/asks). It is generated from the skill files, including each plain agent's exact input format from its
+handler's schema, so it cannot drift:
 
 ```powershell
 python -m skills                      # print it

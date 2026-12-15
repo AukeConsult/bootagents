@@ -12,7 +12,8 @@ def test_catalog_has_the_expected_roles():
 
 def test_every_skill_is_complete():
     for s in skills.load().values():
-        assert all([s.name, s.description, s.use_when, s.avoid_when, s.asks_user, s.runnable, s.instructions]), s.name
+        assert all([s.name, s.description, s.use_when, s.avoid_when, s.asks_user, s.runnable, s.input, s.output,
+                    s.instructions]), s.name
 
 
 def test_get_unknown_role_falls_back_to_generalist():
@@ -35,7 +36,7 @@ def test_parse_rejects_missing_fields():
 
 def test_parse_handles_crlf():
     text = ("---\r\nname: x\r\ndescription: d\r\nuse_when: u\r\navoid_when: a\r\nasks_user: q\r\n"
-            "runnable: bootagents.worker:Worker\r\n---\r\nBody\r\n")
+            "runnable: bootagents.worker:Worker\r\ninput: i\r\noutput: o\r\n---\r\nBody\r\n")
     assert skills.parse(text).instructions == "Body"
 
 
@@ -63,7 +64,8 @@ def test_delegating_prompt_lists_every_spawnable_role():
     assert "- lead [" not in prompt
 
 
-BASE = "name: x\ndescription: d\nuse_when: u\navoid_when: a\nasks_user: q\nrunnable: bootagents.worker:Worker\n"
+BASE = ("name: x\ndescription: d\nuse_when: u\navoid_when: a\nasks_user: q\nrunnable: bootagents.worker:Worker\n"
+        "input: i\noutput: o\n")
 
 def skill_text(extra=""):
     return f"---\n{BASE}{extra}---\nBody\n"
@@ -128,10 +130,46 @@ def test_skills_document_lists_each_role_in_the_right_section():
     assert "### lead\n" in root_part and "| `lead` |" not in md                  # root-only: detailed, never in quick pick
 
 
-def test_input_hint_is_derived_from_the_handler_schema():
-    assert skills.input_hint(skills.get("critic")) == "a self-contained instruction in plain text"
-    assert skills.input_hint(skills.get("note_finder")) == "plain text, passed to the function as `query`"
-    assert skills.input_hint(skills.get("note_editor")) == "a JSON object with the fields `id` (integer), `text` (string)"
+def test_input_and_output_are_required_for_every_skill():
+    for field in ("input", "output"):
+        with pytest.raises(ValueError, match=f"missing fields: {field}"):
+            skills.parse(skill_text().replace(f"{field}: {field[0]}\n", ""))
+
+
+def test_input_hint_adds_the_exact_handler_format_for_plain_skills():
+    assert skills.input_hint(skills.get("critic")) == skills.get("critic").input          # llm: just what is declared
+    assert skills.input_hint(skills.get("note_finder")) == (
+        "the word or phrase to search for. Format: plain text, passed to the function as `query`.")
+    assert skills.input_hint(skills.get("note_editor")) == (
+        "the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string).")
+
+
+@pytest.mark.parametrize("role, task", [("note_keeper", "hi"), ("note_editor", '{"id": 1, "text": "x"}'),
+                                        ("note_finder", "hi"), ("word_counter", "One two."), ("dummy", "x")])
+def test_declared_output_names_the_fields_the_handler_returns(role, task, tmp_path, monkeypatch):
+    """Drift guard: every field of what a plain skill's handler really returns appears in its declared output."""
+    import asyncio, json
+    from functions import tools
+    monkeypatch.setenv("BOOTAGENTS_DB", str(tmp_path / "notes.db"))
+    tools.ensure_loaded()
+    tools.get("note_add").fn("hi")
+    s = skills.get(role)
+    t = tools.resolve_handler(s.handler)
+    out = json.loads(asyncio.run(tools.run(t, tools.args_from_task(t, task))))
+    row = out[0] if isinstance(out, list) else out
+    assert row and all(f'"{key}"' in s.output for key in row), (role, row, s.output)
+
+
+def test_skills_document_and_prompts_show_input_and_output():
+    md, text = skills.catalog_markdown(), skills.catalog_text()
+    assert "| Role | Kind | Use it to | Input | Output |" in md
+    assert "- **Output:** a JSON object {\"words\", \"sentences\", \"longest_word\"}." in md
+    assert "Input: the text to analyse. Format: plain text, passed to the function as `text`. Output: a JSON object" in text
+    assert all(f"Output: {s.output}" in text for s in skills.load().values() if s.spawnable)
+
+
+def test_an_agents_own_prompt_states_the_output_format_it_must_return():
+    assert f"The result you return must be: {skills.get('critic').output}" in llm.system_prompt("critic", False)
 
 
 def test_skills_document_describes_the_tools_of_a_role():

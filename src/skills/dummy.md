@@ -1,6 +1,8 @@
 ---
 name: dummy
 runnable: bootagents.dummy:Dummy
+input: any text.
+output: a JSON object {"echo": the text, "length": its number of characters}.
 kind: plain
 handler: handlers.dummy:dummy_echo
 description: Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker.

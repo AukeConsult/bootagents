@@ -1,6 +1,8 @@
 ---
 name: generalist
 runnable: bootagents.worker:Worker
+input: plain text describing the task, with every fact needed to do it.
+output: plain text: the concise result of the task.
 kind: loop
 description: Handles a self-contained task that fits none of the more specific roles.
 use_when: no other role fits, or the task is small and does not need a specialist.

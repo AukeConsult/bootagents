@@ -42,7 +42,9 @@ with one result. See README.md for the full description.
   nothing in `functions` imports from `bootagents`, and it is never started directly.
   `functions.tools` imports the sibling `handlers` package lazily (`ensure_loaded`), which is the only upward import.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
-  avoid_when, asks_user, `runnable: module.path:Class`; optional `kind: plain|llm|loop`, `handler` (plain), `tools`
+  avoid_when, asks_user, `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
+  to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
+  `output` names every field its handler returns); optional `kind: plain|llm|loop`, `handler` (plain), `tools`
   (llm/loop), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
   (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
   hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead` and `dummy` have their own. A loop

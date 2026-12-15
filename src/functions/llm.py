@@ -57,12 +57,14 @@ ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying ques
 
 def system_prompt(role: str, can_spawn: bool) -> str:
     """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents."""
-    s = skills.get(role).instructions
+    skill = skills.get(role)
+    s = skill.instructions + f"\n\nThe result you return must be: {skill.output}"
     if can_spawn:
         s += ("\n\nYou may delegate by calling spawn_subagents: pick each sub-agent's role from this catalog, use a role "
               "at most once per call, and write a self-contained task for it. Delegate only when the parts are "
-              "genuinely independent. Each role says which runnable (code) is started for it. Roles marked 'plain' run a "
-              "fixed Python function with no LLM, so give them exactly the input their description asks for."
+              "genuinely independent. Each role says which runnable (code) is started for it, the input its task must "
+              "have and the format of the result it returns. Roles marked 'plain' run a fixed Python function with no "
+              "LLM and fail on input in the wrong format, so give them exactly the input format shown."
               "\n\nRoles:\n" + skills.catalog_text())
     return s + "\n\nWhen you answer directly, be concise (under 120 words). If essential information is missing, call ask_user."
 

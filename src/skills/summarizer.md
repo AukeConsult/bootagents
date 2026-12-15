@@ -1,6 +1,8 @@
 ---
 name: summarizer
 runnable: bootagents.worker:Worker
+input: plain text that includes the material to condense in full, and who the summary is for.
+output: plain text: a short summary of the key points in the order a reader needs them, with no new facts.
 description: Condenses supplied material into a short, faithful summary.
 use_when: there is a document, thread or set of findings to boil down for a reader.
 avoid_when: the source material does not exist yet, or new facts or opinions are needed.

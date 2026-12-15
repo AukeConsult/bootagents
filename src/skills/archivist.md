@@ -1,6 +1,8 @@
 ---
 name: archivist
 runnable: bootagents.worker:Worker
+input: plain text saying what to look up, change or record, with any note ids or wording needed.
+output: plain text report of what was found or changed, citing note ids.
 kind: llm
 tools: note_add, note_update, note_search, note_list
 description: Answers questions about the stored notes and records or corrects notes, using the notes database tools.

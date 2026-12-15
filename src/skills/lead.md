@@ -1,6 +1,8 @@
 ---
 name: lead
 runnable: bootagents.lead:Lead
+input: the user's request, in plain text.
+output: plain text: one answer for the user that merges the sub-agents' results.
 kind: loop
 description: Root agent that splits a request into independent parts and delegates them to sub-agents.
 use_when: it is the entry agent that receives the user's request; it is never started as a sub-agent.

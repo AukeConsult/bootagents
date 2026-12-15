@@ -1,6 +1,6 @@
 # Agent skills: planning guide
 
-Read this to plan a task. You are an agent that can split work into independent parts and hand each part to a sub-agent. Each sub-agent runs one **role** from the catalog below. This document says what every role does, what input it needs, what it costs, and when to pick it. It is generated from `src/skills/*.md`.
+Read this to plan a task. You are an agent that can split work into independent parts and hand each part to a sub-agent. Each sub-agent runs one **role** from the catalog below. This document says what every role does, what input it needs, what result it returns, what it costs, and when to pick it. It is generated from `src/skills/*.md`.
 
 ## How agents run
 
@@ -27,29 +27,30 @@ A sub-agent sees only the task text you give it: not the original request and no
 2. Pick every role from this catalog by its exact name. Use a role at most once per spawn call (a repeated role is renamed `role_2`, `role_3`); the roles under *Root-only roles* are never delegated to.
 3. Prefer a `plain` role for exact data work (looking something up, storing or changing a record, counting). It costs no LLM call and is deterministic, but it needs exactly the input its **Input** line shows.
 4. Prefer an `llm` role for a self-contained piece of thinking or writing. Choose a `loop` role only when that part itself has independent sub-parts.
-5. Write each task so it stands alone: include every fact, name and number the sub-agent needs.
-6. If one part needs another's result, do not start both together: start the first, read its result, then start the next in a later spawn call.
-7. Check **Avoid when** and **Asks the user** before choosing. A role that asks the user pauses the whole request until they answer.
-8. When the results are back, merge them into one answer for the user.
+5. Write each task so it stands alone: include every fact, name and number the sub-agent needs, in the format its **Input** line asks for. A plain role fails on input in the wrong format.
+6. Know what comes back: each result arrives in the format of the role's **Output** line, under a `## role` heading. Plan how you will use or merge it (for example, a plain role returns JSON and an llm role returns prose).
+7. If one part needs another's result, do not start both together: start the first, read its result, then start the next in a later spawn call, passing along what it needs.
+8. Check **Avoid when** and **Asks the user** before choosing. A role that asks the user pauses the whole request until they answer.
+9. When the results are back, merge them into one answer for the user.
 
 ## Quick pick
 
-| Role | Kind | Use it to | Input |
-|---|---|---|---|
-| `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | a self-contained instruction in plain text |
-| `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | a self-contained instruction in plain text |
-| `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | a self-contained instruction in plain text |
-| `critic` | llm | Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design. | a self-contained instruction in plain text |
-| `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | plain text, passed to the function as `text` |
-| `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | a self-contained instruction in plain text |
-| `generalist` | loop | Handles a self-contained task that fits none of the more specific roles. | a self-contained instruction in plain text |
-| `note_editor` | plain | Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM. | a JSON object with the fields `id` (integer), `text` (string) |
-| `note_finder` | plain | Reads the notes database and returns the notes containing a word or phrase. A plain Python function, no LLM. | plain text, passed to the function as `query` |
-| `note_keeper` | plain | Stores a new note in the notes database and returns the stored row. A plain Python function, no LLM. | plain text, passed to the function as `text` |
-| `researcher` | llm | Gathers facts, background and the available options on a topic. | a self-contained instruction in plain text |
-| `summarizer` | llm | Condenses supplied material into a short, faithful summary. | a self-contained instruction in plain text |
-| `word_counter` | plain | Counts the words and sentences in a text and finds its longest word. A plain Python function, no LLM. | plain text, passed to the function as `text` |
-| `writer` | llm | Drafts polished text for a stated audience, such as an email, a short document or copy. | a self-contained instruction in plain text |
+| Role | Kind | Use it to | Input | Output |
+|---|---|---|---|---|
+| `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | plain text naming the options to compare and the goal or constraints that matter, with the known facts included. | plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason. |
+| `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | plain text saying what to look up, change or record, with any note ids or wording needed. | plain text report of what was found or changed, citing note ids. |
+| `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | plain text describing what to write or review; include the language or framework and any code to review. | plain text with the code in fenced blocks, naming the language and any assumptions. |
+| `critic` | llm | Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design. | plain text containing the plan, answer or design to examine, written out in full. | plain text: the top few issues ranked by importance, each with a one-line fix or mitigation. |
+| `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | any text. Format: plain text, passed to the function as `text`. | a JSON object {"echo": the text, "length": its number of characters}. |
+| `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | plain text listing the claims to check, one per line, with their source if known. | plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason. |
+| `generalist` | loop | Handles a self-contained task that fits none of the more specific roles. | plain text describing the task, with every fact needed to do it. | plain text: the concise result of the task. |
+| `note_editor` | plain | Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM. | the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string). | a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist. |
+| `note_finder` | plain | Reads the notes database and returns the notes containing a word or phrase. A plain Python function, no LLM. | the word or phrase to search for. Format: plain text, passed to the function as `query`. | a JSON list of the notes whose text contains it, oldest first, each {"id", "text", "created"}; [] if none match. |
+| `note_keeper` | plain | Stores a new note in the notes database and returns the stored row. A plain Python function, no LLM. | the text of the note to store. Format: plain text, passed to the function as `text`. | a JSON object with the stored note {"id", "text", "created"}. |
+| `researcher` | llm | Gathers facts, background and the available options on a topic. | plain text naming the topic and what to find out about it. | plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation. |
+| `summarizer` | llm | Condenses supplied material into a short, faithful summary. | plain text that includes the material to condense in full, and who the summary is for. | plain text: a short summary of the key points in the order a reader needs them, with no new facts. |
+| `word_counter` | plain | Counts the words and sentences in a text and finds its longest word. A plain Python function, no LLM. | the text to analyse. Format: plain text, passed to the function as `text`. | a JSON object {"words", "sentences", "longest_word"}. |
+| `writer` | llm | Drafts polished text for a stated audience, such as an email, a short document or copy. | plain text giving the audience, the purpose and the facts to use. | plain text: the finished draft itself, not a description of it. |
 
 ## Roles
 
@@ -59,7 +60,8 @@ Weighs options and trade-offs against the user's goals and reaches a reasoned re
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text naming the options to compare and the goal or constraints that matter, with the known facts included.
+- **Output:** plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason.
 - **Use when:** there are several candidates to compare, or a decision must be made from known facts.
 - **Avoid when:** the facts still have to be found first, or only a summary or a piece of writing is needed.
 - **Asks the user:** when the right choice depends on a constraint or preference only the user knows, such as budget, scale or skills.
@@ -76,7 +78,8 @@ Answers questions about the stored notes and records or corrects notes, using th
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text saying what to look up, change or record, with any note ids or wording needed.
+- **Output:** plain text report of what was found or changed, citing note ids.
 - **Tools:** `note_add` (Store a new note in the database and return it); `note_update` (Change the text of an existing note and return the updated note); `note_search` (Find the notes whose text contains a word or phrase (case-insensitive)); `note_list` (List every stored note, oldest first)
 - **Use when:** the task needs judgement on top of the stored notes, such as finding the relevant ones, summarising them, or deciding what to record.
 - **Avoid when:** a single exact lookup or insert is enough (use note_finder or note_keeper, which cost no LLM call).
@@ -93,7 +96,8 @@ Writes or reviews small pieces of code, queries and technical designs.
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text describing what to write or review; include the language or framework and any code to review.
+- **Output:** plain text with the code in fenced blocks, naming the language and any assumptions.
 - **Use when:** the request needs a snippet, a query, a script outline, or a technical design or review.
 - **Avoid when:** the task is non-technical, or needs a large multi-file build.
 - **Asks the user:** when the language, framework or environment is not given and changes the answer.
@@ -109,7 +113,8 @@ Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or 
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text containing the plan, answer or design to examine, written out in full.
+- **Output:** plain text: the top few issues ranked by importance, each with a one-line fix or mitigation.
 - **Use when:** a proposal or conclusion should be stress-tested, or the risks of an approach are worth spelling out.
 - **Avoid when:** there is nothing to critique yet, or the user wants options generated rather than judged.
 - **Asks the user:** rarely; only if you cannot tell what the thing under review is supposed to achieve.
@@ -126,7 +131,8 @@ Placeholder plain agent that echoes its task text back with its length. It also 
 
 - **Kind:** plain: Python function, no LLM
 - **Runnable:** `bootagents.dummy:Dummy`
-- **Input:** plain text, passed to the function as `text`
+- **Input:** any text. Format: plain text, passed to the function as `text`.
+- **Output:** a JSON object {"echo": the text, "length": its number of characters}.
 - **Handler:** `handlers.dummy:dummy_echo`
 - **Use when:** a test or demo only needs to see that a sub-agent was started and answered.
 - **Avoid when:** any real work; it does nothing useful with the text.
@@ -142,7 +148,8 @@ Verifies specific claims and flags those that are wrong, outdated or unsupported
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text listing the claims to check, one per line, with their source if known.
+- **Output:** plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason.
 - **Use when:** statements, numbers or sources need to be checked before they are relied on.
 - **Avoid when:** there are no concrete claims to verify, or the goal is to gather new information.
 - **Asks the user:** rarely; only if the claims to check are not stated.
@@ -158,7 +165,8 @@ Handles a self-contained task that fits none of the more specific roles.
 
 - **Kind:** llm loop: can start sub-agents
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text describing the task, with every fact needed to do it.
+- **Output:** plain text: the concise result of the task.
 - **Use when:** no other role fits, or the task is small and does not need a specialist.
 - **Avoid when:** a specific role (researcher, analyst, critic, and so on) clearly fits better.
 - **Asks the user:** only if essential information is missing.
@@ -174,9 +182,10 @@ Changes the text of an existing note in the notes database and returns the updat
 
 - **Kind:** plain: Python function, no LLM
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a JSON object with the fields `id` (integer), `text` (string)
+- **Input:** the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string).
+- **Output:** a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist.
 - **Handler:** `handlers.notes:note_update`
-- **Use when:** a stored note must be corrected. Input: a JSON object such as {"id": 3, "text": "new text"}.
+- **Use when:** a stored note must be corrected.
 - **Avoid when:** the note id is not known yet; look it up with note_finder first.
 - **Asks the user:** never.
 
@@ -191,9 +200,10 @@ Reads the notes database and returns the notes containing a word or phrase. A pl
 
 - **Kind:** plain: Python function, no LLM
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** plain text, passed to the function as `query`
+- **Input:** the word or phrase to search for. Format: plain text, passed to the function as `query`.
+- **Output:** a JSON list of the notes whose text contains it, oldest first, each {"id", "text", "created"}; [] if none match.
 - **Handler:** `handlers.notes:note_search`
-- **Use when:** stored notes must be looked up. Input: the word or phrase to search for.
+- **Use when:** stored notes must be looked up.
 - **Avoid when:** the notes need interpreting or summarising rather than retrieving.
 - **Asks the user:** never.
 
@@ -207,9 +217,10 @@ Stores a new note in the notes database and returns the stored row. A plain Pyth
 
 - **Kind:** plain: Python function, no LLM
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** plain text, passed to the function as `text`
+- **Input:** the text of the note to store. Format: plain text, passed to the function as `text`.
+- **Output:** a JSON object with the stored note {"id", "text", "created"}.
 - **Handler:** `handlers.notes:note_add`
-- **Use when:** something must be recorded. Input: the text of the note.
+- **Use when:** something must be recorded.
 - **Avoid when:** nothing needs to be written, or the text of the note still has to be worked out.
 - **Asks the user:** never.
 
@@ -224,7 +235,8 @@ Gathers facts, background and the available options on a topic.
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text naming the topic and what to find out about it.
+- **Output:** plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation.
 - **Use when:** the request needs information collected, such as what exists, how something works, or what the choices are.
 - **Avoid when:** the facts are already supplied, or the task is judging, deciding or writing rather than gathering.
 - **Asks the user:** only if the topic or scope is genuinely ambiguous.
@@ -241,7 +253,8 @@ Condenses supplied material into a short, faithful summary.
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text that includes the material to condense in full, and who the summary is for.
+- **Output:** plain text: a short summary of the key points in the order a reader needs them, with no new facts.
 - **Use when:** there is a document, thread or set of findings to boil down for a reader.
 - **Avoid when:** the source material does not exist yet, or new facts or opinions are needed.
 - **Asks the user:** only when the intended reader or length is unclear and matters.
@@ -257,9 +270,10 @@ Counts the words and sentences in a text and finds its longest word. A plain Pyt
 
 - **Kind:** plain: Python function, no LLM
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** plain text, passed to the function as `text`
+- **Input:** the text to analyse. Format: plain text, passed to the function as `text`.
+- **Output:** a JSON object {"words", "sentences", "longest_word"}.
 - **Handler:** `handlers.text:word_stats`
-- **Use when:** exact counts for a given text are needed. Input: the text itself.
+- **Use when:** exact counts for a given text are needed.
 - **Avoid when:** the task needs judgement about the text rather than counts.
 - **Asks the user:** never.
 
@@ -274,7 +288,8 @@ Drafts polished text for a stated audience, such as an email, a short document o
 
 - **Kind:** llm
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** a self-contained instruction in plain text
+- **Input:** plain text giving the audience, the purpose and the facts to use.
+- **Output:** plain text: the finished draft itself, not a description of it.
 - **Use when:** the deliverable is prose that a person will read or send.
 - **Avoid when:** the content is not settled yet, or the task is analysis rather than text.
 - **Asks the user:** when the audience or tone is not stated and changes the draft.
@@ -294,7 +309,8 @@ Root agent that splits a request into independent parts and delegates them to su
 
 - **Kind:** llm loop: can start sub-agents
 - **Runnable:** `bootagents.lead:Lead`
-- **Input:** a self-contained instruction in plain text
+- **Input:** the user's request, in plain text.
+- **Output:** plain text: one answer for the user that merges the sub-agents' results.
 - **Use when:** it is the entry agent that receives the user's request; it is never started as a sub-agent.
 - **Avoid when:** always, as a sub-agent.
 - **Asks the user:** only if the request itself is too unclear to split into parts.
