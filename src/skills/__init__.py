@@ -19,6 +19,7 @@ class Skill:
     avoid_when: str
     asks_user: str
     instructions: str
+    spawnable: bool = True      # False for roles that only run as a root agent (the planner never picks them)
 
 
 def parse(text: str) -> Skill:
@@ -34,7 +35,8 @@ def parse(text: str) -> Skill:
     missing = [f for f in FIELDS if not meta.get(f)]
     if missing:
         raise ValueError(f"skill is missing fields: {', '.join(missing)}")
-    return Skill(**{f: meta[f] for f in FIELDS}, instructions=m.group(2).strip())
+    return Skill(**{f: meta[f] for f in FIELDS}, instructions=m.group(2).strip(),
+                 spawnable=meta.get("spawnable", "yes").lower() != "no")
 
 
 @functools.lru_cache(maxsize=None)
@@ -56,6 +58,11 @@ def names() -> list[str]:
     return list(load())
 
 
+def spawnable_names() -> list[str]:
+    """Roles an agent may start as sub-agents."""
+    return [s.name for s in load().values() if s.spawnable]
+
+
 def get(role: str) -> Skill:
     """The skill for a role. 'researcher_2' (a de-duplicated role) maps to 'researcher'; unknown roles to the fallback."""
     skills = load()
@@ -63,9 +70,9 @@ def get(role: str) -> Skill:
 
 
 def catalog_text() -> str:
-    """Compact catalog for the planner's prompt."""
+    """Compact catalog of the spawnable roles, for the prompt of an agent that may start sub-agents."""
     return "\n".join(f"- {s.name}: {s.description} Use when: {s.use_when} Avoid when: {s.avoid_when}"
-                     for s in load().values())
+                     for s in load().values() if s.spawnable)
 
 
 def catalog_markdown() -> str:
@@ -76,5 +83,8 @@ def catalog_markdown() -> str:
     for s in load().values():
         out += [f"## {s.name}", "", s.description, "",
                 f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}",
-                f"- **Asks the user:** {s.asks_user}", "", "Instructions:", "", f"> {s.instructions}", ""]
+                f"- **Asks the user:** {s.asks_user}"]
+        if not s.spawnable:
+            out.append("- **Spawnable:** no (root agent only)")
+        out += ["", "Instructions:", "", f"> {s.instructions}", ""]
     return "\n".join(out)

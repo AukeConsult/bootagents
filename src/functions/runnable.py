@@ -25,5 +25,12 @@ class Runnable(ABC):
     @classmethod
     def popen(cls, *args) -> subprocess.Popen:
         """Start this runnable in a new Python process: python -m <module of cls> <args...>.
-        Call it on the class as imported from its package, not from inside the module run as __main__."""
-        return subprocess.Popen([sys.executable, "-m", cls.__module__, *map(str, args)])
+        Works from inside a process that was itself started with `python -m <module>` (where the class's module is
+        reported as __main__) by looking up the real module name."""
+        module = cls.__module__
+        if module == "__main__":
+            spec = getattr(sys.modules["__main__"], "__spec__", None)
+            if spec is None:
+                raise RuntimeError(f"cannot start {cls.__name__}: run it with `python -m <module>`, not as a script")
+            module = spec.name
+        return subprocess.Popen([sys.executable, "-m", module, *map(str, args)])

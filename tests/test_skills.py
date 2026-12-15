@@ -41,17 +41,25 @@ def test_parse_handles_crlf():
 def test_catalog_documents_render():
     text, md = skills.catalog_text(), skills.catalog_markdown()
     for name in skills.names():
-        assert name in text and f"## {name}" in md
+        assert f"## {name}" in md                                   # the full document lists every role
+    for name in skills.spawnable_names():
+        assert f"- {name}:" in text                                 # the prompt lists the ones that can be spawned
 
 
-def test_planner_tool_only_offers_catalog_roles():
+def test_lead_is_root_only():
+    assert "lead" in skills.names() and "lead" not in skills.spawnable_names()
+    assert skills.get("lead").spawnable is False
+
+
+def test_spawn_tool_only_offers_spawnable_roles():
     enum = llm.spawn_tool()["input_schema"]["properties"]["subagents"]["items"]["properties"]["role"]["enum"]
-    assert enum == skills.names()
+    assert enum == skills.spawnable_names() and ROLES <= set(enum)
 
 
-def test_planner_prompt_lists_every_role():
-    prompt = llm.plan_system()
-    assert all(name in prompt for name in skills.names())
+def test_delegating_prompt_lists_every_spawnable_role():
+    prompt = llm.system_prompt("lead", True)
+    assert all(name in prompt for name in skills.spawnable_names())
+    assert "- lead:" not in prompt
 
 
 def test_unique_roles_renames_repeats():

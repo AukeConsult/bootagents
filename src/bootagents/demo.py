@@ -43,7 +43,11 @@ class Demo(Runnable):
                     ans = await ask_human(r["text"])
                     msg = new_text_message(ans, role=1, task_id=r["task_id"], context_id=r["context_id"])
                     continue
-                print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"])); break
+                if r["state"] == TaskState.TASK_STATE_COMPLETED:
+                    print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"]))
+                else:
+                    print(f"\n=== FAILED ===\n{r['text']}")
+                break
             await client.close()
         finally:
             for p in procs: p.terminate()

@@ -57,9 +57,11 @@ class Tracked(AgentExecutor):
         for r in self.log:
             r["secs"] = round(r.get("end", now) - r["t"], 1)
         return dict(name=self.name, pid=os.getpid(), port=self.port, uptime_s=int(now - self.t0),
-                    active=self.active, completed=self.completed, errors=self.errors, recent=list(self.log))
+                    active=self.active, completed=self.completed, errors=self.errors, recent=list(self.log),
+                    logs=list(getattr(self.inner, "logs", []))[-8:])      # the executor's own log lines, if it keeps any
 
-def serve(name, desc, port, executor, skill_id, skill_desc, push=False):
+def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=None):
+    """meta: extra fields written to this agent's registry entry (role, depth, parent_port, ...) for the monitor."""
     url = f"http://127.0.0.1:{port}/"
     card = AgentCard(
         name=name, description=desc, version="0.1",
@@ -82,7 +84,7 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False):
     async def lifespan(app):                      # advertise this agent so the monitor can find it
         REG.mkdir(parents=True, exist_ok=True)
         f = REG / f"{port}.json"
-        f.write_text(json.dumps(dict(name=name, port=port, pid=os.getpid())))
+        f.write_text(json.dumps(dict(name=name, port=port, pid=os.getpid(), **(meta or {}))))
         atexit.register(lambda: f.unlink(missing_ok=True))
         try: yield
         finally: f.unlink(missing_ok=True)

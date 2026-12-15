@@ -39,6 +39,24 @@ def test_popen_runs_the_class_module_as_a_process(monkeypatch):
     assert calls == [[sys.executable, "-m", Echo.__module__, "role", "9301"]]
 
 
+def test_popen_resolves_the_module_name_inside_a_python_dash_m_process(monkeypatch):
+    """In `python -m pkg.mod` the class's module is __main__; popen must still start `pkg.mod`."""
+    import types
+    calls = []
+    monkeypatch.setattr(runnable.subprocess, "Popen", lambda cmd: calls.append(cmd))
+    monkeypatch.setattr(sys.modules["__main__"], "__spec__", types.SimpleNamespace(name="pkg.mod"), raising=False)
+    Main = type("Main", (Runnable,), {"run": lambda self: None, "__module__": "__main__"})
+    Main.popen("x")
+    assert calls == [[sys.executable, "-m", "pkg.mod", "x"]]
+
+
+def test_popen_refuses_when_run_as_a_plain_script(monkeypatch):
+    monkeypatch.setattr(sys.modules["__main__"], "__spec__", None, raising=False)
+    Main = type("Main", (Runnable,), {"run": lambda self: None, "__module__": "__main__"})
+    with pytest.raises(RuntimeError):
+        Main.popen()
+
+
 def test_all_bootagents_runnables_share_the_base_class():
     from bootagents.demo import Demo
     from bootagents.lead import Lead
