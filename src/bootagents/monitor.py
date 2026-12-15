@@ -4,23 +4,43 @@ top-level agent, with its log lines, questions and result shown as it works. htt
 The page can start agents' work, so everything is local only: the Host header must be this page's own address (blocks DNS
 rebinding), a cross-site Origin is refused, and writes must be JSON (a browser cannot send that cross-site without a
 CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent."""
-import asyncio, httpx, uvicorn
+import asyncio, httpx, time, uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, HTMLResponse, PlainTextResponse
 from starlette.routing import Route
 
 import json
 from urllib.parse import quote
+from a2a.types import TaskState
 import skills
+from functions import context
 from functions.registry import REG
 from functions.core.runnable import Runnable
 from functions.document import Document, works_dir
 from functions.runs import Runs
+from functions.serve import send_task
 
 PORT = 9000
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_TASK_CHARS = 20_000
-RUNS = Runs(Document(store=works_dir()))          # the page's document is saved by name in the work area
+CONTEXT_TIMEOUT = 120                             # seconds the context agent may take for one summary
+
+def context_agent():
+    """The registry entry of the running top-level context agent, or None."""
+    return next((d for d in agents().values() if d.get("role") == context.CONTEXT and not d.get("parent_port")), None)
+
+async def summarize(text):
+    """Ask the context agent to write the context of a task (see functions.context). None if it is not running or fails."""
+    target = context_agent()
+    if target is None:
+        return None
+    r = await asyncio.wait_for(send_task(f"http://127.0.0.1:{target['port']}", text), CONTEXT_TIMEOUT)
+    if r["state"] != TaskState.TASK_STATE_COMPLETED:
+        return None
+    return ("\n".join(r["artifacts"]) or r["text"]).strip() or None
+
+# The page's document is saved by name in the work area, and gets a context summary after each step of a task.
+RUNS = Runs(Document(store=works_dir()), summarizer=summarize)
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}
@@ -29,12 +49,22 @@ def agents():                                   # agents register themselves; su
         except Exception: pass
     return out
 
+GRACE = 30                  # seconds an agent may stay silent before its registry entry is removed as stale
+MISSING: dict[int, float] = {}   # port -> when its /status first failed to answer (and has not answered since)
+
 async def one(c, d):
+    """An agent's registry entry plus its live status. An agent that does not answer is shown as down, but its entry is
+    only removed after GRACE seconds of silence: a busy agent (loading the Claude client, say) answers late, and an agent
+    never registers itself again, so removing it on one missed answer would hide a healthy agent for good."""
+    port = d["port"]
     try:
-        r = await c.get(f"http://127.0.0.1:{d['port']}/status", timeout=1.5)
+        r = await c.get(f"http://127.0.0.1:{port}/status", timeout=1.5)
+        MISSING.pop(port, None)
         return {**d, **r.json(), "up": True}
     except Exception:
-        (REG / f"{d['port']}.json").unlink(missing_ok=True)   # stale entry
+        if time.time() - MISSING.setdefault(port, time.time()) > GRACE:
+            (REG / f"{port}.json").unlink(missing_ok=True)      # stale entry: the process is gone
+            MISSING.pop(port, None)
         return {**d, "up": False, "recent": [], "logs": []}
 
 def formats(role):
@@ -156,6 +186,7 @@ select,textarea,input,button{font:inherit}textarea{width:100%;box-sizing:border-
 button{padding:4px 14px;cursor:pointer}pre.out{background:#f4f4f4;padding:8px;border-radius:6px;white-space:pre-wrap;margin:8px 0 0}
 .ask{margin-top:8px;padding:8px;background:#fff7e6;border-radius:6px}.ask input{width:60%}#msg{color:#c33;margin-left:8px}
 .din,.dout{border-left:4px solid #48c;padding:4px 12px;margin:10px 0;background:#f4f9ff}.dout{border-color:#1a9;background:#f3fbf8}
+.dctx{border-left:4px solid #96c;padding:4px 12px;margin:10px 0;background:#faf6ff}.dctx pre{margin:4px 0 0;font:13px ui-monospace,monospace;white-space:pre-wrap}
 .dout.dfail{border-color:#c33;background:#fff5f5}.din pre,.dout pre{margin:4px 0 0;font:13px ui-monospace,monospace;white-space:pre-wrap}
 h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px}summary{cursor:pointer;color:#777;font-size:13px}
 #mode{max-width:820px;box-sizing:border-box;padding:8px 14px;border-radius:8px;margin-bottom:14px}#mode:empty{display:none}
@@ -170,7 +201,8 @@ h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px
 <div class=c style="max-width:820px;box-sizing:border-box;margin-bottom:14px">
 <input id=dname size=34 aria-label="document name"> <button id=dnew>new document</button>
 <small>download <a href="api/document.md">.md</a> · <a href="api/document.json">.json</a></small>
-<div><small id=dfile></small> <span id=dmsg class=e></span></div></div>
+<div><small id=dfile></small> <span id=dmsg class=e></span></div>
+<div><small id=dctx></small></div></div>
 <small id=dempty>Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
 <div class=g id=doc></div>
 <h1>Agent processes</h1><div class=g id=g></div>
@@ -188,7 +220,9 @@ function banner(){const ls=agents.filter(s=>s.up&&!s.parent_port&&s.kind!=='plai
 if(off.length){mode.className='off';mode.textContent=`OFFLINE stand-in: ${off.map(s=>s.name).join(', ')} reply with canned text, not real answers. Set ANTHROPIC_API_KEY and restart the server to use Claude.`}
 else if(ls.length){mode.className='on';mode.textContent=`LIVE Claude · ${ls[0].model}`}
 else{mode.className='';mode.textContent=''}}
-async function p(){agents=await (await fetch('api')).json();targets();banner();
+function ctxhint(){const on=agents.some(s=>s.up&&!s.parent_port&&s.role==='context');
+dctx.textContent=on?'context summaries: on (the context agent writes one after each step)':'context summaries: off (no context agent is running; bootagents-server starts one)'}
+async function p(){agents=await (await fetch('api')).json();targets();banner();ctxhint();
 g.innerHTML=agents.map(s=>`<div class=c style="margin-left:${(s.depth||0)*28}px"><h3><span class="d ${!s.up?'down':s.active?'busy':'up'}"></span>${e(s.name)}<small>${e(s.kind||'')}</small></h3>
 <small>${s.up?`pid ${s.pid} · :${s.port} · up ${s.uptime_s}s · <a href="http://127.0.0.1:${s.port}/dashboard">detail</a>`:`:${s.port} · not responding`}</small>
 ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.completed}</b> · errors <b>${s.errors}</b></div>
@@ -200,10 +234,12 @@ const r=await post('api/tasks',{port:+who.value,text});
 if(r.ok){txt.value='';d()}else msg.textContent=(await r.json()).error};
 const cards={},opened={};
 const state=(g,r)=>g.result?(g.result.ok?'completed':'failed'):(r?r.state:'running');
+const ctxBlock=cs=>{if(!cs.length)return '';const last=cs[cs.length-1];
+return `<div class=dctx><b>Context, after ${e(last.after)}</b><pre>${e(last.text)}</pre>${cs.length>1?`<details><summary>earlier context (${cs.length-1})</summary>${cs.slice(0,-1).map(c=>`<b>after ${e(c.after)}</b><pre>${e(c.text)}</pre>`).join('')}</details>`:''}</div>`};
 const card=(g,r)=>{const i=g.input,lines=g.log?g.log.lines:[],st=state(g,r),res=g.result,
 open=i.task_id in opened?opened[i.task_id]:!res;
 return `<h3><span class="d ${st=='completed'?'up':st=='failed'?'down':'busy'}"></span>${e(i.role)}<small>${st}${res&&res.secs!=null?' · '+res.secs+'s':''}</small></h3>
-<div class=din><b>Input</b><pre>${e(i.text)}</pre></div>
+<div class=din><b>Input</b><pre>${e(i.text)}</pre></div>${ctxBlock(g.contexts||[])}
 <details data-id="${i.task_id}"${open?' open':''}><summary>Log (${lines.length} lines)</summary><pre class=l>${lines.map(l=>(l.kind=='question'?'ask: ':l.kind=='answer'?'you: ':'')+e(l.text)).join('\\n')}</pre></details>
 ${st=='asking'&&r?`<div class=ask><b>${e(r.question)}</b><br><input class=ans placeholder="your answer"> <button class=sendans data-id="${i.task_id}">Answer</button></div>`:''}
 ${res?`<div class="${res.ok?'dout':'dout dfail'}"><b>${res.ok?'Result':'Failed'}</b><pre>${e(res.text)}</pre></div>`:''}`};
@@ -213,13 +249,14 @@ if(force||document.activeElement!==dname)dname.value=dc.name;
 dfile.textContent=dc.file?'saved as '+dc.file:'saved when the first task is sent';
 if(dc.error)dmsg.textContent=dc.error;
 const groups={},order=[];
-for(const s of dc.steps){let g=groups[s.task_id];if(!g){g=groups[s.task_id]={};order.push(s.task_id)}g[s.type]=s}
+for(const s of dc.steps){let g=groups[s.task_id];if(!g){g=groups[s.task_id]={};order.push(s.task_id)}
+if(s.type==='context')(g.contexts=g.contexts||[]).push(s);else g[s.type]=s}
 dempty.hidden=order.length>0;
 for(const id in cards)if(!groups[id]){cards[id].remove();delete cards[id]}
 for(const id of order){const g=groups[id],r=byId[id];let c=cards[id];
 if(!c){c=cards[id]=document.createElement('div');c.className='c';doc.prepend(c)}
 const last=g.log&&g.log.lines.length?g.log.lines[g.log.lines.length-1].at:0,
-sig=JSON.stringify([g.log?g.log.lines.length:0,last,!!g.result,r&&r.state,r&&r.question]);if(c.dataset.sig===sig)continue;
+sig=JSON.stringify([g.log?g.log.lines.length:0,last,!!g.result,r&&r.state,r&&r.question,(g.contexts||[]).length]);if(c.dataset.sig===sig)continue;
 const old=c.querySelector('.ans'),v=old?old.value:'',focus=old&&document.activeElement===old;
 c.innerHTML=card(g,r);c.dataset.sig=sig;const n=c.querySelector('.ans');if(n){n.value=v;if(focus)n.focus()}}}
 async function answer(btn){const i=btn.parentElement.querySelector('.ans');

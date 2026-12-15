@@ -1,5 +1,10 @@
-"""Tests for the offline stand-in paths of functions.llm (no API key, no network)."""
+"""Tests for the offline stand-in paths of functions.llm (no API key, no network), and for how the live path gets its client
+and reads a reply (against a fake `anthropic` module: nothing here calls the real API)."""
 import asyncio
+import sys
+import threading
+import time
+from types import SimpleNamespace
 import pytest
 from functions import llm
 
@@ -25,6 +30,68 @@ def after_call(task, name, args, result):
     return first(task) + [
         {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": name, "input": args}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": result}]}]
+
+
+@pytest.fixture
+def fake_anthropic(monkeypatch):
+    """A stand-in `anthropic` module whose client takes 0.4s to build (the real import takes seconds); records what it was asked."""
+    seen = SimpleNamespace(built_on=[], requests=[], reply=[SimpleNamespace(type="text", text="hello from claude")])
+
+    class Messages:
+        async def create(self, **kw):
+            seen.requests.append(kw)
+            return SimpleNamespace(content=seen.reply)
+
+    class Client:
+        def __init__(self):
+            seen.built_on.append(threading.get_ident())
+            time.sleep(0.4)
+            self.messages = Messages()
+
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(AsyncAnthropic=Client))
+    monkeypatch.setattr(llm, "LIVE", True)
+    monkeypatch.setattr(llm, "_client_cache", None)
+    return seen
+
+
+def test_the_live_client_is_built_once_and_off_the_event_loop(fake_anthropic):
+    """Building it on the event loop froze the agent for seconds: it could not answer /status, and the monitor hid it."""
+    async def go():
+        gaps = []
+        async def ticker():                                    # stands in for /status and the streaming of updates
+            last = time.perf_counter()
+            for _ in range(10):
+                await asyncio.sleep(0.05); now = time.perf_counter(); gaps.append(now - last - 0.05); last = now
+        watch = asyncio.create_task(ticker())
+        first_turn = await llm.chat("critic", first("one"), [])
+        second_turn = await llm.chat("critic", first("two"), [])
+        await watch
+        return first_turn, second_turn, max(gaps)
+    first_turn, second_turn, longest_stall = asyncio.run(go())
+    assert first_turn.text == second_turn.text == "hello from claude"
+    assert len(fake_anthropic.built_on) == 1 and fake_anthropic.built_on[0] != threading.get_ident()   # once, in a worker thread
+    assert longest_stall < 0.25                                                                          # the loop kept running
+    assert [r["messages"][0]["content"] for r in fake_anthropic.requests] == ["one", "two"]
+
+
+def test_a_live_reply_with_text_and_a_tool_call_becomes_a_turn(fake_anthropic):
+    fake_anthropic.reply = [SimpleNamespace(type="text", text="Let me check. "),
+                            SimpleNamespace(type="tool_use", id="toolu_1", name="note_find", input={"query": "x"}),
+                            SimpleNamespace(type="thinking", text="ignored")]
+    tool = {"name": "note_find", "description": "d", "input_schema": {"type": "object"}}
+    turn = asyncio.run(llm.chat("critic", first("find x"), [tool]))
+    assert turn.text == "Let me check. " and [(c.id, c.name, c.input) for c in turn.calls] == [("toolu_1", "note_find", {"query": "x"})]
+    assert turn.blocks == [{"type": "text", "text": "Let me check. "},
+                           {"type": "tool_use", "id": "toolu_1", "name": "note_find", "input": {"query": "x"}}]
+    assert fake_anthropic.requests[0]["tools"] == [tool] and fake_anthropic.requests[0]["model"] == llm.MODEL
+
+
+def test_the_context_role_answers_with_the_goal_and_the_latest_event_and_never_asks():
+    from functions import context
+    text = context.payload("suggest which database to pick", "critic", None, [], "the human answered: free")
+    for tools in ([], [llm.ASK_TOOL]):                                  # the words suggest/pick would make any other agent ask
+        turn = chat("context", first(text), tools)
+        assert turn.calls == [] and turn.text == "Goal: suggest which database to pick. Latest: the human answered: free"
 
 
 def test_lead_first_turn_spawns_a_plan():

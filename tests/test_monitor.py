@@ -3,6 +3,7 @@ import asyncio, contextlib, json, time
 import pytest
 from starlette.testclient import TestClient
 from bootagents import monitor
+from bootagents.context import Context
 from bootagents.dummy import Dummy
 from bootagents.worker import Worker
 from functions.core.agent import wait_for_card
@@ -20,6 +21,7 @@ def registry(tmp_path, monkeypatch):
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     monkeypatch.setattr(monitor, "REG", tmp_path / "registry")
     monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(monitor, "MISSING", {})
     (tmp_path / "registry").mkdir()
     return tmp_path / "registry"
 
@@ -122,6 +124,76 @@ def test_answering_an_unknown_or_idle_run_is_refused(client, registry):
 
 
 # ---------------------------------------------------------------- real agents behind the page
+
+def test_an_agent_that_does_not_answer_is_shown_as_down_but_its_entry_is_kept(client, registry):
+    """One missed answer (a busy agent) must not remove a healthy agent: it never registers itself again."""
+    register(registry, free_port())                                                  # registered, but nothing listens
+    port = int(next(registry.glob("*.json")).stem)
+    for _ in range(2):
+        assert [(i["port"], i["up"]) for i in client.get("/api").json()] == [(port, False)]
+    assert (registry / f"{port}.json").exists() and port in monitor.MISSING
+
+
+def test_a_silent_agent_is_removed_only_after_the_grace_period(client, registry):
+    register(registry, free_port())
+    port = int(next(registry.glob("*.json")).stem)
+    client.get("/api")
+    monitor.MISSING[port] -= monitor.GRACE + 1                                       # silent for longer than the grace period
+    assert client.get("/api").json()[0]["up"] is False                               # still reported down this time
+    assert not (registry / f"{port}.json").exists() and port not in monitor.MISSING  # but the stale entry is gone
+    assert client.get("/api").json() == []
+
+
+def test_an_agent_that_answers_again_is_forgiven(client, registry):
+    with agent(Dummy, "dummy", registry) as port:
+        monitor.MISSING[port] = time.time() - monitor.GRACE - 5                      # it had been silent for a long time
+        item = client.get("/api").json()[0]
+        assert item["up"] is True and port not in monitor.MISSING and (registry / f"{port}.json").exists()
+
+
+def wait_until(check, timeout=60):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = check()
+        if value: return value
+        time.sleep(0.2)
+    pytest.fail("the condition never became true")
+
+
+def test_the_context_agent_writes_a_summary_after_each_step_of_a_task(client, registry, monkeypatch):
+    monkeypatch.setattr(monitor, "RUNS", Runs(summarizer=monitor.summarize))
+    with agent(Dummy, "dummy", registry) as port, agent(Context, "context", registry):
+        run_id = client.post("/api/tasks", json={"port": port, "text": "hello context"}).json()["id"]
+        wait_for(client, run_id, "completed")
+        contexts = wait_until(lambda: (lambda c: c if len(c) == 2 else None)(
+            [s for s in client.get("/api/document").json()["steps"] if s["type"] == "context"]))
+    assert [(c["task_id"], c["role"], c["after"]) for c in contexts] == [(run_id, "context", "input"), (run_id, "context", "result")]
+    assert contexts[0]["text"] == "Goal: hello context. Latest: the task was sent to the dummy agent"
+    assert contexts[1]["text"].startswith("Goal: hello context. Latest: the run completed with this result: {")
+    assert "### Context after input" in client.get("/api/document.md").text
+
+
+def test_without_a_context_agent_there_are_no_summaries_and_nothing_breaks(client, registry, monkeypatch):
+    monkeypatch.setattr(monitor, "RUNS", Runs(summarizer=monitor.summarize))
+    assert asyncio.run(monitor.summarize("Goal: x")) is None and monitor.context_agent() is None
+    with agent(Dummy, "dummy", registry) as port:
+        run_id = client.post("/api/tasks", json={"port": port, "text": "hello"}).json()["id"]
+        wait_for(client, run_id, "completed")
+        time.sleep(0.5)
+    assert [s["type"] for s in client.get("/api/document").json()["steps"]] == ["input", "log", "result"]
+
+
+def test_only_a_running_top_level_context_agent_is_used(registry):
+    register(registry, 9501, role="context", parent_port=9300, kind="llm")                  # a sub-agent with that role
+    assert monitor.context_agent() is None
+    register(registry, 9502, role="context", kind="llm")
+    assert monitor.context_agent()["port"] == 9502
+
+
+def test_the_page_shows_context_blocks_and_whether_the_context_agent_runs(client):
+    page = client.get("/").text
+    assert "id=dctx" in page and "ctxBlock" in page and "context summaries: on" in page and "context summaries: off" in page
+
 
 def test_the_page_has_the_mode_banner(client):
     page = client.get("/").text

@@ -9,11 +9,13 @@ Offline stand-in rules (it is scripted, not intelligent):
   - any other agent offered the spawn tool spawns when its task contains  [delegate: first part | second part]
     (one generalist per part; write  role -> task  to pick a catalog role, e.g.  word_counter -> some text);
   - a task containing  [use: tool_name {"json": "args"}]  calls that tool (if the agent has it);
-  - a task that asks to pick/choose/suggest makes the agent ask the user once;
+  - a task that asks to pick/choose/suggest makes the agent ask the user once (if it may ask at all);
+  - the context agent answers with the goal and the latest event read from its input (functions.context.offline_summary);
   - otherwise it answers with a line saying what it was asked."""
 import json, os, re, random, asyncio, uuid
 from dataclasses import dataclass
 import skills
+from functions.context import CONTEXT, offline_summary
 from functions.task import MAX_CHILDREN
 
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -55,7 +57,7 @@ ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying ques
             "without it. Do not ask if a reasonable assumption would do.",
             "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
 
-def system_prompt(role: str, can_spawn: bool) -> str:
+def system_prompt(role: str, can_spawn: bool, can_ask: bool = True) -> str:
     """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents."""
     skill = skills.get(role)
     s = skill.instructions + f"\n\nThe result you return must be: {skill.output}"
@@ -66,7 +68,8 @@ def system_prompt(role: str, can_spawn: bool) -> str:
               "have and the format of the result it returns. Roles marked 'plain' run a fixed Python function with no "
               "LLM and fail on input in the wrong format, so give them exactly the input format shown."
               "\n\nRoles:\n" + skills.catalog_text())
-    return s + "\n\nWhen you answer directly, be concise (under 120 words). If essential information is missing, call ask_user."
+    s += "\n\nWhen you answer directly, be concise (under 120 words)."
+    return s + (" If essential information is missing, call ask_user." if can_ask else "")
 
 def unique_roles(subtasks: list[dict]) -> list[dict]:
     """Roles key an agent's bookkeeping, so a repeated role becomes role_2, role_3 (still resolves to its skill)."""
@@ -76,9 +79,19 @@ def unique_roles(subtasks: list[dict]) -> list[dict]:
         out.append({**s, "role": s["role"] if n == 1 else f"{s['role']}_{n}"})
     return out
 
-def _client():
-    from anthropic import AsyncAnthropic
-    return AsyncAnthropic()
+_client_cache = None
+
+async def _client():
+    """The Claude client, made once per process. `import anthropic` alone takes seconds on a cold start, so it runs in a
+    thread: done on the event loop it froze the whole agent (it could not answer /status or stream updates) on its first
+    model call, and the monitor took the silent agent for dead."""
+    global _client_cache
+    if _client_cache is None:
+        def make():
+            from anthropic import AsyncAnthropic
+            return AsyncAnthropic()
+        _client_cache = await asyncio.to_thread(make)
+    return _client_cache
 
 def _turn(blocks: list[dict]) -> Turn:
     return Turn("".join(b["text"] for b in blocks if b["type"] == "text"),
@@ -95,9 +108,10 @@ async def chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
     """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers."""
     if LIVE:
         can_spawn = any(t["name"] == SPAWN for t in tools)
-        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn), messages=messages)
+        can_ask = any(t["name"] == ASK for t in tools)
+        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask), messages=messages)
         if tools: kw["tools"] = tools
-        r = await _client().messages.create(**kw)
+        r = await (await _client()).messages.create(**kw)
         return _turn([{"type": "text", "text": b.text} if b.type == "text" else
                       {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
                       for b in r.content if b.type in ("text", "tool_use")])
@@ -113,6 +127,8 @@ def _offline_plan(request: str) -> list[dict]:
 async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
     names = {t["name"] for t in tools}
     task, last = messages[0]["content"], messages[-1]
+    if role == CONTEXT:
+        return _text_turn(offline_summary(task))
     results = last["content"] if last["role"] == "user" and isinstance(last["content"], list) else []
     if results:                                                     # the tools ran: finish
         called = {b["id"]: b for m in messages if m["role"] == "assistant" for b in m["content"] if b["type"] == "tool_use"}

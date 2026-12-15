@@ -93,6 +93,52 @@ def test_the_document_is_plain_json():
     assert list(doc.to_json()) == ["name", "steps"] and [s["type"] for s in doc.to_json()["steps"]] == ["input", "log", "result"]
 
 
+# ---------------------------------------------------------------- context steps
+
+def test_a_context_step_records_where_the_task_stands_after_a_step():
+    doc = Document()
+    doc.start("t", "critic", "pick one")
+    doc.context("t", "Goal: pick one. Latest: sent.", "input")
+    doc.log("t", "[critic] started")
+    doc.context("t", "  Goal: pick one. Latest: asked.  ", "question")
+    ctx = [s for s in doc.steps if s["type"] == "context"]
+    assert [(c["task_id"], c["role"], c["after"], c["text"]) for c in ctx] == [
+        ("t", "context", "input", "Goal: pick one. Latest: sent."), ("t", "context", "question", "Goal: pick one. Latest: asked.")]
+    assert all(isinstance(c["at"], float) for c in ctx)
+    assert doc.latest_context("t") == "Goal: pick one. Latest: asked." and doc.latest_context("other") is None
+
+
+def test_a_context_step_may_arrive_after_the_result_and_is_still_part_of_the_task():
+    doc = Document()
+    doc.start("t", "lead", "x"); doc.finish("t", "done")
+    doc.context("t", "the end", "result")
+    assert [s["type"] for s in doc.steps] == ["input", "log", "result", "context"] and doc.steps[-1]["task_id"] == "t"
+
+
+def test_a_context_for_a_task_that_is_not_in_the_document_or_without_text_is_ignored():
+    doc = Document()
+    doc.context("ghost", "x", "input")
+    doc.start("t", "lead", "x")
+    doc.context("t", "   ", "input")
+    assert [s["type"] for s in doc.steps] == ["input", "log"]
+
+
+def test_context_steps_are_saved_with_the_document(tmp_path):
+    doc = Document(tmp_path, "d")
+    doc.start("t", "lead", "q"); doc.context("t", "summary", "input")
+    assert json.loads((tmp_path / "d.json").read_text(encoding="utf-8"))["steps"][-1] == doc.steps[-1]
+
+
+def test_markdown_lists_each_context_after_the_task_and_quotes_it():
+    doc = Document(name="d")
+    doc.start("t", "lead", "q"); doc.context("t", "first\n# not a heading", "input"); doc.finish("t", "a")
+    doc.context("t", "second", "result")
+    md = doc.markdown()
+    assert "### Context after input\n\n> first\n> # not a heading\n\n### Context after result\n\n> second\n" in md
+    assert md.index("### Result") < md.index("### Context after input")
+    assert "\n# not a heading" not in md
+
+
 # ---------------------------------------------------------------- names
 
 def test_a_new_document_gets_a_name_from_the_time():

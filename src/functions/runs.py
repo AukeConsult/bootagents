@@ -6,12 +6,15 @@ is called with the reply. Runs are not persisted: they live as long as the servi
 are kept."""
 import asyncio, time, uuid
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 from a2a.types import TaskState
+from functions import context
 from functions.document import Document
 from functions.serve import send_task
 
 MAX_RUNS = 20            # runs kept; the oldest finished ones are dropped first
 MAX_LOG_LINES = 300      # log lines kept per run
+MAX_CONTEXT_CHARS = 2000 # characters of a context summary kept in the document
 
 
 @dataclass
@@ -29,6 +32,9 @@ class Run:
     reply: asyncio.Future | None = None       # resolved with the human's answer
     task: asyncio.Task | None = None          # the background coroutine, kept so it is not garbage collected
     agent_task_id: str | None = None          # the id the agent gave the task, known when the run ends
+    lines_total: int = 0                      # log lines received, and how many of them the last context summary covered
+    lines_seen: int = 0
+    summary_task: asyncio.Task | None = None  # the newest context summary in progress (each waits for the one before it)
 
     @property
     def finished(self) -> bool:
@@ -41,11 +47,14 @@ class Run:
 
 
 class Runs:
-    def __init__(self, document: Document | None = None):
+    def __init__(self, document: Document | None = None, summarizer: Callable[[str], Awaitable[str | None]] | None = None):
         self.runs: dict[str, Run] = {}        # oldest first
         # Every task goes into the document with its run id as task id: the input and log when it is sent, the log lines,
         # questions and answers as the run goes on, and the result when it ends.
         self.document = document or Document()
+        # Writes the context of a task: gets the text made by functions.context.payload, returns the summary (or None).
+        # Without one no context steps are added.
+        self.summarizer = summarizer
 
     def start(self, url: str, role: str, text: str) -> Run:
         """Send `text` to the agent at `url` in the background; must be called from a running event loop."""
@@ -54,7 +63,28 @@ class Runs:
         self.document.start(run.id, role, text)
         self.runs[run.id] = run
         run.task = asyncio.create_task(self.drive(run))
+        self.milestone(run, "input", f"the task was sent to the {role} agent")
         return run
+
+    def milestone(self, run: Run, after: str, event: str) -> None:
+        """A step of the task happened: have its context summarized, in the background and without holding the run up.
+        The log lines since the last summary go with it. Summaries of one task are written one at a time, in order."""
+        if self.summarizer is None:
+            return
+        new = run.lines_total - run.lines_seen
+        fresh = run.logs[-new:] if new > 0 else []
+        run.lines_seen = run.lines_total
+        run.summary_task = asyncio.create_task(self.summarize(run, after, event, fresh, run.summary_task))
+
+    async def summarize(self, run: Run, after: str, event: str, fresh: list[str], before: asyncio.Task | None) -> None:
+        if before is not None:
+            await before                                     # never raises: this method swallows its own errors
+        try:
+            text = await self.summarizer(context.payload(run.text, run.role, self.document.latest_context(run.id), fresh, event))
+        except Exception:                                    # no context agent, or it failed: the document just has no summary
+            return
+        if text:
+            self.document.context(run.id, text[:MAX_CONTEXT_CHARS], after)
 
     def get(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
@@ -80,15 +110,18 @@ class Runs:
             if text:
                 run.logs.append(text)
                 del run.logs[:-MAX_LOG_LINES]
+                run.lines_total += 1
                 self.document.log(run.id, text)
 
         async def ask(question):
             run.question, run.state = question, "asking"
             run.reply = asyncio.get_running_loop().create_future()
             self.document.log(run.id, question, "question")
+            self.milestone(run, "question", f"the agent asked the human: {question}")
             try:
                 answer = (await run.reply) or "no preference"
                 self.document.log(run.id, answer, "answer")
+                self.milestone(run, "answer", f"the human answered: {answer}")
                 return answer
             finally: run.reply, run.question, run.state = None, None, "running"
 
@@ -105,3 +138,5 @@ class Runs:
             run.ended = time.time()
             self.document.finish(run.id, run.result, ok=run.state == "completed", secs=round(run.ended - run.started, 1),
                                  agent_task_id=run.agent_task_id)
+            self.milestone(run, "result", f"the run completed with this result: {run.result}" if run.state == "completed"
+                           else f"the run failed: {run.result}")

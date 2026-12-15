@@ -6,15 +6,21 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `send`, `monitor`, `server`, `demo`. Each can be
-  started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`,
-  `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` and stays up; `monitor` is the web page (port 9000)
+- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `context`, `send`, `monitor`, `server`, `demo`. Each
+  can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
+  `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` + `context` and stays up; `monitor` is the web page (port 9000)
   with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
   page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.document`
   (`functions.document.Document`) is the page's document: JSON `{"name", "steps"}`, an array of `input`, `log` and
   `result` steps that share the run id as `task_id`. `Runs.start()` adds the input and an empty log, `drive()` appends log
   lines, the question and the human's answer (`kind` log/question/answer) and `finish()` adds the result (`ok` false for a
-  failure). Events for a task not in the document (sent before `new()`) are ignored, so there is no generation counter. It is
+  failure). After each milestone (sent, question, answer, result) `Runs.milestone()` has the context written in the
+  background, one summary at a time per task: `Runs(summarizer=...)` calls it with `functions.context.payload()` (goal,
+  role, the previous context, the new log lines, the event) and adds the answer as a `context` step (`after` says which
+  milestone); `monitor.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
+  port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
+  agent, or a failure: no step, and the run is unaffected. Events for a task not in the document (sent before `new()`)
+  are ignored, so there is no generation counter. It is
   saved as `<name>.json` after every change in the work area `works_dir()` (`BOOTAGENTS_WORKS`, relative to the project
   root, default `works/`, git-ignored; names are validated by `clean_name`, never a path); the monitor builds it with a
   store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
@@ -63,7 +69,7 @@ with one result. See README.md for the full description.
   `output` names every field its handler returns); optional `kind: plain|llm|loop`, `handler` (plain), `tools`
   (llm/loop), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
   (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
-  hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead` and `dummy` have their own. A loop
+  hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead`, `dummy` and `context` have their own. A loop
   agent's prompt lists only the spawnable roles, with their kinds and runnables. Add a role by adding
   a file; the file name must match `name`, and `generalist` must stay (it is the fallback, and a loop agent so unknown
   roles can still delegate). `lead` is root-only. `SKILLS.md` at the project root is the generated planning document
@@ -97,6 +103,10 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
   path has not been exercised against the real API since it was written, so check it with one small live run when changing it.
 - On Windows a connection to a closed local port takes ~2s to fail, so never retry-loop on connects without also checking
   the process is alive (`wait_for_card` does). A failing agent reports `up.failed(...)` and does not re-raise.
+- Never block an agent's event loop: while it is blocked it cannot answer `/status`. `import anthropic` takes ~3s cold, so
+  `llm._client()` does it in a thread and caches the client (the first live task used to freeze the lead, and the monitor
+  then deleted its registry entry). For the same reason the monitor (`monitor.one`) shows a silent agent as down and only
+  removes its registry entry after `GRACE` seconds of silence, never on one missed answer: an agent registers itself once.
 - Inside a `python -m pkg.mod` process a class's `__module__` is `__main__`; `Runnable.popen` resolves the real name so
   agents can start agents. Run runnables with `-m`, never as plain scripts.
 - The agent registry lives in the temp dir (`%TEMP%\bootagents-registry`, override with `A2A_REGISTRY`). On Windows,
@@ -108,6 +118,6 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
   create a `.env` containing the user's key. `tests/conftest.py` sets `BOOTAGENTS_NO_ENV_FILE=1` so the suite stays
   offline whatever `.env` holds; a new test that needs the file must clear that variable (see `tests/test_env.py`).
 - Dependencies are declared in `pyproject.toml` (there is no requirements.txt). The a2a-sdk must be 1.x.
-- Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), 9400 (dummy), random free ports for workers.
+- Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), 9400 (dummy), 9500 (context), random free ports for workers.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
   starts it must kill the whole tree (`taskkill /PID <pid> /T /F`, see `tests/test_server.py`).

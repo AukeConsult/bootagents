@@ -9,9 +9,10 @@ tools, and LLM loop agents that can start sub-agents.
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, send, monitor, server, demo: each can be started as its own process)
+src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
+    context.py      The context agent (port 9500): an LLM agent that writes the running summary of a task, after each step
     dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
     send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
     monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
@@ -145,8 +146,8 @@ bootagents-server
 ```
 
 By default the agents use the offline stand-in. To use real Claude, put the key and model in a `.env` file (see
-[Settings](#settings)). This starts the page and the lead agent and keeps running (Ctrl+C stops everything it started). Open
-http://127.0.0.1:9000, then:
+[Settings](#settings)). This starts the page, the lead agent and the context agent and keeps running (Ctrl+C stops
+everything it started). Open http://127.0.0.1:9000, then:
 
 1. Pick an agent in the list (the lead by default; any other top-level agent you start, such as `bootagents-dummy` or
    `bootagents-worker <role> <port>`, appears there too). The line beside the list shows the input it takes and the
@@ -155,7 +156,8 @@ http://127.0.0.1:9000, then:
 3. The task appears in the **Document** section as one card, newest first: the input you sent, the log of the run (the
    agent's log lines stream in as it works, sub-agents included) and, when it ends, the result or the reason it failed.
    If an agent asks a question, it is in the log with an answer box (press Enter or **Answer**), and your answer is
-   logged too.
+   logged too. Between the input and the log the card shows the task's **context**: a short summary of where it stands,
+   rewritten after each step (see below).
 
 A banner at the top of the page says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
 with canned text, because `ANTHROPIC_API_KEY` was not set when they started) or green "LIVE Claude" with the model.
@@ -164,8 +166,8 @@ Below that is the agent tree, with each agent's status and recent log lines.
 
 #### The document
 
-The document is JSON with an array of steps. Every task adds up to three steps that share one `task_id`, so a task is
-always a group of input, log and result:
+The document is JSON with an array of steps. Every task adds an input, a log and a result step that share one
+`task_id`, so a task is always a group, plus a `context` step for each step that was summarized:
 
 ```json
 {"name": "Weekly review", "steps": [
@@ -174,6 +176,8 @@ always a group of input, log and result:
       {"at": 1765800000.4, "kind": "log",      "text": "[critic] started task d16afed6: ..."},
       {"at": 1765800001.0, "kind": "question", "text": "Any constraints or preferences ...?"},
       {"at": 1765800009.2, "kind": "answer",   "text": "it must be free"}]},
+  {"type": "context", "task_id": "059b546b497a", "role": "context", "at": 1765800009.9, "after": "answer",
+   "text": "Goal: suggest which database to pick. Latest: the human answered: it must be free"},
   {"type": "result", "task_id": "059b546b497a", "role": "critic", "at": 1765800011.5, "ok": true, "secs": 11.4,
    "text": "...", "agent_task_id": "d16afed6..."}
 ]}
@@ -183,6 +187,15 @@ The input and an empty log are added when you press Send, log lines, questions a
 on, and the result is added when it ends (a failure is a result with `"ok": false` and the reason as its text). The array
 is in time order, so tasks that run at the same time are mixed: group by `task_id`. `task_id` is the page's id for the
 task; `agent_task_id` is the id the agent gave it.
+
+**Context.** After each step of a task, that is when it is sent, when the agent asks a question, when you answer and
+when the run ends, the page asks the **context agent** (`bootagents-context`, port 9500, started by `bootagents-server`)
+for a summary and adds it as a `context` step; `after` says which step it follows (`input`, `question`, `answer` or
+`result`). The agent is given the goal (your task), the context it wrote last, the log lines since then and what just
+happened, so each summary updates the one before. With Claude it is a real summary of under 120 words; offline it is the
+goal plus the latest event. Summaries are written in the background, one at a time per task, so they can arrive a moment
+after the step (even after the result). If the context agent is not running no summaries are added and nothing else
+changes; the page says whether it is. The context agent never asks you a question.
 
 The document has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
 folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), and it is created

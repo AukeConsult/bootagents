@@ -5,8 +5,11 @@ Every task adds steps that share its `task_id` (the id the page uses for the tas
     {"type": "log",    "task_id", "role", "lines": [...]}      what happened during the run; each line is
                                                                {"at", "kind": "log" | "question" | "answer", "text"}
     {"type": "result", "task_id", "role", "at", "ok", "secs", "text", "agent_task_id"}   the result, or why it failed
+    {"type": "context", "task_id", "role", "at", "after", "text"}   a summary of where the task stands, written by the context
+                                                               agent after a step; `after` is "input", "question", "answer" or "result"
 The input and the (still empty) log are added when the task is sent, lines are appended as the run goes on, and the result
-is added when it ends. The array is in time order, so steps of tasks that overlap are mixed; group by `task_id`.
+is added when it ends; a task has any number of context steps, one for each step that was summarized. The array is in
+time order, so steps of tasks that overlap are mixed; group by `task_id`.
 
 The document has a name and, when it has a store folder, is written to `<store>/<name>.json` after every change (the
 monitor's store is the work area, `works_dir()`: BOOTAGENTS_WORKS in the environment or .env, default `works` in the
@@ -117,6 +120,17 @@ class Document:
                                text=text, agent_task_id=agent_task_id))
         self.save()
 
+    def context(self, task_id: str, text: str, after: str, role: str = "context") -> None:
+        """Add a summary of where the task stands, written after the step `after`. May arrive after the result."""
+        if self.find(task_id, "log") is None or not text.strip():
+            return
+        self.steps.append(dict(type="context", task_id=task_id, role=role, at=time.time(), after=after, text=text.strip()))
+        self.save()
+
+    def latest_context(self, task_id: str) -> str | None:
+        """The text of the newest context step of the task, or None."""
+        return next((s["text"] for s in reversed(self.steps) if s["task_id"] == task_id and s["type"] == "context"), None)
+
     def new(self, name: str | None = None) -> None:
         """Start an empty document under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
         name = clean_name(name) if name else self.fresh_name()
@@ -148,7 +162,11 @@ class Document:
     def markdown(self) -> str:
         groups: dict[str, dict] = {}                                  # by task, in the order the tasks were sent
         for s in self.steps:
-            groups.setdefault(s["task_id"], {})[s["type"]] = s
+            g = groups.setdefault(s["task_id"], {"context": []})
+            if s["type"] == "context":
+                g["context"].append(s)
+            else:
+                g[s["type"]] = s
         out = [f"# {self.name}", ""]
         for task_id, g in groups.items():
             out += [f"## Task {task_id} → {g['input']['role']}", "", "### Input", "", quote(g["input"]["text"]), ""]
@@ -156,4 +174,6 @@ class Document:
                 out += ["### Log", "", quote("\n".join(line_text(line) for line in g["log"]["lines"])), ""]
             if "result" in g:
                 out += ["### Result" if g["result"]["ok"] else "### Failed", "", quote(g["result"]["text"]), ""]
+            for c in g["context"]:
+                out += [f"### Context after {c['after']}", "", quote(c["text"]), ""]
         return "\n".join(out)

@@ -12,7 +12,7 @@ def port_in_use(port):
 
 
 def kill_tree(proc):
-    """The server starts the monitor and the lead; terminate() would leave them running on Windows."""
+    """The server starts the monitor, the lead and the context agent; terminate() would leave them running on Windows."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], capture_output=True)
     else:
@@ -20,8 +20,8 @@ def kill_tree(proc):
     proc.wait(timeout=10)
 
 
-@pytest.mark.skipif(port_in_use(9000) or port_in_use(9300), reason="the server needs ports 9000 and 9300 free")
-def test_the_server_starts_the_page_and_the_lead_and_runs_a_task(tmp_path, monkeypatch):
+@pytest.mark.skipif(port_in_use(9000) or port_in_use(9300) or port_in_use(9500), reason="the server needs ports 9000, 9300 and 9500 free")
+def test_the_server_starts_the_page_the_lead_and_the_context_agent_and_runs_a_task(tmp_path, monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     proc = subprocess.Popen([sys.executable, "-m", "bootagents.server"], stdout=subprocess.PIPE, text=True)
@@ -35,7 +35,7 @@ def test_the_server_starts_the_page_and_the_lead_and_runs_a_task(tmp_path, monke
 
         assert "Send a task" in httpx.get(PAGE).text
         agents = httpx.get(f"{PAGE}/api").json()
-        assert [a["name"] for a in agents if not a.get("parent_port")] == ["lead"]
+        assert sorted(a["name"] for a in agents if not a.get("parent_port")) == ["context", "lead"]
 
         r = httpx.post(f"{PAGE}/api/tasks", json={"port": 9300, "text": "Write a haiku and check its tone"})
         assert r.status_code == 201
@@ -47,9 +47,14 @@ def test_the_server_starts_the_page_and_the_lead_and_runs_a_task(tmp_path, monke
             time.sleep(0.3)
         assert run["state"] == "completed" and "Combined" in run["result"]
         assert any("[lead] spawning" in l for l in run["logs"])
+        contexts = []                                                 # the context agent summarizes after the task was sent
+        while not contexts and time.time() < deadline + 120:
+            contexts = [s for s in httpx.get(f"{PAGE}/api/document").json()["steps"] if s["type"] == "context"]
+            time.sleep(0.3)
+        assert contexts and contexts[0]["after"] == "input" and contexts[0]["text"].startswith("Goal: Write a haiku")
     finally:
         kill_tree(proc)
-    assert not port_in_use(9000) and not port_in_use(9300)
+    assert not port_in_use(9000) and not port_in_use(9300) and not port_in_use(9500)
 
 
 def test_the_server_refuses_to_start_when_a_port_is_taken(tmp_path, monkeypatch):
@@ -62,4 +67,4 @@ def test_the_server_refuses_to_start_when_a_port_is_taken(tmp_path, monkeypatch)
     finally:
         squatter.close()
     assert r.returncode != 0 or "stopped unexpectedly" in r.stderr
-    assert not port_in_use(9300)                                  # the lead it started was stopped again
+    assert not port_in_use(9300) and not port_in_use(9500)        # the lead and the context agent it started were stopped again

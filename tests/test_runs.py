@@ -2,6 +2,7 @@
 import asyncio, json
 import pytest
 from a2a.types import TaskState
+from functions import context
 from functions import runs as runs_module
 from functions.runs import MAX_LOG_LINES, MAX_RUNS, Runs
 
@@ -55,6 +56,105 @@ def test_a_task_is_a_group_of_steps_in_the_document_with_the_run_id_as_task_id(m
     assert [l["text"] for l in log["lines"]] == ["[dummy] started", "[dummy] finished"]
     assert (result["ok"], result["text"], result["role"], result["agent_task_id"]) == (True, "the result", "dummy", "agent-task-9")
     assert isinstance(result["secs"], float) and runs.list()[0]["id"] == run.id
+
+
+def test_a_context_summary_is_written_after_each_step_with_the_new_log_lines_and_the_one_before(monkeypatch):
+    payloads = []
+    async def summarizer(text):
+        n = len(payloads) + 1; payloads.append(text)
+        await asyncio.sleep(0.02 if n == 1 else 0)            # the first is the slowest: they must still land in order
+        return f"summary {n}"
+    async def send(url, text, on_status=None, ask=None):
+        on_status(WORKING, "[critic] started"); on_status(WORKING, "[critic] thinking")
+        answer = await ask("which one?")
+        on_status(WORKING, "[critic] finishing")
+        return outcome(DONE, artifacts=[f"chose {answer}"])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(summarizer=summarizer); run = runs.start("http://x", "critic", "pick")
+        while run.state != "asking": await asyncio.sleep(0)
+        runs.answer(run.id, "free"); await run.task; await run.summary_task
+        return runs, run
+    runs, run = asyncio.run(go())
+    assert payloads == [
+        context.payload("pick", "critic", None, [], "the task was sent to the critic agent"),
+        context.payload("pick", "critic", "summary 1", ["[critic] started", "[critic] thinking"], "the agent asked the human: which one?"),
+        context.payload("pick", "critic", "summary 2", [], "the human answered: free"),
+        context.payload("pick", "critic", "summary 3", ["[critic] finishing"], "the run completed with this result: chose free")]
+    ctx = [s for s in runs.document.steps if s["type"] == "context"]
+    assert [(c["after"], c["text"], c["task_id"]) for c in ctx] == [
+        ("input", "summary 1", run.id), ("question", "summary 2", run.id), ("answer", "summary 3", run.id), ("result", "summary 4", run.id)]
+
+
+def test_a_failed_run_is_summarized_too(monkeypatch):
+    payloads = []
+    async def summarizer(text): payloads.append(text); return "it failed"
+    async def send(url, text, on_status=None, ask=None): raise ConnectionError("nobody home")
+    fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(summarizer=summarizer); run = await finish(runs); await run.summary_task
+        return runs
+    runs = asyncio.run(go())
+    assert payloads[-1].splitlines()[-1] == "Now: the run failed: ConnectionError: nobody home"
+    assert [s["after"] for s in runs.document.steps if s["type"] == "context"] == ["input", "result"]
+
+
+def test_a_summary_that_fails_or_is_empty_adds_nothing_and_never_stops_the_run(monkeypatch):
+    results = iter([RuntimeError("no context agent"), None, "third", ""])
+    async def summarizer(text):
+        r = next(results)
+        if isinstance(r, Exception): raise r
+        return r
+    async def send(url, text, on_status=None, ask=None):
+        answer = await ask("q?")
+        return outcome(DONE, artifacts=[answer])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(summarizer=summarizer); run = runs.start("http://x", "critic", "pick")
+        while run.state != "asking": await asyncio.sleep(0)
+        runs.answer(run.id, "yes"); await run.task; await run.summary_task
+        return runs, run
+    runs, run = asyncio.run(go())
+    assert run.state == "completed" and run.result == "yes"
+    assert [(s["after"], s["text"]) for s in runs.document.steps if s["type"] == "context"] == [("answer", "third")]
+
+
+def test_a_long_summary_is_cut_and_no_summarizer_means_no_context_steps(monkeypatch):
+    async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["x"])
+    fake_send(monkeypatch, send)
+    async def long_summary(text): return "w" * 5000
+    runs = Runs(summarizer=long_summary)
+    run = asyncio.run(_finish_and_wait(runs))
+    assert [len(s["text"]) for s in runs.document.steps if s["type"] == "context"] == [runs_module.MAX_CONTEXT_CHARS] * 2
+    plain = Runs()
+    asyncio.run(finish(plain))
+    assert [s["type"] for s in plain.document.steps] == ["input", "log", "result"]
+
+
+async def _finish_and_wait(runs):
+    run = await finish(runs)
+    await run.summary_task
+    return run
+
+
+def test_a_summary_that_arrives_after_a_new_document_was_started_is_not_added_to_it(monkeypatch):
+    gate = {}
+    async def summarizer(text):
+        await gate["open"].wait()
+        return "late summary"
+    async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["x"])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        gate["open"] = asyncio.Event()
+        runs = Runs(summarizer=summarizer); run = runs.start("http://x", "dummy", "slow"); await run.task
+        runs.document.new("next")
+        gate["open"].set(); await run.summary_task
+        return runs
+    assert asyncio.run(go()).document.steps == []
 
 
 def test_a_question_and_the_answer_are_logged_in_the_document(monkeypatch):

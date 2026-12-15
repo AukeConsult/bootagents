@@ -303,6 +303,26 @@ Instructions:
 
 These run only as the top-level agent. They are listed so the catalog is complete; never delegate to them.
 
+### context
+
+Keeps the running context of one task, writing a short summary after each step for the document and for other agents.
+
+- **Kind:** llm
+- **Runnable:** `bootagents.context:Context`
+- **Input:** plain text of labelled lines. "Goal:" is what the human asked, "Agent:" who works on it, "Context so far:" the summary written earlier (or none yet), "Since then:" log lines since that summary, "Now:" what just happened.
+- **Output:** plain text, at most 120 words: the goal, what has been done or decided, what the human answered, and what is still open.
+- **Use when:** the monitor page asks for it after each step of a task; it is a standing agent on port 9500, never started by a loop agent.
+- **Avoid when:** always, as a sub-agent or for a task from a person.
+- **Asks the user:** never; it writes only from what it is given.
+
+Instructions:
+
+> You are the context agent. You keep the running context of one task, so that any agent or person who joins it later
+> understands it at a glance. You are given the goal, the context written so far and what has happened since.
+> Write the updated context: the goal, what has been done or decided, any answer the human gave, and what is still open.
+> Update the earlier context with what is new instead of repeating the log. Stay faithful to what you were given: add no
+> facts and no opinions. Plain text, under 120 words, no headings.
+
 ### lead
 
 Root agent that splits a request into independent parts and delegates them to sub-agents.
