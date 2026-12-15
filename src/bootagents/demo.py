@@ -1,10 +1,9 @@
 """You are the human. Sends one request to the lead; whenever a sub-agent needs input you are asked, and your reply
 goes back to that sub-agent.  bootagents-demo "request"   (answers are read from the terminal)"""
 import asyncio, httpx, time
-from a2a.helpers import new_text_message
-from a2a.types import SendMessageRequest, TaskState
+from a2a.types import TaskState
 from functions.core.runnable import Runnable
-from functions.serve import connect, consume
+from functions.serve import send_task
 from functions import llm
 from bootagents.lead import Lead
 from bootagents.monitor import Monitor
@@ -36,21 +35,12 @@ class Demo(Runnable):
                     try: await h.get("http://127.0.0.1:9300/.well-known/agent-card.json"); break
                     except Exception: await asyncio.sleep(0.2)
             print(f"mode: {'LIVE Claude' if llm.LIVE else 'OFFLINE stand-in'} | monitor: http://127.0.0.1:9000\nrequest: {self.request}\n", flush=True)
-            client = await connect("http://127.0.0.1:9300")
-            msg = new_text_message(self.request, role=1)
-            while True:
-                r = await consume(client.send_message(SendMessageRequest(message=msg)),
-                                  on_status=lambda st, t: t and log(t))
-                if r["state"] == TaskState.TASK_STATE_INPUT_REQUIRED:
-                    ans = await ask_human(r["text"])
-                    msg = new_text_message(ans, role=1, task_id=r["task_id"], context_id=r["context_id"])
-                    continue
-                if r["state"] == TaskState.TASK_STATE_COMPLETED:
-                    print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"]))
-                else:
-                    print(f"\n=== FAILED ===\n{r['text']}")
-                break
-            await client.close()
+            r = await send_task("http://127.0.0.1:9300", self.request, on_status=lambda st, t: t and log(t),
+                                ask=ask_human)
+            if r["state"] == TaskState.TASK_STATE_COMPLETED:
+                print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"]))
+            else:
+                print(f"\n=== FAILED ===\n{r['text']}")
         finally:
             for p in procs: p.terminate()
 

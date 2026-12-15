@@ -6,8 +6,10 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `monitor`, `demo`. Each can be started as its own
-  process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-monitor`).
+- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `send`, `monitor`, `demo`. Each can be started as
+  its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-send`,
+  `-monitor`). `send` is the human's console client for one running agent (result on stdout, logs on stderr, exit codes
+  0/1/2); `demo` and `send` share `functions.serve.send_task`, which relays an agent's questions to the human.
   `dummy` is a top-level `PlainAgent` subclass (port 9400, skill `dummy`, handler `handlers.dummy`): the template for a
   standalone agent of a fixed type, which skips the `Worker` factory. It is also spawnable, as the example of a role whose
   skill names a runnable other than `Worker`.

@@ -23,6 +23,7 @@ dev = ["pytest"]
 bootagents-demo = "bootagents.demo:main"
 bootagents-lead = "bootagents.lead:main"
 bootagents-dummy = "bootagents.dummy:main"
+bootagents-send = "bootagents.send:main"
 bootagents-worker = "bootagents.worker:main"
 bootagents-monitor = "bootagents.monitor:main"
 

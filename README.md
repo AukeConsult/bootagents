@@ -9,10 +9,11 @@ tools, and LLM loop agents that can start sub-agents.
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, monitor, demo: each can be started as its own process)
+src/bootagents/     the runnables (lead, worker, dummy, send, monitor, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
     dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
+    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
     monitor.py      Status page: agent tree with recent log lines, http://127.0.0.1:9000
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
 src/functions/      shared libraries (imported by the runnables, never started directly)
@@ -122,7 +123,8 @@ bootagents-demo "Compare SQLite, Postgres and DuckDB, and suggest which to pick.
 ```
 
 Open http://127.0.0.1:9000 while it runs to watch the agent tree and each agent's recent log lines. The individual
-runnables can also be started with `bootagents-lead`, `bootagents-monitor` and `bootagents-worker <role> <port>`.
+runnables can also be started with `bootagents-lead`, `bootagents-dummy`, `bootagents-monitor` and
+`bootagents-worker <role> <port>`, and a task sent to a running one with `bootagents-send` (below).
 
 Without an API key the demo uses an offline stand-in. To see nested sub-agents offline, put a delegation marker in the
 request; any loop agent will start one generalist per part, and `role -> task` picks a catalog role, including plain
@@ -134,6 +136,32 @@ bootagents-demo "Review the notes and then record one [delegate: note_keeper -> 
 ```
 
 An LLM agent can be made to call a tool offline with `[use: tool_name {"json": "args"}]` in its task.
+
+### Talking to a single agent
+
+`bootagents-send` sends one task to an agent that is already running and prints its result, so you can try any agent on
+its own. Start the agent in one terminal and send to its port from another:
+
+```powershell
+bootagents-dummy                                   # terminal 1: the dummy agent, port 9400
+```
+
+```powershell
+bootagents-send 9400 "hello from the console"      # terminal 2
+```
+
+```powershell
+bootagents-worker note_keeper 9500                 # any role, on a port you choose (terminal 1)
+bootagents-send 9500 "call the dentist"            # terminal 2
+bootagents-send 9500 -q "buy milk"                 # -q hides the agent's log lines
+"some text" | bootagents-send 9400                 # the task can come from stdin
+bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
+```
+
+The agent's log lines go to stderr and only the result goes to stdout, so the output can be piped. If the agent asks a
+question, it is shown and your answer is read from the terminal. The exit code is 0 when the task completed, 1 when it
+failed and 2 when no agent is answering on that port. A plain agent needs its exact input format (see `SKILLS.md`),
+for example `bootagents-send 9500 '{"id": 1, "text": "new text"}'` for `note_editor`.
 
 ## Agent skill catalog
 
