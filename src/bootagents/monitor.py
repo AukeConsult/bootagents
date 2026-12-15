@@ -6,6 +6,7 @@ from starlette.routing import Route
 
 import json
 from functions.registry import REG
+from functions.runnable import Runnable
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}
@@ -44,8 +45,11 @@ p();setInterval(p,1000)</script>"""
 
 app = Starlette(routes=[Route("/", lambda r: HTMLResponse(PAGE)), Route("/api", api)])
 
-def main():
-    uvicorn.run(app, host="127.0.0.1", port=9000, log_level="warning")
+class Monitor(Runnable):
+    def run(self):
+        uvicorn.run(app, host="127.0.0.1", port=9000, log_level="warning")
+
+main = Monitor.main
 
 if __name__ == "__main__":
     main()

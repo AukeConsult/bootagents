@@ -1,14 +1,21 @@
-"""Generic sub-agent. Started on demand by the lead:  python worker.py <role> <port>
+"""Generic sub-agent. Started on demand by the lead:  python -m bootagents.worker <role> <port>
 It may pause with INPUT_REQUIRED to ask a question, then resume when the answer arrives (same task id)."""
-import sys
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
+from functions.runnable import Runnable
 from functions.serve import serve
 from functions import llm
 
-class Worker(AgentExecutor):
-    def __init__(self, role): self.role, self.jobs = role, {}
+class Worker(Runnable, AgentExecutor):
+    def __init__(self, role, port): self.role, self.port, self.jobs = role, port, {}
+
+    @classmethod
+    def from_argv(cls, argv): return cls(argv[0], int(argv[1]))
+
+    def run(self):
+        serve(f"sub-{self.role}", f"Sub-agent: {self.role}", self.port, self, "work", f"Does {self.role} work")
+
     async def execute(self, context, event_queue):
         tid, text = context.task_id, context.get_user_input()
         if tid not in self.jobs:                                       # first message: a new task
@@ -27,9 +34,7 @@ class Worker(AgentExecutor):
         await up.complete()
     async def cancel(self, context, event_queue): pass
 
-def main():
-    role, port = sys.argv[1], int(sys.argv[2])
-    serve(f"sub-{role}", f"Sub-agent: {role}", port, Worker(role), "work", f"Does {role} work")
+main = Worker.main
 
 if __name__ == "__main__":
     main()

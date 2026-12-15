@@ -8,8 +8,11 @@ answer back. See README.md for the full description.
 
 - `src/bootagents/` holds the **runnables**: `lead`, `worker`, `monitor`, `demo`. Each can be started as its own process
   and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-monitor`).
-- `src/functions/` holds the shared core libraries: `llm`, `serve`, `registry`. Runnables import from here; nothing in
-  `functions` imports from `bootagents`, and it is never started directly.
+- Every runnable subclasses `functions.runnable.Runnable`: implement `run()`, override `from_argv()` if it takes CLI
+  args, and expose `main = MyClass.main` at module level (that is the console-script entry point). Start one from
+  another with `MyClass.popen(*args)`, which runs `python -m <its module> <args>`.
+- `src/functions/` holds the shared core libraries: `runnable`, `llm`, `serve`, `registry`. Runnables import from
+  here; nothing in `functions` imports from `bootagents`, and it is never started directly.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
@@ -24,7 +27,7 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
 
 ## Conventions and gotchas
 
-- Runnables launch each other with `python -m bootagents.<module>`, never by file path, so they work from any directory.
+- Runnables launch each other via `Runnable.popen` (`python -m`), never by file path, so they work from any directory.
 - `llm.py` uses Claude when `ANTHROPIC_API_KEY` is set, otherwise an offline stand-in. Default model is
   `claude-sonnet-5-5` (override with `ANTHROPIC_MODEL`). Keep the offline path working; the tests rely on it.
 - Do not force `tool_choice` to `{"type": "tool"}`: current models reject it with a 400. Use `auto` and say so in the

@@ -14,6 +14,7 @@ src/bootagents/     the runnables (lead, worker, monitor, demo: each can be star
     monitor.py      Status page for all running agents: http://127.0.0.1:9000
     demo.py         Starts monitor + lead, sends one request, answers questions from the terminal
 src/functions/      shared core libraries (imported by the runnables, never started directly)
+    runnable.py     Runnable: the base class every runnable extends (run, main, popen)
     llm.py          LLM helpers (plan, work, synthesize). Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)

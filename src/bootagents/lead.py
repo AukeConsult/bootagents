@@ -1,13 +1,15 @@
 """Lead agent (port 9300). An LLM decides which sub-agents to spin up; each is a NEW Python process reachable
 over A2A. If a sub-agent needs the human, the lead pauses its own task with INPUT_REQUIRED, relays the question
 to the user, forwards the answer back to that sub-agent, and carries on."""
-import asyncio, socket, subprocess, sys, httpx
+import asyncio, socket, httpx
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import SendMessageRequest, TaskState
+from functions.runnable import Runnable
 from functions.serve import serve, connect, consume
 from functions import llm
+from bootagents.worker import Worker
 
 def free_port():
     with socket.socket() as s:
@@ -50,8 +52,11 @@ async def run_sub(sess, s, port):
     except Exception as e:
         await sess.events.put(("fail", role, repr(e)))
 
-class Lead(AgentExecutor):
+class Lead(Runnable, AgentExecutor):
     def __init__(self): self.sessions = {}
+
+    def run(self):
+        serve("Lead", "LLM-driven lead that spawns sub-agents and relays their questions", 9300, self, "lead", "Plans, spawns, asks, merges")
 
     async def execute(self, context, event_queue):
         tid = context.task_id
@@ -67,7 +72,7 @@ class Lead(AgentExecutor):
                 await say(f"Plan: spawning {len(subtasks)} sub-agent(s): " + ", ".join(s["role"] for s in subtasks))
                 ports = [free_port() for _ in subtasks]
                 for s, p in zip(subtasks, ports):
-                    sess.procs.append(subprocess.Popen([sys.executable, "-m", "bootagents.worker", s["role"], str(p)]))
+                    sess.procs.append(Worker.popen(s["role"], p))
                 await asyncio.gather(*[wait_for_card(p) for p in ports])
                 sess.bg = [asyncio.create_task(run_sub(sess, s, p)) for s, p in zip(subtasks, ports)]
                 await say("All sub-agents are up; dispatching work")
@@ -103,8 +108,7 @@ class Lead(AgentExecutor):
             for p in sess.procs: p.wait(timeout=10)
     async def cancel(self, context, event_queue): self.cleanup(context.task_id)
 
-def main():
-    serve("Lead", "LLM-driven lead that spawns sub-agents and relays their questions", 9300, Lead(), "lead", "Plans, spawns, asks, merges")
+main = Lead.main
 
 if __name__ == "__main__":
     main()
