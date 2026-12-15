@@ -123,6 +123,32 @@ def test_answering_an_unknown_or_idle_run_is_refused(client, registry):
 
 # ---------------------------------------------------------------- real agents behind the page
 
+def test_the_page_has_the_document_section(client):
+    page = client.get("/").text
+    assert "<h1>Document" in page and "api/document.md" in page and "api/document" in page and "id=clr" in page
+
+
+def test_the_document_starts_empty(client):
+    assert client.get("/api/document").json() == []
+    r = client.get("/api/document.md")
+    assert r.status_code == 200 and r.text == "# Document\n"
+    assert r.headers["content-type"].startswith("text/markdown")
+    assert 'filename="document.md"' in r.headers["content-disposition"]
+
+
+def test_the_document_endpoints_are_local_only_and_clearing_must_be_json(registry):
+    with TestClient(monitor.app, base_url="http://evil.example:9000") as c:
+        assert c.get("/api/document").status_code == 403 and c.get("/api/document.md").status_code == 403
+        assert c.post("/api/document/clear", json={}).status_code == 403
+    with TestClient(monitor.app, base_url=LOCAL) as c:
+        monitor.RUNS.document.add_input("lead", "keep me")
+        assert c.post("/api/document/clear", content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
+        assert c.post("/api/document/clear", json={}, headers={"Origin": "http://evil.example"}).status_code == 403
+        assert len(c.get("/api/document").json()) == 1                       # none of the refused requests cleared it
+        assert c.post("/api/document/clear", json={}).status_code == 200
+        assert c.get("/api/document").json() == []
+
+
 def test_a_task_sent_from_the_page_runs_on_a_real_agent(client, registry):
     with agent(Dummy, "dummy", registry) as port:
         r = client.post("/api/tasks", json={"port": port, "text": "hello page"})
@@ -131,6 +157,28 @@ def test_a_task_sent_from_the_page_runs_on_a_real_agent(client, registry):
     assert json.loads(run["result"]) == {"echo": "hello page", "length": 10}
     assert run["role"] == "dummy" and run["text"] == "hello page"
     assert any("[dummy] running handlers.dummy:dummy_echo" in line for line in run["logs"])
+
+
+def test_the_task_and_then_its_result_are_added_to_the_document(client, registry):
+    with agent(Dummy, "dummy", registry) as port:
+        run_id = client.post("/api/tasks", json={"port": port, "text": "hello document"}).json()["id"]
+        wait_for(client, run_id, "completed")
+    doc = client.get("/api/document").json()
+    assert [(e["n"], e["kind"], e["role"]) for e in doc] == [(1, "input", "dummy"), (1, "result", "dummy")]
+    assert doc[0]["text"] == "hello document"
+    assert json.loads(doc[1]["text"]) == {"echo": "hello document", "length": 14}
+    md = client.get("/api/document.md").text
+    assert "## Task 1 → dummy\n\n> hello document" in md and "## Result of task 1 (dummy)" in md
+    assert md.index("Task 1 →") < md.index("Result of task 1")             # the result comes after the task
+
+
+def test_a_failed_task_adds_its_reason_and_a_second_task_continues_the_document(client, registry):
+    with agent(Worker, "note_editor", registry) as bad, agent(Dummy, "dummy", registry) as good:
+        wait_for(client, client.post("/api/tasks", json={"port": bad, "text": "just words"}).json()["id"], "failed")
+        wait_for(client, client.post("/api/tasks", json={"port": good, "text": "second"}).json()["id"], "completed")
+    doc = client.get("/api/document").json()
+    assert [(e["n"], e["kind"]) for e in doc] == [(1, "input"), (1, "failed"), (2, "input"), (2, "result")]
+    assert "JSON object with the fields: id, text" in doc[1]["text"]
 
 
 def test_a_question_from_the_agent_is_answered_on_the_page(client, registry):

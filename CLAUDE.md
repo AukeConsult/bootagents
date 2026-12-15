@@ -10,7 +10,10 @@ with one result. See README.md for the full description.
   started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`,
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` and stays up; `monitor` is the web page (port 9000)
   with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
-  page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. Every monitor route goes
+  page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.document`
+  (`functions.document.Document`) is the page's running document: `start()` adds the task, the end of `drive()` adds the
+  result or failure (matched by task number; `clear()` bumps a generation so late results of earlier tasks are dropped);
+  served at `/api/document`, `/api/document.md` and `POST /api/document/clear`. Every monitor route goes
   through `local_only` (Host must be `127.0.0.1:9000`/`localhost:9000`, no foreign Origin, writes must be JSON); keep new
   routes behind it, because the page can start agents' work. `send` is the human's console client for one running agent (result on stdout, logs on stderr, exit codes
   0/1/2); `demo` and `send` share `functions.serve.send_task`, which relays an agent's questions to the human.

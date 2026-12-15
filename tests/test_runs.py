@@ -33,6 +33,45 @@ def test_a_completed_run_keeps_the_logs_and_the_result(monkeypatch):
     assert run.logs == ["[dummy] started", "[dummy] finished"] and run.ended is not None
 
 
+def test_the_task_goes_into_the_document_when_sent_and_the_result_when_it_finishes(monkeypatch):
+    seen = {}
+    async def send(url, text, on_status=None, ask=None):
+        seen["during"] = [(e.kind, e.text) for e in runs.document.entries]      # the task is already in the document
+        return outcome(DONE, artifacts=["the result"])
+    fake_send(monkeypatch, send)
+    runs = Runs()
+    run = asyncio.run(finish(runs, role="dummy", text="the task"))
+    assert seen["during"] == [("input", "the task")]
+    assert [(e.n, e.kind, e.role, e.text) for e in runs.document.entries] == [
+        (1, "input", "dummy", "the task"), (1, "result", "dummy", "the result")]
+    assert run.entry.n == 1 and runs.list()[0]["n"] == 1
+
+
+def test_a_failed_run_adds_the_reason_to_the_document(monkeypatch):
+    async def send(url, text, on_status=None, ask=None): raise ConnectionError("nobody home")
+    fake_send(monkeypatch, send)
+    runs = Runs()
+    asyncio.run(finish(runs))
+    assert [(e.kind, e.text) for e in runs.document.entries][-1] == ("failed", "ConnectionError: nobody home")
+
+
+def test_clearing_while_a_run_is_going_keeps_its_result_out_of_the_new_document(monkeypatch):
+    gate = {}
+    async def send(url, text, on_status=None, ask=None):
+        await gate["open"].wait()
+        return outcome(DONE, artifacts=["late"])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        gate["open"] = asyncio.Event()
+        runs = Runs()
+        run = runs.start("http://x", "dummy", "slow")
+        runs.document.clear()
+        gate["open"].set(); await run.task
+        return runs
+    assert asyncio.run(go()).document.entries == []
+
+
 def test_a_reply_without_artifacts_uses_its_text(monkeypatch):
     async def send(url, text, on_status=None, ask=None): return outcome(DONE, text="plain reply")
     fake_send(monkeypatch, send)

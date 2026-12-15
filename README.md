@@ -30,6 +30,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
+    document.py     Document: the page's running document; each task is added when sent and its result after it
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
@@ -136,11 +137,15 @@ http://127.0.0.1:9000, then:
    output it returns.
 2. Write the task and press **Send**.
 3. The run appears under the form: the agent's log lines stream in as it works, sub-agents included. If an agent asks a
-   question, it appears with an answer box (press Enter or **Answer**). The result is shown when it finishes, or the
-   reason if it failed.
+   question, it appears with an answer box (press Enter or **Answer**). When the run finishes its log folds away.
+4. The **Document** section is built from your tasks: each task is added when you send it ("Task 3 → lead"), and when
+   its run finishes the result, or the reason it failed, is added after it ("Result of task 3 (lead)"). Tasks that run
+   at the same time keep their numbers, so each result stays matched to its task. **download .md** saves the document as
+   Markdown (every entry is a quoted block, so an agent's text cannot break its structure), and **clear** starts a new
+   one (a result that arrives after a clear is not added to it).
 
-Below the runs is the agent tree, with each agent's status and recent log lines. Runs live in memory in the monitor
-process, so they are gone when the server stops, and only the last 20 are kept.
+Below that is the agent tree, with each agent's status and recent log lines. The runs and the document live in memory in
+the monitor process, so they are gone when the server stops, and only the last 20 runs are kept.
 
 The page can make agents do work, so it only serves itself: requests must be addressed to `127.0.0.1:9000` or
 `localhost:9000`, a request from another web site's page is refused, and a task can only be sent to a running

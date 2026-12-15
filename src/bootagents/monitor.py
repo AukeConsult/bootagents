@@ -6,7 +6,7 @@ rebinding), a cross-site Origin is refused, and writes must be JSON (a browser c
 CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent."""
 import asyncio, httpx, uvicorn
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse, HTMLResponse
+from starlette.responses import JSONResponse, HTMLResponse, PlainTextResponse
 from starlette.routing import Route
 
 import json
@@ -109,6 +109,17 @@ async def answer_task(request):
     except ValueError as e: return error(str(e), 409)
     return JSONResponse({"ok": True})
 
+async def get_document(request):
+    return JSONResponse(RUNS.document.snapshot())
+
+async def download_document(request):
+    return PlainTextResponse(RUNS.document.markdown(), media_type="text/markdown; charset=utf-8",
+                             headers={"Content-Disposition": 'attachment; filename="document.md"'})
+
+async def clear_document(request):
+    RUNS.document.clear()
+    return JSONResponse({"ok": True})
+
 PAGE = """<!doctype html><meta charset=utf-8><title>Agent monitor</title>
 <style>body{font:15px system-ui;margin:2rem;background:#fafafa;color:#222}h1{font-size:20px}
 .g{display:flex;flex-direction:column;gap:14px;max-width:820px}pre.l{margin:8px 0 0;font:12px ui-monospace,monospace;color:#555;white-space:pre-wrap}
@@ -119,13 +130,18 @@ PAGE = """<!doctype html><meta charset=utf-8><title>Agent monitor</title>
 td{padding:2px 4px;border-top:1px solid #eee}.r{color:#e90}.e{color:#c33}
 select,textarea,input,button{font:inherit}textarea{width:100%;box-sizing:border-box;margin:8px 0}
 button{padding:4px 14px;cursor:pointer}pre.out{background:#f4f4f4;padding:8px;border-radius:6px;white-space:pre-wrap;margin:8px 0 0}
-.ask{margin-top:8px;padding:8px;background:#fff7e6;border-radius:6px}.ask input{width:60%}#msg{color:#c33;margin-left:8px}</style>
+.ask{margin-top:8px;padding:8px;background:#fff7e6;border-radius:6px}.ask input{width:60%}#msg{color:#c33;margin-left:8px}
+.din,.dout{border-left:4px solid #48c;padding:4px 12px;margin:10px 0;background:#f4f9ff}.dout{border-color:#1a9;background:#f3fbf8}
+.dout.dfail{border-color:#c33;background:#fff5f5}.din pre,.dout pre{margin:4px 0 0;font:13px ui-monospace,monospace;white-space:pre-wrap}
+h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px}summary{cursor:pointer;color:#777;font-size:13px}</style>
 <h1>Send a task</h1>
 <form id=sendform class=c style="max-width:820px;box-sizing:border-box">
 <select id=who></select> <small id=hint></small>
 <textarea id=txt rows=3 placeholder="What should the agent do?"></textarea>
 <button>Send</button><span id=msg></span></form>
 <div class=g id=runs style="margin-top:14px"></div>
+<h1>Document <small><a href="api/document.md" download="document.md">download .md</a> · <button id=clr>clear</button></small></h1>
+<div id=doc class=c style="max-width:820px;box-sizing:border-box"></div>
 <h1>Agent processes</h1><div class=g id=g></div>
 <script>const e=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -149,9 +165,10 @@ const r=await post('api/tasks',{port:+who.value,text});
 if(r.ok){txt.value='';q()}else msg.textContent=(await r.json()).error};
 const cards={};
 const card=r=>`<h3><span class="d ${r.state=='completed'?'up':r.state=='failed'?'down':'busy'}"></span>${e(r.role)}<small>${r.state} · ${r.secs}s</small></h3>
-<div>${e(r.text)}</div><pre class=l>${e(r.logs.slice(-12).join('\\n'))}</pre>
-${r.state=='asking'?`<div class=ask><b>${e(r.question)}</b><br><input class=ans placeholder="your answer"> <button class=sendans data-id="${r.id}">Answer</button></div>`:''}
-${r.state=='completed'?`<pre class=out>${e(r.result)}</pre>`:''}${r.state=='failed'?`<pre class="out e">${e(r.result)}</pre>`:''}`;
+<div>${e(r.text)}</div>${r.state=='completed'||r.state=='failed'
+?`<details><summary>log (${r.logs.length} lines) · the result is in the document below</summary><pre class=l>${e(r.logs.join('\\n'))}</pre></details>`
+:`<pre class=l>${e(r.logs.slice(-12).join('\\n'))}</pre>`}
+${r.state=='asking'?`<div class=ask><b>${e(r.question)}</b><br><input class=ans placeholder="your answer"> <button class=sendans data-id="${r.id}">Answer</button></div>`:''}`;
 async function q(){const rs=await (await fetch('api/tasks')).json();
 for(const r of rs.slice().reverse()){let c=cards[r.id];
 if(!c){c=cards[r.id]=document.createElement('div');c.className='c';runs.prepend(c)}
@@ -161,9 +178,15 @@ c.innerHTML=card(r);c.dataset.sig=sig;const n=c.querySelector('.ans');if(n){n.va
 for(const id in cards)if(!rs.some(r=>r.id===id)){cards[id].remove();delete cards[id]}}
 async function answer(btn){const i=btn.parentElement.querySelector('.ans');
 await post(`api/tasks/${btn.dataset.id}/answer`,{text:i.value});i.value='';q()}
+let dsig='';
+async function d(){const es=await (await fetch('api/document')).json();
+const sig=JSON.stringify(es.map(x=>[x.n,x.kind,x.text.length]));if(sig===dsig)return;dsig=sig;
+doc.innerHTML=es.length?es.map(x=>`<div class="${x.kind=='input'?'din':x.kind=='failed'?'dout dfail':'dout'}"><b>${e(x.heading)}</b><pre>${e(x.text)}</pre></div>`).join('')
+:'<small>Empty. Each task you send is added here, and its result after it.</small>'}
+clr.onclick=async()=>{if(confirm('Clear the document?')){await post('api/document/clear',{});d()}};
 runs.onclick=ev=>{if(ev.target.classList.contains('sendans'))answer(ev.target)};
 runs.onkeydown=ev=>{if(ev.key==='Enter'&&ev.target.classList.contains('ans'))answer(ev.target.parentElement.querySelector('.sendans'))};
-p();q();setInterval(p,1000);setInterval(q,1000)</script>"""
+p();q();d();setInterval(p,1000);setInterval(q,1000);setInterval(d,1000)</script>"""
 
 async def page(request):
     return HTMLResponse(PAGE)
@@ -174,6 +197,9 @@ app = Starlette(routes=[
     Route("/api/tasks", local_only(list_tasks), methods=["GET"]),
     Route("/api/tasks", local_only(start_task, write=True), methods=["POST"]),
     Route("/api/tasks/{id}/answer", local_only(answer_task, write=True), methods=["POST"]),
+    Route("/api/document", local_only(get_document)),
+    Route("/api/document.md", local_only(download_document)),
+    Route("/api/document/clear", local_only(clear_document, write=True), methods=["POST"]),
 ])
 
 class Monitor(Runnable):

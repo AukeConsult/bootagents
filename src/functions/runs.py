@@ -7,6 +7,7 @@ are kept."""
 import asyncio, time, uuid
 from dataclasses import dataclass, field
 from a2a.types import TaskState
+from functions.document import Document, Entry
 from functions.serve import send_task
 
 MAX_RUNS = 20            # runs kept; the oldest finished ones are dropped first
@@ -27,25 +28,28 @@ class Run:
     ended: float | None = None
     reply: asyncio.Future | None = None       # resolved with the human's answer
     task: asyncio.Task | None = None          # the background coroutine, kept so it is not garbage collected
+    entry: Entry | None = None                # the task's entry in the document, which its result is added after
 
     @property
     def finished(self) -> bool:
         return self.state in ("completed", "failed")
 
     def snapshot(self) -> dict:
-        return dict(id=self.id, role=self.role, text=self.text, state=self.state, logs=self.logs[-MAX_LOG_LINES:],
-                    question=self.question, result=self.result,
+        return dict(id=self.id, n=self.entry.n if self.entry else None, role=self.role, text=self.text, state=self.state,
+                    logs=self.logs[-MAX_LOG_LINES:], question=self.question, result=self.result,
                     secs=round((self.ended or time.time()) - self.started, 1))
 
 
 class Runs:
-    def __init__(self):
+    def __init__(self, document: Document | None = None):
         self.runs: dict[str, Run] = {}        # oldest first
+        self.document = document or Document()   # each task is added when sent, and its result when it finishes
 
     def start(self, url: str, role: str, text: str) -> Run:
         """Send `text` to the agent at `url` in the background; must be called from a running event loop."""
         self.drop_old()
         run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text)
+        run.entry = self.document.add_input(role, text)
         self.runs[run.id] = run
         run.task = asyncio.create_task(self.drive(run))
         return run
@@ -91,3 +95,4 @@ class Runs:
             run.state, run.result = "failed", f"{type(e).__name__}: {e}"
         finally:
             run.ended = time.time()
+            self.document.add_result(run.entry, run.result, ok=run.state == "completed")
