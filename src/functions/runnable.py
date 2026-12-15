@@ -1,13 +1,67 @@
 """Base class for everything that can be started as its own process (lead, worker, monitor, demo).
 
-A subclass implements run(), and overrides from_argv() if it takes command-line arguments. Exposing
-`main = MyRunnable.main` in its module gives a console-script / `python -m` entry point, and
-`MyRunnable.popen(...)` starts it as a child process from anywhere."""
-import subprocess, sys
+A subclass implements run(), and overrides from_argv() if it takes command-line arguments (call super().__init__()
+from its own __init__). Exposing `main = MyRunnable.main` in its module gives a console-script / `python -m` entry
+point, and `MyRunnable.popen(...)` starts it as a child process from anywhere.
+
+The basics every runnable shares live here:
+  - process context: port, depth, budget and parent_port, with the common command-line flags (context_parser)
+  - a log buffer (log / record) whose lines carry the runnable's label and depth
+  - child processes: spawn_child starts a runnable one level deeper wired back to this one, stop ends them
+  - the parent watch: a child exits on its own when the runnable that started it stops answering"""
+import argparse, asyncio, collections, os, socket, subprocess, sys, threading, time
 from abc import ABC, abstractmethod
+import httpx
+from functions.task import MAX_AGENTS, format_log
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+
+async def wait_for_http(url: str, proc=None, timeout: float = 30.0) -> None:
+    """Wait until url answers. Fails fast if its process (proc) has already exited: on Windows a connection to a
+    closed local port takes ~2s to fail, so retrying alone would take minutes."""
+    deadline = time.monotonic() + timeout
+    async with httpx.AsyncClient() as h:
+        while time.monotonic() < deadline:
+            if proc is not None and proc.poll() is not None:
+                raise RuntimeError(f"{url} will not come up: its process exited with code {proc.returncode}")
+            try: await h.get(url, timeout=1.0); return
+            except Exception: await asyncio.sleep(0.1)
+    raise RuntimeError(f"{url} never came up")
+
+def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, on_dead=None) -> threading.Thread:
+    """Exit this process if the parent on this port stops answering, so a crashed parent leaves no orphans behind."""
+    check = check or (lambda: httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5).status_code == 200)
+    on_dead = on_dead or (lambda: os._exit(0))
+    def loop():
+        bad = 0
+        while True:
+            time.sleep(interval)
+            try: ok = check()
+            except Exception: ok = False
+            bad = 0 if ok else bad + 1
+            if bad >= misses: on_dead(); return
+    t = threading.Thread(target=loop, daemon=True); t.start()
+    return t
 
 
 class Runnable(ABC):
+    # process context (set by the subclass; the defaults describe a root process that does not serve)
+    port: int | None = None             # the port this process serves on, if any
+    depth: int = 0                      # 0 for the root; one more for each level below it
+    budget: int = MAX_AGENTS            # sub-processes this one and its descendants may still start
+    parent_port: int | None = None      # the port of the runnable that started this one
+
+    def __init__(self):
+        self.logs = collections.deque(maxlen=50)
+
+    @property
+    def label(self) -> str:
+        """How this runnable names itself in log lines."""
+        return type(self).__name__.lower()
+
     @abstractmethod
     def run(self) -> None:
         """Do the work of this process; return when it is finished."""
@@ -19,8 +73,10 @@ class Runnable(ABC):
 
     @classmethod
     def main(cls, argv: list[str] | None = None) -> None:
-        """Process entry point: parse arguments, then run."""
-        cls.from_argv(sys.argv[1:] if argv is None else argv).run()
+        """Process entry point: parse arguments, watch the parent (if there is one), then run."""
+        runnable = cls.from_argv(sys.argv[1:] if argv is None else argv)
+        if runnable.parent_port: watch_parent(runnable.parent_port)
+        runnable.run()
 
     @classmethod
     def popen(cls, *args) -> subprocess.Popen:
@@ -34,3 +90,36 @@ class Runnable(ABC):
                 raise RuntimeError(f"cannot start {cls.__name__}: run it with `python -m <module>`, not as a script")
             module = spec.name
         return subprocess.Popen([sys.executable, "-m", module, *map(str, args)])
+
+    # ---- process context on the command line
+    @classmethod
+    def context_parser(cls) -> argparse.ArgumentParser:
+        """A parser that already knows the context flags spawn_child passes to its children."""
+        p = argparse.ArgumentParser(prog=cls.__module__)
+        p.add_argument("--depth", type=int, default=0)
+        p.add_argument("--budget", type=int, default=MAX_AGENTS)
+        p.add_argument("--parent-port", type=int)
+        return p
+
+    # ---- logging
+    def record(self, line: str) -> str:
+        """Keep an already formatted log line (for the monitor) and return it."""
+        self.logs.append(line)
+        return line
+
+    def log(self, text: str) -> str:
+        """Format a log line from this runnable (label and depth-indented), keep it, and return it."""
+        return self.record(format_log(self.label, self.depth, text))
+
+    # ---- child processes
+    def spawn_child(self, cls: "type[Runnable]", *args, port: int, budget: int) -> subprocess.Popen:
+        """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port."""
+        return cls.popen(*args, port, "--depth", self.depth + 1, "--budget", budget, "--parent-port", self.port)
+
+    @staticmethod
+    def stop(procs: list[subprocess.Popen]) -> None:
+        """End child processes: ask them to stop, wait, and kill any that do not."""
+        for p in procs: p.terminate()
+        for p in procs:
+            try: p.wait(timeout=10)
+            except Exception: p.kill()

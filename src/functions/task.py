@@ -30,6 +30,12 @@ def split_budget(budget: int, wanted: int) -> tuple[int, int]:
     return (n, (budget - n) // n) if n else (0, 0)
 
 
+def spawn_cost(n: int, child_budget: int, child_depth: int) -> int:
+    """Worst-case agents one spawn round can create: the n children, plus what each could start in turn."""
+    grandchildren = min(child_budget, MAX_CHILDREN) if child_depth < MAX_DEPTH else 0
+    return n * (1 + grandchildren)
+
+
 def format_log(role: str, depth: int, text: str) -> str:
     """One log line. Lines are forwarded verbatim up the tree, so the indent shows who is nested under whom."""
     return "  " * depth + f"[{role}] {text}"

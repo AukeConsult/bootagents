@@ -43,7 +43,7 @@ def test_catalog_documents_render():
     for name in skills.names():
         assert f"## {name}" in md                                   # the full document lists every role
     for name in skills.spawnable_names():
-        assert f"- {name}:" in text                                 # the prompt lists the ones that can be spawned
+        assert f"- {name} [" in text                                # the prompt lists the ones that can be spawned
 
 
 def test_lead_is_root_only():
@@ -59,7 +59,63 @@ def test_spawn_tool_only_offers_spawnable_roles():
 def test_delegating_prompt_lists_every_spawnable_role():
     prompt = llm.system_prompt("lead", True)
     assert all(name in prompt for name in skills.spawnable_names())
-    assert "- lead:" not in prompt
+    assert "- lead [" not in prompt
+
+
+BASE = "name: x\ndescription: d\nuse_when: u\navoid_when: a\nasks_user: q\n"
+
+def skill_text(extra=""):
+    return f"---\n{BASE}{extra}---\nBody\n"
+
+
+def test_each_skill_has_the_expected_kind():
+    assert skills.get("lead").kind == "loop" and skills.get("generalist").kind == "loop"
+    assert skills.get("critic").kind == "llm"
+    word_counter = skills.get("word_counter")
+    assert word_counter.kind == "plain" and word_counter.handler == "handlers.text:word_stats"
+    assert skills.get("archivist").tools == ("note_add", "note_update", "note_search", "note_list")
+
+
+def test_kind_defaults_to_llm():
+    s = skills.parse(skill_text())
+    assert (s.kind, s.handler, s.tools) == ("llm", "", ())
+
+
+def test_plain_skill_needs_a_handler():
+    with pytest.raises(ValueError, match="handler"):
+        skills.parse(skill_text("kind: plain\n"))
+    assert skills.parse(skill_text("kind: plain\nhandler: pkg.mod:func\n")).handler == "pkg.mod:func"
+
+
+def test_plain_skill_takes_no_tools():
+    with pytest.raises(ValueError, match="no tools"):
+        skills.parse(skill_text("kind: plain\nhandler: pkg.mod:func\ntools: a\n"))
+
+
+def test_only_plain_skills_have_a_handler():
+    with pytest.raises(ValueError, match="only a plain skill"):
+        skills.parse(skill_text("kind: llm\nhandler: pkg.mod:func\n"))
+
+
+def test_unknown_kind_is_rejected():
+    with pytest.raises(ValueError, match="kind must be"):
+        skills.parse(skill_text("kind: robot\n"))
+
+
+def test_tools_are_parsed_from_a_comma_separated_list():
+    assert skills.parse(skill_text("tools: a, b ,c\n")).tools == ("a", "b", "c")
+
+
+def test_every_handler_and_tool_named_in_the_catalog_exists():
+    from functions import tools
+    for s in skills.load().values():
+        if s.kind == "plain": tools.resolve_handler(s.handler)
+        for name in s.tools: tools.get(name)
+
+
+def test_prompt_catalog_shows_each_roles_kind():
+    text = skills.catalog_text()
+    assert "- word_counter [plain: Python function, no LLM]:" in text and "- critic [llm]:" in text
 
 
 def test_unique_roles_renames_repeats():

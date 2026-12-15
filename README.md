@@ -2,7 +2,8 @@
 
 Multi-process agent demo built on the A2A protocol. Every agent, from the lead down, is its own Python process and
 follows the same lifecycle (see below): it gets a task, works on it while sending logs back, may start sub-agents of
-its own, and returns one result to its caller.
+its own, and returns one result to its caller. There are three types of agent: plain Python functions, LLM agents with
+tools, and LLM loop agents that can start sub-agents.
 
 ## Layout
 
@@ -14,13 +15,17 @@ src/bootagents/     the runnables (lead, worker, monitor, demo: each can be star
     monitor.py      Status page: agent tree with recent log lines, http://127.0.0.1:9000
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
 src/functions/      shared core libraries (imported by the runnables, never started directly)
-    agent.py        Agent: the standard lifecycle (intake, run, spawn, finish) every agent process follows
+    runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth, budget,
+                    parent port), log buffer, start/stop child processes, parent watch (plus run, main, popen)
+    agent.py        Agent(Runnable): the A2A lifecycle (intake, run, finish), and the three types: PlainAgent,
+                    LLMAgent, LoopAgent (an LLMAgent that can also start sub-agents)
+    tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
-    runnable.py     Runnable: the base class every runnable extends (run, main, popen)
-    llm.py          LLM helpers (step, synthesize). Claude if ANTHROPIC_API_KEY is set, else offline stand-in
+    llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
-src/skills/         worker skill catalog: one <role>.md per agent role (see below)
+src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
+src/skills/         agent skill catalog: one <role>.md per agent role (see below)
 tests/
 ```
 
@@ -31,10 +36,10 @@ Each agent (`functions.agent.Agent`) works the same way, whether it is the lead 
 1. **Intake.** Its caller (another agent, or the human through the demo) hands it a task: the A2A task id, the
    instruction text, and, for a sub-agent, the caller's own task id in the message metadata. Its role's skill supplies
    its standing instructions.
-2. **Run.** It thinks (one LLM step) and works, sending log lines back to its caller as status updates. It may ask the
-   human a question: the task pauses with `INPUT_REQUIRED` and resumes with the answer.
-3. **Spawn.** If the task has independent parts, it starts sub-agents (new processes, roles chosen from the skill
-   catalog), forwards their log lines and questions upward, and waits for all their results.
+2. **Run.** It works on the task, sending log lines back to its caller as status updates. How it works depends on its
+   type (below). It may ask the human a question: the task pauses with `INPUT_REQUIRED` and resumes with the answer.
+3. **Spawn.** A loop agent whose task has independent parts starts sub-agents (new processes, roles chosen from the
+   skill catalog), forwards their log lines and questions upward, and waits for all their results.
 4. **Finish.** It sends one result back to its caller, then stops the sub-agents it started.
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
@@ -44,7 +49,43 @@ failure reaches the caller as a `FAILED` task.
 
 **Limits** (in `functions/task.py`): at most 4 sub-agents per agent, a depth of 2 below the root, and 12 sub-agents
 for the whole request (each agent hands a share of its budget to its children). A sub-agent whose parent stops
-answering exits on its own.
+answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
+`Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
+
+## The three agent types
+
+A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class.
+
+| Kind | Class | What it does |
+|---|---|---|
+| `plain` | `PlainAgent` | **No LLM.** Runs one Python function on the task text and returns its result. The function can do anything: read or update a database and return the rows, call a service, or run arbitrary code on its input. |
+| `llm` | `LLMAgent` | One LLM conversation. The model may call the tools its skill lists (each result is fed back), ask the human, and finally answers. Capped at 6 model turns. |
+| `loop` | `LoopAgent` | An `LLMAgent` that can also call `spawn_subagents`. The children's results come back as the tool result and the loop continues: it can delegate again or answer. Capped at 8 turns, and by the spawn limits. |
+
+Only loop agents start sub-agents; plain and LLM agents are always leaves. `lead` and `generalist` are loop agents.
+
+### Writing a plain agent or a tool
+
+Put a function in `src/handlers/` and register it. The same registration serves both uses:
+
+```python
+from functions.tools import tool
+
+@tool("note_add", "Store a new note in the database and return it.",
+      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+def note_add(text):
+    ...          # read or update your database, process the input, call a service; return a string or JSON-able data
+```
+
+- **As a plain agent:** add `src/skills/note_keeper.md` with `kind: plain` and `handler: handlers.notes:note_add`. The
+  task text is passed to the function: a JSON object is used as its arguments, otherwise the text goes into its single
+  required string field. A function with several required fields needs a JSON task, such as `{"id": 3, "text": "..."}`.
+- **As an LLM tool:** list its name in an LLM skill, for example `tools: note_add, note_search`.
+
+Inputs are checked against the schema before the function runs, calls time out after 30 seconds, and only registered
+functions can be run, so a model can name a tool but never arbitrary code. The examples in `src/handlers/` are
+placeholders over a small SQLite file (`BOOTAGENTS_DB`, default in the temp folder). They are one specific,
+parameterised operation each, so a caller can never run arbitrary SQL; copy that style for your own data.
 
 ## Setup
 
@@ -66,22 +107,33 @@ Open http://127.0.0.1:9000 while it runs to watch the agent tree and each agent'
 runnables can also be started with `bootagents-lead`, `bootagents-monitor` and `bootagents-worker <role> <port>`.
 
 Without an API key the demo uses an offline stand-in. To see nested sub-agents offline, put a delegation marker in the
-request; any agent allowed to spawn will start one generalist per part:
+request; any loop agent will start one generalist per part, and `role -> task` picks a catalog role, including plain
+agents that need no LLM at all:
 
 ```powershell
 bootagents-demo "Review the draft and then polish it [delegate: check facts | check tone]"
+bootagents-demo "Review the notes and then record one [delegate: note_keeper -> call the dentist | word_counter -> One two three. Four five!]"
 ```
 
-## Worker skill catalog
+An LLM agent can be made to call a tool offline with `[use: tool_name {"json": "args"}]` in its task.
 
-`src/skills/` describes the general function of each kind of agent. Any agent that may start sub-agents sees the
-catalog (what each role does, when to use it, when to avoid it) and may only pick roles from it, so its suggestions
-for which sub-agents to run stay within what exists. Each agent then runs under its own skill file's instructions.
+## Agent skill catalog
 
-Current roles: researcher, analyst, critic, summarizer, writer, coder, fact_checker, generalist (the fallback), and
-`lead` (the root agent; marked `spawnable: no`, so it is never offered as a sub-agent).
+`src/skills/` describes the general function of each role. A loop agent sees the catalog (what each role does, its
+kind, when to use it, when to avoid it) and may only pick roles from it, so its suggestions for which sub-agents to run
+stay within what exists. The planner is told which roles are plain Python functions with no LLM, so it can use them for
+data work. Each LLM agent then runs under its own skill file's instructions.
+
+Current roles:
+- **llm:** researcher, analyst, critic, summarizer, writer, coder, fact_checker, archivist (uses the notes tools)
+- **plain:** word_counter, note_finder, note_keeper, note_editor
+- **loop:** generalist (the fallback for unknown roles), and `lead` (the root agent; `spawnable: no`, so it is never
+  offered as a sub-agent)
+
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
-`description`, `use_when`, `avoid_when` and `asks_user`, then the worker's instructions as the body.
+`description`, `use_when`, `avoid_when` and `asks_user`, plus optionally `kind`, `handler` (plain agents) and `tools`
+(llm and loop agents), then the agent's instructions as the body. For a plain agent, say in `description` or
+`use_when` what input it expects, since that is what the planner reads.
 Print the whole catalog as one document with:
 
 ```powershell

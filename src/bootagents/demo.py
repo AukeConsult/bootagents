@@ -19,7 +19,9 @@ async def ask_human(q):
     except EOFError: return "no preference"
 
 class Demo(Runnable):
-    def __init__(self, request=DEFAULT_REQUEST): self.request = request
+    def __init__(self, request=DEFAULT_REQUEST):
+        super().__init__()
+        self.request = request
 
     @classmethod
     def from_argv(cls, argv): return cls(argv[0]) if argv else cls()

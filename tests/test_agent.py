@@ -1,19 +1,36 @@
-"""Tests for the standard agent lifecycle (functions.agent), including one real multi-process nested run."""
-import asyncio, threading
+"""Tests for the three agent types and the standard lifecycle (functions.agent): in-process tests of each type's
+work loop, and real multi-process runs through the offline stand-in."""
+import asyncio, json, subprocess, sys, time
 import pytest
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 from bootagents.lead import Lead
 from bootagents.monitor import tree_order
-from bootagents.worker import Worker
-from functions import agent
-from functions.agent import free_port, wait_for_card
+from bootagents.worker import Worker, WorkerLoop
+from functions import llm
+from functions.agent import Done, LLMAgent, LoopAgent, Job, Pause, PlainAgent, wait_for_card
+from functions.runnable import free_port
 from functions.serve import connect, consume
+from functions.task import MAX_DEPTH, Task
+from handlers import notes
+
+
+# ---------------------------------------------------------------- the worker factory
+
+def test_worker_builds_the_agent_type_of_the_role():
+    assert type(Worker.from_argv(["word_counter", "9400"])) is PlainAgent
+    assert type(Worker.from_argv(["critic", "9400"])) is LLMAgent
+    assert type(Worker.from_argv(["generalist", "9400"])) is WorkerLoop
+    assert type(Worker.from_argv(["lead", "9400"])) is WorkerLoop
+
+
+def test_unknown_roles_run_as_the_fallback_generalist():
+    assert type(Worker.from_argv(["worker1", "9400"])) is WorkerLoop
 
 
 def test_worker_from_argv_reads_process_context():
-    w = Worker.from_argv(["critic", "9400", "--depth", "1", "--budget", "5", "--parent-port", "9300"])
-    assert (w.role, w.port, w.depth, w.budget, w.parent_port) == ("critic", 9400, 1, 5, 9300)
+    a = Worker.from_argv(["critic", "9400", "--depth", "1", "--budget", "5", "--parent-port", "9300"])
+    assert (a.role, a.port, a.depth, a.budget, a.parent_port) == ("critic", 9400, 1, 5, 9300)
 
 
 def test_worker_requires_role_and_port():
@@ -23,24 +40,18 @@ def test_worker_requires_role_and_port():
 
 def test_lead_defaults_to_the_lead_role_on_9300():
     lead = Lead.from_argv([])
-    assert (lead.role, lead.port, lead.depth) == ("lead", 9300, 0)
+    assert (lead.role, lead.port, lead.depth) == ("lead", 9300, 0) and isinstance(lead, LoopAgent)
 
 
 def test_sub_agents_are_started_as_workers():
-    assert Lead("lead", 9300).child_runnable() is Worker
-    assert Worker("critic", 9400).child_runnable() is Worker
+    assert Lead.from_argv([]).child_runnable() is Worker
+    assert Worker.from_argv(["generalist", "9400"]).child_runnable() is Worker
 
 
-def test_watch_parent_exits_after_repeated_misses():
-    dead = threading.Event()
-    agent.watch_parent(1, interval=0.01, misses=3, check=lambda: False, on_dead=dead.set)
-    assert dead.wait(2)
-
-
-def test_watch_parent_stays_alive_while_the_parent_answers():
-    dead = threading.Event()
-    agent.watch_parent(1, interval=0.01, misses=3, check=lambda: True, on_dead=dead.set)
-    assert not dead.wait(0.2)
+def test_agent_logs_under_its_role_and_depth():
+    w = Worker.from_argv(["critic", "9400", "--depth", "2"])
+    assert w.label == "critic"
+    assert w.log("hi") == "    [critic] hi" and list(w.logs) == ["    [critic] hi"]
 
 
 def test_monitor_orders_the_tree_depth_first():
@@ -49,25 +60,305 @@ def test_monitor_orders_the_tree_depth_first():
     assert [i["port"] for i in tree_order(items)] == [1, 2, 3, 4, 9]
 
 
+# ---------------------------------------------------------------- in-process: the work loops
+
+class FakeUp:
+    """Stands in for the A2A TaskUpdater: records the log lines sent upward."""
+    def __init__(self): self.sent = []
+    async def update_status(self, state, message=None): self.sent.append(message)
+
+
+class FakeLoop(LoopAgent):
+    """A loop agent whose sub-agents are simulated: each finishes at once with 'result of <task>'."""
+    def child_runnable(self): return Worker
+    async def start_round(self, job, up, call_id, subtasks):
+        job.spawn_id, job.subtasks, job.results = call_id, subtasks, {}
+        for s in subtasks: job.events.put_nowait(("done", s["role"], f"result of {s['task']}"))
+
+
+def script(monkeypatch, *turns):
+    """Make llm.chat return the given turns in order; returns the list of (messages, tools) it was called with."""
+    queue, seen = list(turns), []
+    async def chat(role, messages, tools):
+        seen.append(([dict(m) for m in messages], tools))
+        return queue.pop(0)
+    monkeypatch.setattr(llm, "chat", chat)
+    return seen
+
+def job_for(role, text="do it", budget=12): return Job(Task("tid-1", text, role, budget=budget))
+def call(name, **args): return llm._call_turn(name, args)
+def text(t): return llm._text_turn(t)
+def work(agent, job): return asyncio.run(agent.work(job, FakeUp()))
+def tool_results(job): return [b for m in job.messages if isinstance(m["content"], list) for b in m["content"] if b["type"] == "tool_result"]
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOOTAGENTS_DB", str(tmp_path / "notes.db"))
+
+
+def test_plain_agent_runs_its_handler_on_the_task_text(db):
+    out = work(PlainAgent("note_keeper", 9400), job_for("note_keeper", "buy milk"))
+    assert isinstance(out, Done) and json.loads(out.text)["text"] == "buy milk"
+    assert [n["text"] for n in notes.note_list()] == ["buy milk"]
+
+
+def test_plain_agent_takes_json_when_the_handler_has_several_fields(db):
+    notes.note_add("old")
+    out = work(PlainAgent("note_editor", 9400), job_for("note_editor", '{"id": 1, "text": "new"}'))
+    assert json.loads(out.text)["text"] == "new"
+
+
+def test_plain_agent_fails_loudly_on_input_it_cannot_use(db):
+    with pytest.raises(ValueError, match="JSON object with the fields: id, text"):
+        work(PlainAgent("note_editor", 9400), job_for("note_editor", "just words"))
+
+
+def test_plain_agent_never_calls_the_llm(db, monkeypatch):
+    seen = script(monkeypatch)
+    work(PlainAgent("note_finder", 9400), job_for("note_finder", "anything"))
+    assert seen == []
+
+
+def test_llm_agent_runs_a_tool_then_answers(db, monkeypatch):
+    seen = script(monkeypatch, call("note_add", text="buy milk"), text("stored it"))
+    job = job_for("archivist", "remember: buy milk")
+    out = work(LLMAgent("archivist", 9400), job)
+    assert out == Done("stored it")
+    assert [n["text"] for n in notes.note_list()] == ["buy milk"]
+    assert {t["name"] for t in seen[0][1]} == {"ask_user", "note_add", "note_update", "note_search", "note_list"}
+    assert json.loads(tool_results(job)[0]["content"])["text"] == "buy milk"       # the model saw the tool's result
+    assert seen[1][0][-1]["role"] == "user" and seen[1][0][-1]["content"][0]["type"] == "tool_result"
+
+
+def test_llm_agent_does_not_offer_tools_it_was_not_given(monkeypatch):
+    seen = script(monkeypatch, text("hi"))
+    work(LLMAgent("critic", 9400), job_for("critic"))
+    assert [t["name"] for t in seen[0][1]] == ["ask_user"]
+
+
+def test_tool_failure_goes_back_to_the_model_instead_of_failing_the_agent(db, monkeypatch):
+    script(monkeypatch, call("note_update", id=99, text="x"), text("could not update"))
+    job = job_for("archivist")
+    assert work(LLMAgent("archivist", 9400), job) == Done("could not update")
+    result = tool_results(job)[0]
+    assert result["is_error"] is True and "no note with id 99" in result["content"]
+
+
+def test_a_tool_the_agent_does_not_have_is_an_error_result(monkeypatch):
+    script(monkeypatch, call("note_list"), text("ok"))
+    job = job_for("critic")                                    # critic has no tools
+    work(LLMAgent("critic", 9400), job)
+    assert tool_results(job)[0]["is_error"] is True and "unknown tool" in tool_results(job)[0]["content"]
+
+
+def test_tool_input_is_checked_against_the_schema(db, monkeypatch):
+    script(monkeypatch, call("note_add", wrong="field"), text("ok"))
+    job = job_for("archivist")
+    work(LLMAgent("archivist", 9400), job)
+    assert "missing field 'text'" in tool_results(job)[0]["content"]
+
+
+def test_asking_the_human_pauses_then_resumes_with_the_answer(monkeypatch):
+    script(monkeypatch, call("ask_user", question="what budget?"), text("then use SQLite"))
+    agent, job = LLMAgent("analyst", 9400), job_for("analyst")
+    paused = work(agent, job)
+    assert paused == Pause("what budget?", ("self", None))
+    job.asking = paused.who
+    agent.deliver_answer(job, "1000")
+    assert work(agent, job) == Done("then use SQLite")
+    assert tool_results(job)[0]["content"] == "1000" and job.asks == 1
+
+
+def test_an_agent_that_never_finishes_hits_the_step_cap(db, monkeypatch):
+    script(monkeypatch, *[call("note_list") for _ in range(20)])
+    with pytest.raises(RuntimeError, match="used all 6 steps"):
+        work(LLMAgent("archivist", 9400), job_for("archivist"))
+
+
+def test_only_loop_agents_are_offered_the_spawn_tool():
+    job = job_for("generalist")
+    assert "spawn_subagents" not in [t["name"] for t in LLMAgent("critic", 9400).tool_specs(job)]
+    assert "spawn_subagents" in [t["name"] for t in FakeLoop("generalist", 9400).tool_specs(job)]
+
+
+def test_the_spawn_tool_disappears_at_max_depth_or_without_budget():
+    job = job_for("generalist")
+    assert FakeLoop("g", 9400, depth=MAX_DEPTH).extra_tools(job) == []
+    job.left = 0
+    assert FakeLoop("g", 9400).extra_tools(job) == []
+
+
+def test_loop_agent_can_delegate_more_than_once_before_answering(monkeypatch):
+    seen = script(monkeypatch,
+                  call("spawn_subagents", subagents=[{"role": "researcher", "task": "a"}, {"role": "critic", "task": "b"}]),
+                  call("spawn_subagents", subagents=[{"role": "writer", "task": "c"}]),
+                  text("final answer"))
+    agent, job = FakeLoop("lead", 9300), job_for("lead")
+    assert work(agent, job) == Done("final answer")
+    first, second = tool_results(job)
+    assert "## researcher\nresult of a" in first["content"] and "## critic\nresult of b" in first["content"]
+    assert second["content"] == "## writer\nresult of c"
+    assert job.spawn_id is None and job.subtasks == [] and job.results == {}          # rounds are cleaned up
+    assert len(seen) == 3
+
+
+def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkeypatch):
+    from functions import agent as agent_module
+    async def no_wait(*a, **k): pass
+    monkeypatch.setattr(agent_module, "wait_for_card", no_wait)
+
+    class Proc:
+        def terminate(self): pass
+        def wait(self, timeout): pass
+
+    class Real(FakeLoop):                                        # the real start_round, with no processes behind it
+        start_round = LoopAgent.start_round
+        def __init__(self, *a, **k): super().__init__(*a, **k); self.budgets = []
+        def spawn_child(self, cls, *args, port, budget): self.budgets.append(budget); return Proc()
+        async def run_child(self, job, s, port): pass
+
+    async def go():
+        agent, job, up = Real("lead", 9300), job_for("lead", budget=12), FakeUp()
+        two = [{"role": "a", "task": "x"}, {"role": "b", "task": "y"}]
+        await agent.start_round(job, up, "c1", two)
+        assert (job.left, agent.budgets) == (12 - 2 * (1 + 4), [5, 5])    # each child may start up to 4 of its own
+        agent.end_round(job)
+        await agent.start_round(job, up, "c2", two + [{"role": "c", "task": "z"}])
+        assert len(job.subtasks) == 2 and job.left == 0                    # only 2 agents were left in the budget
+        assert agent.budgets[2:] == [0, 0]                                 # and those children cannot start any
+        agent.end_round(job)
+        assert agent.extra_tools(job) == []                                # nothing left, so no spawn tool is offered
+    asyncio.run(go())
+
+
+def test_a_sub_agent_question_is_relayed_up_and_the_answer_goes_back_down(monkeypatch):
+    script(monkeypatch, call("spawn_subagents", subagents=[{"role": "critic", "task": "a"}]), text("ok"))
+
+    class Asking(FakeLoop):
+        async def start_round(self, job, up, call_id, subtasks):
+            job.spawn_id, job.subtasks, job.results = call_id, subtasks, {}
+            job.answers["critic"] = asyncio.get_running_loop().create_future()
+            job.events.put_nowait(("ask", "critic", "which one?"))
+
+    async def go():
+        agent, job, up = Asking("lead", 9300), job_for("lead"), FakeUp()
+        paused = await agent.work(job, up)
+        assert paused == Pause("[critic] asks: which one?", ("child", "critic"))
+        job.asking = paused.who
+        agent.deliver_answer(job, "the first")
+        assert job.answers["critic"].result() == "the first"
+        job.events.put_nowait(("done", "critic", "chose the first"))
+        return await agent.work(job, up)
+    assert asyncio.run(go()) == Done("ok")
+
+
+def test_a_failing_sub_agent_fails_the_parent(monkeypatch):
+    script(monkeypatch, call("spawn_subagents", subagents=[{"role": "critic", "task": "a"}]))
+
+    class Failing(FakeLoop):
+        async def start_round(self, job, up, call_id, subtasks):
+            job.spawn_id, job.subtasks, job.results = call_id, subtasks, {}
+            job.events.put_nowait(("fail", "critic", "boom"))
+    with pytest.raises(RuntimeError, match="critic failed: boom"):
+        work(Failing("lead", 9300), job_for("lead"))
+
+
+def test_a_spawn_call_at_max_depth_is_refused_not_obeyed(monkeypatch):
+    script(monkeypatch, call("spawn_subagents", subagents=[{"role": "critic", "task": "a"}]), text("gave up"))
+    job = job_for("lead")
+    assert work(FakeLoop("lead", 9300, depth=MAX_DEPTH), job) == Done("gave up")
+    assert tool_results(job)[0]["is_error"] is True
+
+
+# ---------------------------------------------------------------- real processes, offline stand-in
+
+def run_agent(role, task, tmp_path, monkeypatch, timeout=120):
+    """Start a real agent process (offline: children inherit this environment), send it a task, return (result, log)."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.setenv("BOOTAGENTS_DB", str(tmp_path / "notes.db"))
+    port, lines = free_port(), []
+    proc = Worker.popen(role, port)
+
+    async def go():
+        await wait_for_card(port)
+        client = await connect(f"http://127.0.0.1:{port}")
+        r = await consume(client.send_message(SendMessageRequest(message=new_text_message(task, role=1))),
+                          on_status=lambda st, t: lines.append(t))
+        await client.close()
+        return r
+
+    try:
+        return asyncio.run(asyncio.wait_for(go(), timeout)), lines
+    finally:
+        proc.terminate(); proc.wait(timeout=10)
+
+
+def test_plain_agent_process_runs_its_function_with_no_llm(tmp_path, monkeypatch):
+    r, lines = run_agent("word_counter", "One two three. Four five!", tmp_path, monkeypatch)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    assert json.loads("\n".join(r["artifacts"])) == {"words": 5, "sentences": 2, "longest_word": "three"}
+    assert any("[word_counter] running handlers.text:word_stats" in l for l in lines)
+
+
+def test_plain_agent_process_updates_the_database_and_returns_the_row(tmp_path, monkeypatch):
+    r, _ = run_agent("note_keeper", "call the dentist", tmp_path, monkeypatch)
+    assert json.loads("\n".join(r["artifacts"]))["text"] == "call the dentist"
+    assert [n["text"] for n in notes.note_list()] == ["call the dentist"]          # BOOTAGENTS_DB is shared with the child
+
+
+def test_llm_agent_process_calls_a_tool_and_reports_the_result(tmp_path, monkeypatch):
+    r, lines = run_agent("archivist", 'Remember this [use: note_add {"text": "buy milk"}]', tmp_path, monkeypatch)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    assert "tool note_add returned" in "\n".join(r["artifacts"])
+    assert any("[archivist] tool note_add" in l for l in lines)
+    assert [n["text"] for n in notes.note_list()] == ["buy milk"]
+
+
 REQUEST = "Review the draft and then polish it [delegate: check facts | check tone]"
+
+
+def test_nested_run_end_to_end(tmp_path, monkeypatch):
+    """lead -> worker1, worker2 -> worker2 spawns two generalists: logs flow up, results flow back down the tree."""
+    r, lines = run_agent("lead", REQUEST, tmp_path, monkeypatch)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    result = "\n".join(r["artifacts"])
+    assert "check facts" in result and "check tone" in result
+    assert any("[lead] spawning 2 sub-agent(s): worker1, worker2" in l for l in lines)
+    assert any("[worker2] spawning 2 sub-agent(s): generalist, generalist_2" in l for l in lines)
+    assert any(l.startswith("    [generalist] finished") for l in lines)       # grandchild logs reach the root, indented
+    assert any(l.startswith("[lead] finished") for l in lines)
+
+
+def test_a_loop_agent_can_start_a_plain_agent_as_a_sub_agent(tmp_path, monkeypatch):
+    request = "Review the draft and then count it [delegate: word_counter -> One two three. Four five! | check tone]"
+    r, lines = run_agent("lead", request, tmp_path, monkeypatch)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    result = "\n".join(r["artifacts"])
+    assert '"words": 5' in result and "check tone" in result
+    assert any(l.startswith("    [word_counter] running handlers.text:word_stats") for l in lines)
+
 
 # A lead whose sub-agent processes die on startup (run with `python -c`).
 BAD_LEAD = """
 import subprocess, sys
-from bootagents.worker import Worker
+from bootagents.worker import Worker, WorkerLoop
 from functions.runnable import Runnable
 class Broken(Runnable):
     def run(self): pass
     @classmethod
     def popen(cls, *a): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
-class Bad(Worker):
+class BadLoop(WorkerLoop):
     def child_runnable(self): return Broken
+class Bad(Worker):
+    @classmethod
+    def agent_class(cls, kind): return BadLoop if kind == 'loop' else super().agent_class(kind)
 Bad.main(sys.argv[1:])
 """
 
 
 def test_failed_sub_agents_fail_the_task_quickly_instead_of_hanging(tmp_path, monkeypatch):
-    import subprocess, sys, time
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
     port = free_port()
@@ -88,32 +379,3 @@ def test_failed_sub_agents_fail_the_task_quickly_instead_of_hanging(tmp_path, mo
     assert r["state"] == TaskState.TASK_STATE_FAILED
     assert "exited with code" in r["text"]
     assert time.time() - t0 < 30
-
-
-def test_nested_run_end_to_end(tmp_path, monkeypatch):
-    """lead -> worker1, worker2 -> worker2 spawns two generalists: logs flow up, results flow back down the tree."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)             # children inherit this: stay offline
-    monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
-    port, lines = free_port(), []
-    proc = Worker.popen("lead", port)
-
-    async def go():
-        await wait_for_card(port)
-        client = await connect(f"http://127.0.0.1:{port}")
-        r = await consume(client.send_message(SendMessageRequest(message=new_text_message(REQUEST, role=1))),
-                          on_status=lambda st, t: lines.append(t))
-        await client.close()
-        return r
-
-    try:
-        r = asyncio.run(asyncio.wait_for(go(), 120))
-    finally:
-        proc.terminate(); proc.wait(timeout=10)
-
-    assert r["state"] == TaskState.TASK_STATE_COMPLETED
-    result = "\n".join(r["artifacts"])
-    assert "check facts" in result and "check tone" in result
-    assert any("[lead] spawning 2 sub-agent(s): worker1, worker2" in l for l in lines)
-    assert any("[worker2] spawning 2 sub-agent(s): generalist, generalist_2" in l for l in lines)
-    assert any(l.startswith("    [generalist] finished") for l in lines)       # grandchild logs reach the root, indented
-    assert any(l.startswith("[lead] finished") for l in lines)

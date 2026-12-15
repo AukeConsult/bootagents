@@ -8,21 +8,37 @@ with one result. See README.md for the full description.
 
 - `src/bootagents/` holds the **runnables**: `lead`, `worker`, `monitor`, `demo`. Each can be started as its own process
   and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-monitor`).
-- `functions.agent.Agent` implements the agent lifecycle (`execute` -> `drive` -> `spawn`/`run_child` -> `finish`). `Worker`
-  is the one concrete agent (it only says its sub-agents are Workers); `Lead` is a `Worker` with default role `lead` and
-  port 9300. Do not add agent logic to those two; change `Agent`. Roles differ only by skill file.
+- `functions.agent.Agent` implements the A2A lifecycle (`execute` -> `drive` -> `work` -> `finish`). The three agent types
+  only differ in `work()`: `PlainAgent` (no LLM; runs the skill's `handler` function), `LLMAgent` (tool loop with
+  `llm.chat`, capped by `max_steps`) and `LoopAgent(LLMAgent)` (adds the `spawn_subagents` tool; a spawn call is a
+  "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the tool result).
+  `work()` returns `Done(text)` or `Pause(text, who)`; a Pause is how a question to the human suspends the task, and
+  `deliver_answer` resumes it (the job keeps the whole LLM message history, queue of pending calls, and spawn state).
+- `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
+  class (`agent_class`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
+  change `functions.agent`. Roles differ only by skill file.
+- `functions.tools` is the registry of Python functions (`@tool(name, description, schema)`), used both as a plain
+  agent's `handler` and as an LLM `tools:` entry. Put your functions in `src/handlers/` (every module there is imported
+  automatically). Inputs are validated against the schema and calls time out; the LLM can only name registered tools.
+  Write handlers as specific, parameterised operations (never "run this SQL"), because their input comes from an LLM.
 - `functions.task` holds the `Task` contract and the limits (`MAX_DEPTH`, `MAX_CHILDREN`, `MAX_AGENTS`). The caller's task
   id travels in message metadata (`with_parent`/`parent_id_of`); process context (role, depth, budget, parent port)
   travels on the command line.
-- Every runnable subclasses `functions.runnable.Runnable`: implement `run()`, override `from_argv()` if it takes CLI
-  args, and expose `main = MyClass.main` at module level (that is the console-script entry point). Start one from
-  another with `MyClass.popen(*args)`, which runs `python -m <its module> <args>`.
-- `src/functions/` holds the shared core libraries: `agent`, `task`, `runnable`, `llm`, `serve`, `registry`. Runnables
-  import from here; nothing in `functions` imports from `bootagents`, and it is never started directly.
+- Every runnable subclasses `functions.runnable.Runnable`: call `super().__init__()`, implement `run()`, override
+  `from_argv()` if it takes CLI args, and expose `main = MyClass.main` at module level (the console-script entry point).
+  Start one from another with `MyClass.popen(*args)`, which runs `python -m <its module> <args>`.
+- The generic process basics live in `Runnable`, not in `Agent`: context (`port`, `depth`, `budget`, `parent_port` and
+  `context_parser()` for their CLI flags), the log buffer (`log`/`record`, shown by the monitor), child processes
+  (`spawn_child`, `stop`, `free_port`, `wait_for_http`) and the parent watch (`main` starts it when `parent_port` is set).
+  Put anything not specific to A2A there; `Agent` keeps only tasks, status updates, questions and results.
+- `src/functions/` holds the shared core libraries: `agent`, `tools`, `task`, `runnable`, `llm`, `serve`, `registry`.
+  Runnables import from here; nothing in `functions` imports from `bootagents`, and it is never started directly.
+  `functions.tools` imports the sibling `handlers` package lazily (`ensure_loaded`), which is the only upward import.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
-  avoid_when, asks_user, optional `spawnable: no`; body: the agent's instructions). `llm.step` offers an agent only the
-  spawnable roles and runs it under its own skill's instructions. Add a role by adding a file; the file name must
-  match `name`, and `generalist` must stay (it is the fallback). `lead` is root-only. `python -m skills` prints it.
+  avoid_when, asks_user; optional `kind: plain|llm|loop`, `handler` (plain), `tools` (llm/loop), `spawnable: no`; body:
+  the agent's instructions). A loop agent's prompt lists only the spawnable roles, with their kinds. Add a role by adding
+  a file; the file name must match `name`, and `generalist` must stay (it is the fallback, and a loop agent so unknown
+  roles can still delegate). `lead` is root-only. `python -m skills` prints the catalog.
 - `tests/` holds the pytest suite.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
@@ -42,8 +58,12 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
   `claude-sonnet-5-5` (override with `ANTHROPIC_MODEL`). Keep the offline path working; the tests rely on it.
 - Do not force `tool_choice` to `{"type": "tool"}`: current models reject it with a 400. Use `auto` and say so in the
   system prompt.
-- Offline stand-in rules (see `llm.py` docstring): the lead splits on "and"/commas/`;`; any other agent allowed to spawn
-  does so for a `[delegate: a | b]` marker in its task. Tests and demos use this to exercise nesting without an API key.
+- Offline stand-in rules (see `llm.py` docstring): the lead splits on "and"/commas/`;`; any other agent offered the spawn
+  tool does so for a `[delegate: a | role -> b]` marker in its task, and an agent calls a tool it has for `[use: tool {json}]`.
+  Tests and demos use these to exercise nesting, plain agents and tools without an API key.
+- `llm.chat` talks the Anthropic tool-use protocol (assistant `tool_use` blocks, then a user message of `tool_result`
+  blocks answering every one). `LLMAgent.work` keeps that history in the `Job`; keep every tool call answered. The live
+  path has not been exercised against the real API since it was written, so check it with one small live run when changing it.
 - On Windows a connection to a closed local port takes ~2s to fail, so never retry-loop on connects without also checking
   the process is alive (`wait_for_card` does). A failing agent reports `up.failed(...)` and does not re-raise.
 - Inside a `python -m pkg.mod` process a class's `__module__` is `__main__`; `Runnable.popen` resolves the real name so

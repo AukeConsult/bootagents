@@ -8,7 +8,9 @@ from functions.runnable import Runnable
 class Echo(Runnable):
     ran = []
 
-    def __init__(self, *args): self.args = args
+    def __init__(self, *args):
+        super().__init__()
+        self.args = args
     @classmethod
     def from_argv(cls, argv): return cls(*argv)
     def run(self): Echo.ran.append(self.args)
@@ -37,6 +39,80 @@ def test_popen_runs_the_class_module_as_a_process(monkeypatch):
     monkeypatch.setattr(runnable.subprocess, "Popen", lambda cmd: calls.append(cmd) or "proc")
     assert Echo.popen("role", 9301) == "proc"
     assert calls == [[sys.executable, "-m", Echo.__module__, "role", "9301"]]
+
+
+def test_label_defaults_to_the_lowercase_class_name():
+    assert Echo().label == "echo"
+
+
+def test_log_formats_with_label_and_depth_and_keeps_lines():
+    e = Echo()
+    e.depth = 1
+    assert e.log("hi") == "  [echo] hi"
+    assert e.record("raw line") == "raw line"
+    assert list(e.logs) == ["  [echo] hi", "raw line"]
+
+
+def test_log_buffer_is_bounded_and_per_instance():
+    a, b = Echo(), Echo()
+    for i in range(80): a.log(str(i))
+    assert len(a.logs) == a.logs.maxlen == 50 and len(b.logs) == 0
+
+
+def test_context_parser_knows_the_context_flags():
+    p = Runnable.context_parser()
+    assert vars(p.parse_args([])) == {"depth": 0, "budget": runnable.MAX_AGENTS, "parent_port": None}
+    a = p.parse_args(["--depth", "2", "--budget", "3", "--parent-port", "9300"])
+    assert (a.depth, a.budget, a.parent_port) == (2, 3, 9300)
+
+
+def test_spawn_child_passes_context_one_level_deeper(monkeypatch):
+    calls = []
+    monkeypatch.setattr(runnable.subprocess, "Popen", lambda cmd: calls.append(cmd) or "proc")
+    parent = Echo()
+    parent.port, parent.depth = 9300, 1
+    assert parent.spawn_child(Echo, "researcher", port=9401, budget=5) == "proc"
+    assert calls == [[sys.executable, "-m", Echo.__module__, "researcher", "9401",
+                      "--depth", "2", "--budget", "5", "--parent-port", "9300"]]
+
+
+def test_stop_terminates_waits_and_kills_stragglers():
+    class P:
+        def __init__(self, hangs): self.hangs, self.events = hangs, []
+        def terminate(self): self.events.append("terminate")
+        def wait(self, timeout):
+            self.events.append("wait")
+            if self.hangs: raise TimeoutError
+        def kill(self): self.events.append("kill")
+    ok, stuck = P(False), P(True)
+    Runnable.stop([ok, stuck])
+    assert ok.events == ["terminate", "wait"] and stuck.events == ["terminate", "wait", "kill"]
+
+
+def test_main_watches_the_parent_when_there_is_one(monkeypatch):
+    watched = []
+    monkeypatch.setattr(runnable, "watch_parent", watched.append)
+    class Child(Echo):
+        parent_port = 9300
+    Echo.ran.clear()
+    Child.main([])
+    assert watched == [9300] and Echo.ran == [()]
+    watched.clear(); Echo.main([])
+    assert watched == []
+
+
+def test_watch_parent_exits_after_repeated_misses():
+    import threading
+    dead = threading.Event()
+    runnable.watch_parent(1, interval=0.01, misses=3, check=lambda: False, on_dead=dead.set)
+    assert dead.wait(2)
+
+
+def test_watch_parent_stays_alive_while_the_parent_answers():
+    import threading
+    dead = threading.Event()
+    runnable.watch_parent(1, interval=0.01, misses=3, check=lambda: True, on_dead=dead.set)
+    assert not dead.wait(0.2)
 
 
 def test_popen_resolves_the_module_name_inside_a_python_dash_m_process(monkeypatch):

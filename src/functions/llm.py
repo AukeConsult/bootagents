@@ -1,10 +1,18 @@
 """LLM helpers. Uses Claude when ANTHROPIC_API_KEY is set; otherwise a clearly-labelled offline stand-in
 so the multi-process flow still runs end to end.
 
-Offline stand-in rules: the lead splits its request on 'and' / commas / ';'; any other agent that is allowed to spawn
-does so when its task contains a marker like  [delegate: first part | second part]  (one generalist per part);
-a task that asks to pick/choose/suggest makes the agent ask the user once."""
-import os, re, random, asyncio
+chat() is one turn of a tool-using conversation: the agent sends the message history and the tools it offers, gets back
+text and/or tool calls, runs the calls, appends the results and calls chat() again until the model only answers.
+
+Offline stand-in rules (it is scripted, not intelligent):
+  - the lead splits its request on 'and' / commas / ';' and spawns one agent per part;
+  - any other agent offered the spawn tool spawns when its task contains  [delegate: first part | second part]
+    (one generalist per part; write  role -> task  to pick a catalog role, e.g.  word_counter -> some text);
+  - a task containing  [use: tool_name {"json": "args"}]  calls that tool (if the agent has it);
+  - a task that asks to pick/choose/suggest makes the agent ask the user once;
+  - otherwise it answers with a line saying what it was asked."""
+import json, os, re, random, asyncio, uuid
+from dataclasses import dataclass
 import skills
 from functions.task import MAX_CHILDREN
 
@@ -12,13 +20,30 @@ MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 LIVE = bool(os.environ.get("ANTHROPIC_API_KEY"))
 MAX_SUBAGENTS = MAX_CHILDREN
 LEAD = "lead"
+SPAWN = "spawn_subagents"
+ASK = "ask_user"
+
+
+@dataclass
+class Call:
+    id: str
+    name: str
+    input: dict
+
+@dataclass
+class Turn:
+    text: str               # what the model said (the answer, when it makes no calls)
+    calls: list[Call]       # tools it wants run
+    blocks: list[dict]      # the same turn as message content blocks, to append to the history
+
 
 def spawn_tool() -> dict:
     """The tool an agent uses to delegate. Roles are limited to the spawnable skills (see the skills package)."""
     return {
-        "name": "spawn_subagents",
+        "name": SPAWN,
         "description": "Decide which independent sub-agents to start for this task. Each runs in its own process "
-                       "and works in parallel. Use 1-4. Only split when the parts are genuinely independent.",
+                       "and works in parallel; you get all their results back. Use 1-4. Only split when the parts "
+                       "are genuinely independent.",
         "input_schema": {"type": "object", "properties": {"subagents": {"type": "array", "minItems": 1, "maxItems": MAX_SUBAGENTS,
             "items": {"type": "object", "properties": {
                 "role": {"type": "string", "enum": skills.spawnable_names(), "description": "which catalog role runs this part"},
@@ -26,7 +51,7 @@ def spawn_tool() -> dict:
                 "required": ["role", "task"]}}}, "required": ["subagents"]},
     }
 
-ASK_TOOL = {"name": "ask_user", "description": "Ask the human ONE short clarifying question when you truly cannot proceed "
+ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying question when you truly cannot proceed "
             "without it. Do not ask if a reasonable assumption would do.",
             "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
 
@@ -35,8 +60,9 @@ def system_prompt(role: str, can_spawn: bool) -> str:
     s = skills.get(role).instructions
     if can_spawn:
         s += ("\n\nYou may delegate by calling spawn_subagents: pick each sub-agent's role from this catalog, use a role "
-              "at most once, and write a self-contained task for it. Delegate only when the parts are genuinely "
-              "independent.\n\nRoles:\n" + skills.catalog_text())
+              "at most once per call, and write a self-contained task for it. Delegate only when the parts are "
+              "genuinely independent. Roles marked 'plain' run a fixed Python function with no LLM, so give them "
+              "exactly the input their description asks for.\n\nRoles:\n" + skills.catalog_text())
     return s + "\n\nWhen you answer directly, be concise (under 120 words). If essential information is missing, call ask_user."
 
 def unique_roles(subtasks: list[dict]) -> list[dict]:
@@ -51,46 +77,66 @@ def _client():
     from anthropic import AsyncAnthropic
     return AsyncAnthropic()
 
+def _turn(blocks: list[dict]) -> Turn:
+    return Turn("".join(b["text"] for b in blocks if b["type"] == "text"),
+                [Call(b["id"], b["name"], b["input"]) for b in blocks if b["type"] == "tool_use"], blocks)
+
+def _text_turn(text: str) -> Turn:
+    return _turn([{"type": "text", "text": text}])
+
+def _call_turn(name: str, args: dict) -> Turn:
+    return _turn([{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": name, "input": args}])
+
+
+async def chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
+    """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers."""
+    if LIVE:
+        can_spawn = any(t["name"] == SPAWN for t in tools)
+        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn), messages=messages)
+        if tools: kw["tools"] = tools
+        r = await _client().messages.create(**kw)
+        return _turn([{"type": "text", "text": b.text} if b.type == "text" else
+                      {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
+                      for b in r.content if b.type in ("text", "tool_use")])
+    return await _offline_chat(role, messages, tools)
+
+
 def _offline_plan(request: str) -> list[dict]:
     parts = [p.strip(" .") for p in re.split(r",|\band\b|\d\)|;", request) if len(p.strip()) > 6]
     if len(parts) >= 2:
         return [{"role": f"worker{i+1}", "task": p} for i, p in enumerate(parts[:MAX_SUBAGENTS])]
     return [{"role": r, "task": f"As the {r}: {request}"} for r in ("researcher", "analyst", "critic")]
 
-async def step(role: str, task: str, qa: list[tuple[str, str]], can_spawn: bool) -> tuple[str, object]:
-    """One thinking step of an agent. Returns ("answer", text), ("ask", question) when it needs the human, or
-    ("spawn", [{"role", "task"}, ...]) when it delegates (only offered when can_spawn)."""
-    if LIVE:
-        convo = task + "".join(f"\n\nYou asked: {q}\nUser answered: {a}" for q, a in qa)
-        tools = ([ASK_TOOL] if len(qa) < 2 else []) + ([spawn_tool()] if can_spawn else [])
-        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn),
-                  messages=[{"role": "user", "content": convo}])
-        if tools: kw["tools"] = tools
-        r = await _client().messages.create(**kw)
-        for b in r.content:
-            if b.type == "tool_use":
-                if b.name == "ask_user": return "ask", b.input["question"]
-                if b.name == "spawn_subagents": return "spawn", unique_roles(b.input["subagents"][:MAX_SUBAGENTS])
-        return "answer", "".join(b.text for b in r.content if b.type == "text")
-    # --- offline stand-in
-    if role == LEAD and can_spawn:
-        return "spawn", _offline_plan(task)
-    m = re.search(r"\[delegate:([^\]]+)\]", task)
-    if can_spawn and m:
-        parts = [p.strip() for p in m.group(1).split("|") if p.strip()]
-        if parts: return "spawn", unique_roles([{"role": "generalist", "task": p} for p in parts[:MAX_SUBAGENTS]])
+async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
+    names = {t["name"] for t in tools}
+    task, last = messages[0]["content"], messages[-1]
+    results = last["content"] if last["role"] == "user" and isinstance(last["content"], list) else []
+    if results:                                                     # the tools ran: finish
+        called = {b["id"]: b for m in messages if m["role"] == "assistant" for b in m["content"] if b["type"] == "tool_use"}
+        call, content = called[results[-1]["tool_use_id"]], results[-1]["content"]
+        if call["name"] == SPAWN:
+            return _text_turn(f"Combined {len(call['input']['subagents'])} sub-agent reports for: {task}\n\n{content}")
+        await asyncio.sleep(random.uniform(1, 3))
+        extra = f" (user said: {content!r})" if call["name"] == ASK else f" (tool {call['name']} returned: {content[:80]})"
+        return _text_turn(f"(offline stand-in) {role} finished: {task[:70]}{extra}")
+    if SPAWN in names:
+        if role == LEAD:
+            return _call_turn(SPAWN, {"subagents": _offline_plan(task)})
+        m = re.search(r"\[delegate:([^\]]+)\]", task)
+        parts = [p.strip() for p in m.group(1).split("|") if p.strip()] if m else []
+        if parts:
+            subagents = []
+            for p in parts[:MAX_SUBAGENTS]:                           # a part may name its role:  role -> task
+                named = re.fullmatch(r"(\w+)\s*->\s*(.+)", p, re.S)
+                if named and named.group(1) in skills.spawnable_names():
+                    subagents.append({"role": named.group(1), "task": named.group(2).strip()})
+                else:
+                    subagents.append({"role": "generalist", "task": p})
+            return _call_turn(SPAWN, {"subagents": unique_roles(subagents)})
+    m = re.search(r"\[use:\s*(\w+)\s*(\{.*\})?\s*\]", task)
+    if m and m.group(1) in names:
+        return _call_turn(m.group(1), json.loads(m.group(2) or "{}"))
+    if ASK in names and re.search(r"\b(pick|choose|suggest|recommend|which)\b", task, re.I):
+        return _call_turn(ASK, {"question": f"Any constraints or preferences for: '{task[:60]}'?"})
     await asyncio.sleep(random.uniform(1, 3))
-    if not qa and re.search(r"\b(pick|choose|suggest|recommend|which)\b", task, re.I):
-        return "ask", f"Any constraints or preferences for: '{task[:60]}'?"
-    extra = f" (user said: {qa[-1][1]!r})" if qa else ""
-    return "answer", f"(offline stand-in) {role} finished: {task[:70]}{extra}"
-
-async def synthesize(request: str, results: dict[str, str], role: str = LEAD) -> str:
-    """Merge the sub-agents' reports into this agent's own result."""
-    joined = "\n\n".join(f"## {k}\n{v}" for k, v in results.items())
-    if LIVE:
-        r = await _client().messages.create(model=MODEL, max_tokens=900,
-            system=f"You are the {role} agent. Merge your sub-agents' reports into one coherent answer to your task.",
-            messages=[{"role": "user", "content": f"Task: {request}\n\nSub-agent reports:\n{joined}"}])
-        return "".join(b.text for b in r.content if b.type == "text")
-    return f"Combined {len(results)} sub-agent reports for: {request}\n\n{joined}"
+    return _text_turn(f"(offline stand-in) {role} finished: {task[:70]}")

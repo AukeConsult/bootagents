@@ -1,14 +1,25 @@
-"""Catalog of worker skills: one markdown file per sub-agent role, next to this module.
+"""Catalog of agent skills: one markdown file per agent role, next to this module.
 
-Each file starts with a small frontmatter block (name, description, use_when, avoid_when, asks_user) that tells the
-planning model when to pick the role, followed by the instructions the worker itself runs under. To add a role, drop
-a new `<name>.md` file here; nothing else needs to change. `python -m skills` prints the whole catalog."""
+Each file starts with a small frontmatter block that tells the planning model when to pick the role, followed by the
+instructions the agent itself runs under. Required: name, description, use_when, avoid_when, asks_user. Optional:
+
+  kind      plain | llm | loop   (default llm)
+              plain: runs a Python function, no LLM (needs `handler`)
+              llm:   one LLM conversation, optionally with tools (`tools`)
+              loop:  an LLM loop that can also start sub-agents
+  handler   module.path:function  the function a plain agent runs (must be registered with functions.tools.tool)
+  tools     comma-separated tool names an llm/loop agent may call
+  spawnable no  to keep a role out of the planner's choices (root-only roles such as lead)
+
+To add a role, drop a new `<name>.md` file here; nothing else needs to change. `python -m skills` prints the catalog."""
 import functools, re
 from dataclasses import dataclass
 from importlib import resources
 
 FALLBACK = "generalist"
 FIELDS = ("name", "description", "use_when", "avoid_when", "asks_user")
+KINDS = ("plain", "llm", "loop")
+KIND_LABEL = {"plain": "plain: Python function, no LLM", "llm": "llm", "loop": "llm loop: can start sub-agents"}
 
 
 @dataclass(frozen=True)
@@ -19,12 +30,15 @@ class Skill:
     avoid_when: str
     asks_user: str
     instructions: str
-    spawnable: bool = True      # False for roles that only run as a root agent (the planner never picks them)
+    spawnable: bool = True          # False for roles that only run as a root agent (the planner never picks them)
+    kind: str = "llm"
+    handler: str = ""               # plain agents: "module.path:function"
+    tools: tuple[str, ...] = ()     # llm/loop agents: tool names from functions.tools
 
 
 def parse(text: str) -> Skill:
     """Parse one skill file: '---' frontmatter ('key: value' lines), then the instructions body."""
-    text = text.replace("\r\n", "\n").lstrip("﻿")
+    text = text.replace("\r\n", "\n").lstrip("\ufeff")
     m = re.match(r"---\n(.*?)\n---\n(.*)", text, re.S)
     if not m:
         raise ValueError("skill file must start with a --- frontmatter block")
@@ -35,8 +49,19 @@ def parse(text: str) -> Skill:
     missing = [f for f in FIELDS if not meta.get(f)]
     if missing:
         raise ValueError(f"skill is missing fields: {', '.join(missing)}")
+    kind, handler = meta.get("kind", "llm"), meta.get("handler", "")
+    tools = tuple(t.strip() for t in meta.get("tools", "").split(",") if t.strip())
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    if kind == "plain":
+        if not re.fullmatch(r"[\w.]+:\w+", handler):
+            raise ValueError("a plain skill needs handler: module.path:function")
+        if tools:
+            raise ValueError("a plain skill runs one handler and takes no tools")
+    elif handler:
+        raise ValueError("only a plain skill has a handler")
     return Skill(**{f: meta[f] for f in FIELDS}, instructions=m.group(2).strip(),
-                 spawnable=meta.get("spawnable", "yes").lower() != "no")
+                 spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools)
 
 
 @functools.lru_cache(maxsize=None)
@@ -71,18 +96,21 @@ def get(role: str) -> Skill:
 
 def catalog_text() -> str:
     """Compact catalog of the spawnable roles, for the prompt of an agent that may start sub-agents."""
-    return "\n".join(f"- {s.name}: {s.description} Use when: {s.use_when} Avoid when: {s.avoid_when}"
+    return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}]: {s.description} Use when: {s.use_when} Avoid when: {s.avoid_when}"
                      for s in load().values() if s.spawnable)
 
 
 def catalog_markdown() -> str:
     """The overall catalog as one readable document."""
-    out = ["# Worker skill catalog", "",
-           "Sub-agent roles the lead can start. The planning model picks from these; each worker runs under the "
-           "instructions shown.", ""]
+    out = ["# Agent skill catalog", "",
+           "Agent roles the lead can start. The planning model picks from these; each agent runs under the "
+           "instructions shown (a plain agent runs its handler instead).", ""]
     for s in load().values():
         out += [f"## {s.name}", "", s.description, "",
-                f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}",
+                f"- **Kind:** {KIND_LABEL[s.kind]}"]
+        if s.handler: out.append(f"- **Handler:** `{s.handler}`")
+        if s.tools: out.append(f"- **Tools:** {', '.join(s.tools)}")
+        out += [f"- **Use when:** {s.use_when}", f"- **Avoid when:** {s.avoid_when}",
                 f"- **Asks the user:** {s.asks_user}"]
         if not s.spawnable:
             out.append("- **Spawnable:** no (root agent only)")

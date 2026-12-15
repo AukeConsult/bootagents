@@ -52,7 +52,7 @@ td{padding:2px 4px;border-top:1px solid #eee}.r{color:#e90}.e{color:#c33}</style
 <h1>Agent processes</h1><div class=g id=g></div>
 <script>const e=t=>String(t).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 async function p(){const a=await (await fetch('api')).json();
-g.innerHTML=a.map(s=>`<div class=c style="margin-left:${(s.depth||0)*28}px"><h3><span class="d ${!s.up?'down':s.active?'busy':'up'}"></span>${s.name}</h3>
+g.innerHTML=a.map(s=>`<div class=c style="margin-left:${(s.depth||0)*28}px"><h3><span class="d ${!s.up?'down':s.active?'busy':'up'}"></span>${s.name}<small>${s.kind||''}</small></h3>
 <small>${s.up?`pid ${s.pid} · :${s.port} · up ${s.uptime_s}s · <a href="http://127.0.0.1:${s.port}/dashboard">detail</a>`:`:${s.port} · not responding`}</small>
 ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.completed}</b> · errors <b>${s.errors}</b></div>
 <table>${s.recent.slice(0,6).map(r=>`<tr><td>${r.id.slice(0,6)}<td>${e(r.input)}<td class="${r.state=='running'||r.state=='input-required'?'r':r.state=='error'?'e':''}">${r.state}<td>${r.secs}s</tr>`).join('')}</table>

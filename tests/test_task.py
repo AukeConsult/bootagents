@@ -29,6 +29,22 @@ def test_whole_tree_stays_within_the_agent_budget():
     assert n + n * grand <= task.MAX_AGENTS
 
 
+def test_spawn_cost_counts_the_children_and_what_they_could_start():
+    assert task.spawn_cost(2, 5, child_depth=1) == 2 * (1 + 4)          # each child may start up to MAX_CHILDREN
+    assert task.spawn_cost(2, 1, child_depth=1) == 2 * (1 + 1)
+    assert task.spawn_cost(3, 5, child_depth=task.MAX_DEPTH) == 3        # children at max depth cannot start any
+
+
+def test_repeated_spawn_rounds_stay_within_the_budget():
+    left = task.MAX_AGENTS
+    spent = 0
+    for _ in range(5):
+        n, each = split_budget(left, 4)
+        cost = task.spawn_cost(n, each, child_depth=1)
+        left -= cost; spent += cost
+    assert spent <= task.MAX_AGENTS and left >= 0
+
+
 def test_format_log_indents_by_depth():
     assert task.format_log("lead", 0, "hi") == "[lead] hi"
     assert task.format_log("critic", 2, "hi") == "    [critic] hi"
