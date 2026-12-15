@@ -1,0 +1,121 @@
+// The session side of the page: one card per task (input, context summaries, log, question, result), the session's name
+// and the "new session" button. A card is only rebuilt when something in it changed, so a half-typed answer stays put.
+import {$, h} from './dom.js';
+import {getSession, getTasks, answerTask, renameSession, newSession} from './api.js';
+
+const cards = {};            // task id -> its card element
+const opened = {};           // task id -> whether the user left its log open
+
+const stateOf = (g, run) => g.result ? (g.result.ok ? 'completed' : 'failed') : (run ? run.state : 'running');
+
+function contextBlock(contexts) {
+  if (!contexts.length) return null;
+  const last = contexts[contexts.length - 1];
+  return h('div', {class: 'dctx'},
+    h('b', {}, `Context, after ${last.after}`), h('pre', {}, last.text),
+    contexts.length > 1 && h('details', {},
+      h('summary', {}, `earlier context (${contexts.length - 1})`),
+      contexts.slice(0, -1).flatMap(c => [h('b', {}, `after ${c.after}`), h('pre', {}, c.text)])));
+}
+
+function logText(lines) {
+  return lines.map(l => (l.kind === 'question' ? 'ask: ' : l.kind === 'answer' ? 'you: ' : '') + l.text).join('\n');
+}
+
+// What the task cost in tokens, sub-agents included: the totals, the model calls, and who spent what. Nothing for a task that
+// called no model (a plain agent). An offline run says "estimated": the stand-in counts about four characters a token.
+function tokenLine(t) {
+  if (!t || !(t.calls || t.total)) return null;
+  const n = v => (v || 0).toLocaleString();
+  const roles = Object.entries(t.by_role || {}).map(([role, v]) => `${role} ${n(v.total)}`).join(' · ');
+  return h('small', {class: 'dtok'},
+    `${n(t.total)} tokens (in ${n(t.input)}, out ${n(t.output)}) · ${t.calls} model call${t.calls === 1 ? '' : 's'}`
+    + (t.estimated ? ' · estimated' : '') + (roles ? ' · ' + roles : ''));
+}
+
+function cardChildren(g, run) {
+  const input = g.input, lines = g.log ? g.log.lines : [], state = stateOf(g, run), result = g.result;
+  const open = input.task_id in opened ? opened[input.task_id] : !result;
+  return [
+    h('h3', {},
+      h('span', {class: 'd ' + (state === 'completed' ? 'up' : state === 'failed' ? 'down' : 'busy')}),
+      input.role,
+      h('small', {}, state + (result && result.secs != null ? ` · ${result.secs}s` : ''))),
+    h('div', {class: 'din'}, h('b', {}, 'Input'), h('pre', {}, input.text)),
+    contextBlock(g.contexts || []),
+    h('details', {dataset: {id: input.task_id}, open},
+      h('summary', {}, `Log (${lines.length} lines)`), h('pre', {class: 'l'}, logText(lines))),
+    state === 'asking' && run && h('div', {class: 'ask'},
+      h('b', {}, run.question), h('br'),
+      h('input', {class: 'ans', placeholder: 'your answer'}), ' ',
+      h('button', {class: 'sendans', dataset: {id: input.task_id}}, 'Answer')),
+    result && h('div', {class: result.ok ? 'dout' : 'dout dfail'},
+      h('b', {}, result.ok ? 'Result' : 'Failed'), h('pre', {}, result.text), tokenLine(result.tokens)),
+  ];
+}
+
+// Group the session's steps by task: {input, log, result, contexts: [...]}, in the order the tasks were sent.
+function groupSteps(steps) {
+  const groups = {}, order = [];
+  for (const s of steps) {
+    const g = groups[s.task_id] || (order.push(s.task_id), groups[s.task_id] = {});
+    if (s.type === 'context') (g.contexts = g.contexts || []).push(s); else g[s.type] = s;
+  }
+  return {groups, order};
+}
+
+export async function refreshSession(force) {
+  const [doc, runs] = await Promise.all([getSession(), getTasks()]);
+  const byId = Object.fromEntries(runs.map(r => [r.id, r]));
+  const name = $('dname');
+  if (force || document.activeElement !== name) name.value = doc.name;      // do not overwrite a name being typed
+  const service = doc.settings && doc.settings.service_id ? ' · service ' + doc.settings.service_id : '';
+  $('dfile').textContent = (doc.file ? 'saved as ' + doc.file : 'saved when the first task is sent') + service;
+  if (doc.error) $('dmsg').textContent = doc.error;
+
+  const {groups, order} = groupSteps(doc.steps);
+  $('dempty').hidden = order.length > 0;
+  for (const id in cards) if (!groups[id]) { cards[id].remove(); delete cards[id]; }     // after "new session"
+  for (const id of order) {
+    const g = groups[id], run = byId[id];
+    let card = cards[id];
+    if (!card) { card = cards[id] = h('div', {class: 'c'}); $('doc').prepend(card); }    // newest on top
+    const lastLine = g.log && g.log.lines.length ? g.log.lines[g.log.lines.length - 1].at : 0;
+    const sig = JSON.stringify([g.log ? g.log.lines.length : 0, lastLine, !!g.result, run && run.state, run && run.question,
+                                (g.contexts || []).length]);
+    if (card.dataset.sig === sig) continue;
+    const old = card.querySelector('.ans'), typed = old ? old.value : '', focused = old && document.activeElement === old;
+    card.replaceChildren(...cardChildren(g, run).filter(Boolean));
+    card.dataset.sig = sig;
+    const input = card.querySelector('.ans');
+    if (input) { input.value = typed; if (focused) input.focus(); }
+  }
+}
+
+async function answer(button) {
+  const input = button.parentElement.querySelector('.ans');
+  await answerTask(button.dataset.id, input.value);
+  input.value = '';
+  refreshSession();
+}
+
+export function initSession() {
+  const doc = $('doc');
+  $('dname').onchange = async () => {
+    const r = await renameSession($('dname').value);
+    $('dmsg').textContent = r.ok ? '' : r.error;
+    refreshSession(true);
+  };
+  $('dnew').onclick = async () => {
+    const r = await newSession();
+    $('dmsg').textContent = r.ok ? '' : r.error;
+    refreshSession(true);
+  };
+  doc.addEventListener('toggle', ev => {                 // remember which logs the user opened or closed (toggle does not bubble)
+    if (ev.target.dataset && ev.target.dataset.id) opened[ev.target.dataset.id] = ev.target.open;
+  }, true);
+  doc.onclick = ev => { if (ev.target.classList.contains('sendans')) answer(ev.target); };
+  doc.onkeydown = ev => {
+    if (ev.key === 'Enter' && ev.target.classList.contains('ans')) answer(ev.target.parentElement.querySelector('.sendans'));
+  };
+}

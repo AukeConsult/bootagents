@@ -1,8 +1,9 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
 import os, time, json, atexit, contextlib, collections
 import uvicorn
+from functions import ports, tokens
 from functions.registry import REG
-from functions.task import with_brief
+from functions.task import SERVICE_KEY, service_id, with_brief, with_service
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
@@ -61,16 +62,26 @@ class Tracked(AgentExecutor):
                     active=self.active, completed=self.completed, errors=self.errors, recent=list(self.log),
                     logs=list(getattr(self.inner, "logs", []))[-8:])      # the executor's own log lines, if it keeps any
 
-def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=None):
-    """meta: extra fields written to this agent's registry entry (role, depth, parent_port, ...) for the monitor."""
-    url = f"http://127.0.0.1:{port}/"
-    card = AgentCard(
+def build_card(name, desc, port, skill_id, skill_desc, push=False) -> AgentCard:
+    """The A2A agent card an agent serves at /.well-known/agent-card.json: who it is, where to send messages (the real port) and
+    what it accepts. Every agent has exactly one skill, whatever its role. The Interfaces page of the monitor shows one made here."""
+    return AgentCard(
         name=name, description=desc, version="0.1",
-        supported_interfaces=[AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version="1.0")],
+        supported_interfaces=[AgentInterface(url=f"http://127.0.0.1:{port}/", protocol_binding="JSONRPC", protocol_version="1.0")],
         capabilities=AgentCapabilities(streaming=True, push_notifications=push),
         default_input_modes=["text/plain"], default_output_modes=["text/plain"],
         skills=[AgentSkill(id=skill_id, name=skill_id, description=skill_desc, tags=[skill_id])],
     )
+
+
+def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=None, sock=None):
+    """Host the executor until the process ends. `sock` is the listening socket to serve on (see functions.ports.bind and
+    Runnable.listen), which is how an agent gets a port the OS chose and no one else can take; without it `port` is
+    bound here (and a busy one falls back to any free port). The agent card and the registry entry carry the real port.
+    meta: extra fields written to this agent's registry entry (role, depth, parent_port, ...) for the monitor."""
+    sock = sock or ports.bind(port)
+    port = sock.getsockname()[1]
+    card = build_card(name, desc, port, skill_id, skill_desc, push)
     extra = {}
     if push:
         store = InMemoryPushNotificationConfigStore()
@@ -90,7 +101,7 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=Non
         try: yield
         finally: f.unlink(missing_ok=True)
 
-    uvicorn.run(Starlette(routes=routes, lifespan=lifespan), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.Server(uvicorn.Config(Starlette(routes=routes, lifespan=lifespan), log_level="warning")).run(sockets=[sock])
 
 
 async def connect(url):
@@ -99,21 +110,24 @@ async def connect(url):
     return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None))))
 
 
-async def send_task(url, text, on_status=None, ask=None, brief=""):
+async def send_task(url, text, on_status=None, ask=None, brief="", service=None):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
     `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
-    Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
+    `service` is the service id to send it under (default: BOOTAGENTS_SERVICE_ID); it is stamped on the task and on the human's
+    answers, and the summary's "service_id" is the one the agent's answer carried.
+    The summary's "tokens" is what the task cost, sub-agents included (functions.tokens), or None. Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
     from a2a.helpers import new_text_message
     from a2a.types import SendMessageRequest, TaskState
     client = await connect(url)
     try:
-        msg = with_brief(new_text_message(text, role=1), brief)
+        sid = service_id() if service is None else service
+        msg = with_service(with_brief(new_text_message(text, role=1), brief), sid)
         while True:
             r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
             if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED or ask is None:
                 return r
-            msg = new_text_message(await ask(r["text"]), role=1, task_id=r["task_id"], context_id=r["context_id"])
+            msg = with_service(new_text_message(await ask(r["text"]), role=1, task_id=r["task_id"], context_id=r["context_id"]), sid)
     finally:
         await client.close()
 
@@ -122,19 +136,28 @@ async def consume(stream, on_status=None):
     """Drain an A2A response stream into one summary: final state, ids, status text, artifact text."""
     from a2a.types import TaskState
     from a2a.helpers import get_stream_response_text, get_artifact_text
-    out = dict(state=None, task_id=None, context_id=None, text="", artifacts=[])
+    from google.protobuf.json_format import MessageToDict
+    out = dict(state=None, task_id=None, context_id=None, text="", artifacts=[], tokens=None, service_id=None)
+    def took(meta):                                   # what the agent said its task cost and which service it was for, from artifact or message metadata
+        d = MessageToDict(meta)
+        if isinstance(d.get(tokens.KEY), dict): out["tokens"] = d[tokens.KEY]
+        if isinstance(d.get(SERVICE_KEY), str): out["service_id"] = d[SERVICE_KEY]
     async for r in stream:
         k = r.WhichOneof("payload")
         if k == "task":
             t = r.task; out.update(task_id=t.id, context_id=t.context_id, state=t.status.state)
             out["artifacts"] += [get_artifact_text(a) for a in t.artifacts]
+            for a in t.artifacts: took(a.metadata)
+            took(t.status.message.metadata)
         elif k == "status_update":
             u = r.status_update
             out.update(task_id=u.task_id, context_id=u.context_id, state=u.status.state,
                        text=get_stream_response_text(r))
+            took(u.status.message.metadata)
             if on_status: on_status(out["state"], out["text"])
         elif k == "artifact_update":
             out["artifacts"].append(get_stream_response_text(r))
+            took(r.artifact_update.artifact.metadata)
         elif k == "message":
             out["text"] = get_stream_response_text(r); out["state"] = TaskState.TASK_STATE_COMPLETED
     return out

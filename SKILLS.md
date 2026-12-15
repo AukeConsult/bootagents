@@ -472,7 +472,7 @@ These run only as the top-level agent. They are listed so the catalog is complet
 
 ### context
 
-Keeps the running context of one task, writing a short summary after each step for the document and for other agents.
+Keeps the running context of one task, writing a short summary after each step for the session and for other agents.
 
 - **Kind:** llm
 - **Runnable:** `bootagents.context:Context`

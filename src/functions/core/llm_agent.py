@@ -1,7 +1,7 @@
 """Type 2, LLMAgent: an LLM conversation that can call tools."""
 import json
 import skills
-from functions import llm, tools, vault
+from functions import agents, llm, tools, vault
 from functions.core.agent import Agent, Done, Job, Pause, Result
 
 
@@ -9,6 +9,7 @@ class LLMAgent(Agent):
     """Base class of every LLM agent. The model calls the tools its skill lists (and may ask the human); the agent runs
     them and feeds the results back, until the model answers. max_steps caps the number of model turns. Subclasses can
     offer more tools by overriding extra_tools (LoopAgent adds spawn_subagents) and handle them in run_call."""
+    about = agents.about("llm")
     max_steps = 6
     can_ask = True                    # False for an agent that has no one to ask (it is not offered the ask_user tool)
 
@@ -36,6 +37,7 @@ class LLMAgent(Agent):
                 raise RuntimeError(f"{self.role} used all {self.max_steps} steps without finishing")
             job.steps += 1
             turn = await llm.chat(self.role, job.messages, self.tool_specs(job), job.task.brief)
+            job.ledger.add(self.role, turn.usage)                        # count the call, even if the task then fails
             job.messages.append({"role": "assistant", "content": turn.blocks})
             if not turn.calls: return Done(turn.text)
             job.queue = list(turn.calls)

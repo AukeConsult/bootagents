@@ -39,9 +39,10 @@ from a2a.helpers import new_task_from_user_message, new_text_message, new_text_p
 from a2a.types import TaskState
 import skills
 from functions import llm, vault
+from functions import tokens
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
-from functions.task import MAX_AGENTS, Task, brief_of, parent_id_of
+from functions.task import MAX_AGENTS, SERVICE_KEY, Task, brief_of, parent_id_of, service_id, service_of, with_service
 
 
 async def wait_for_card(port: int, proc=None, timeout: float = 30.0) -> None:
@@ -78,6 +79,7 @@ class Job:
         self.queue = []                        # tool calls from the last model turn that still have to run
         self.tool_results = []                 # results of the calls that already ran, for the next model turn
         self.steps = self.asks = 0
+        self.ledger = tokens.Ledger()          # what the model calls of this agent and of every sub-agent below it cost, by role
         # delegation (loop agents)
         self.left = task.budget                # sub-agents this job may still start (itself and below)
         self.spawn_id = None                   # the tool call whose sub-agents are running
@@ -94,6 +96,7 @@ class Job:
 
 
 class Agent(Runnable, AgentExecutor):
+    about: str = ""                             # what this type of agent is, in a few sentences (functions.agents.IMPLEMENTATIONS)
     default_role: str | None = None            # subclasses may let the role and port be omitted on the command line
     default_port: int | None = None
 
@@ -126,14 +129,24 @@ class Agent(Runnable, AgentExecutor):
 
     def run(self):
         s = skills.get(self.role)
-        serve(self.role, s.description, self.port, self, "work", s.description,
-              meta=dict(role=self.role, kind=s.kind, depth=self.depth, parent_port=self.parent_port,
+        sock = self.listen()                                                      # the port: wanted, or any the OS gives
+        serve(self.role, s.description, self.port, self, "work", s.description, sock=sock,
+              meta=dict(role=self.role, kind=s.kind, about=self.about, depth=self.depth, parent_port=self.parent_port,
                         live=llm.LIVE, model=llm.MODEL if llm.LIVE else None,   # the monitor page shows the mode
                         credentials=vault.held()))                              # and the names (never values) held
 
     # ---- logging: lines are kept by Runnable.log/record and sent to the caller as status updates
+    def service_for(self, up) -> str:
+        """The service id of the task `up` belongs to, so every message about it carries it."""
+        job = self.jobs.get(getattr(up, "task_id", None))
+        return job.task.service_id if job else service_id()
+
+    def message(self, up, text: str):
+        """A message to the caller about the task: scrubbed, with the task's service id."""
+        return with_service(new_text_message(vault.scrub(text)), self.service_for(up))
+
     async def send(self, up, line: str):
-        await up.update_status(TaskState.TASK_STATE_WORKING, message=new_text_message(vault.scrub(line)))
+        await up.update_status(TaskState.TASK_STATE_WORKING, message=self.message(up, line))
 
     async def say(self, up, text: str):
         await self.send(up, self.log(text))
@@ -147,7 +160,8 @@ class Agent(Runnable, AgentExecutor):
             if job is None:                                              # 1. INTAKE: a new task
                 await event_queue.enqueue_event(new_task_from_user_message(context.message))
                 task = Task(tid, context.get_user_input(), self.role, self.depth, self.budget,
-                            parent_id_of(context.message), brief_of(context.message))
+                            parent_id_of(context.message), brief_of(context.message),
+                            service_of(context.message) or service_id())          # the caller's, else this stack's
                 job = self.jobs[tid] = Job(task)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
                 await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
@@ -156,8 +170,12 @@ class Agent(Runnable, AgentExecutor):
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
             print(vault.scrub(traceback.format_exc()), file=sys.stderr)
+            job = self.jobs.get(tid)
             self.cleanup(tid)
-            await up.failed(new_text_message(vault.scrub(f"{self.role} failed: {e!r}")))
+            failure = with_service(new_text_message(vault.scrub(f"{self.role} failed: {e!r}")),
+                                   job.task.service_id if job else service_of(context.message) or service_id())
+            if job: failure.metadata.update({tokens.KEY: job.ledger.to_dict()})     # a failed task cost tokens too
+            await up.failed(failure)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
@@ -171,13 +189,15 @@ class Agent(Runnable, AgentExecutor):
         if isinstance(outcome, Pause):
             job.asking = outcome.who
             if outcome.who[0] == "self": await self.say(up, f"needs input: {outcome.text}")
-            await up.requires_input(new_text_message(vault.scrub(outcome.text)))   # pause; the task stays open
+            await up.requires_input(self.message(up, outcome.text))      # pause; the task stays open
             return                                                       # the framework re-calls execute() on the reply
         await self.finish(job, up, outcome.text)                         # 4. FINISH
 
     async def finish(self, job: Job, up, text: str):
         await self.say(up, "finished")
-        await up.add_artifact([new_text_part(vault.scrub(text))], name=f"{self.role} result")
+        await up.add_artifact([new_text_part(vault.scrub(text))], name=f"{self.role} result",
+                              metadata={tokens.KEY: job.ledger.to_dict(),        # every answer says what it cost, sub-agents included
+                                        **({SERVICE_KEY: job.task.service_id} if job.task.service_id else {})})
         await up.complete()
         self.cleanup(job.task.id)
 

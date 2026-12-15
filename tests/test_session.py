@@ -1,11 +1,11 @@
-"""Tests for functions.document: the JSON document of steps, saved by name in a work area."""
+"""Tests for functions.session: the JSON session of steps, saved by name in a work area."""
 import json
 import os
 
 import pytest
 
-from functions import document as document_module
-from functions.document import MAX_LINES, Document, clean_name, quote, works_dir
+from functions import session as session_module
+from functions.session import MAX_LINES, Session, clean_name, quote, works_dir
 
 
 def kinds(doc, task_id=None):
@@ -15,7 +15,7 @@ def kinds(doc, task_id=None):
 # ---------------------------------------------------------------- steps
 
 def test_a_task_adds_its_input_and_an_empty_log_when_sent_and_its_result_when_it_ends():
-    doc = Document()
+    doc = Session()
     doc.start("t1", "lead", "Compare A and B")
     assert kinds(doc) == [("input", "t1"), ("log", "t1")]
     assert doc.steps[0]["text"] == "Compare A and B" and doc.steps[0]["role"] == "lead" and doc.steps[1]["lines"] == []
@@ -28,7 +28,7 @@ def test_a_task_adds_its_input_and_an_empty_log_when_sent_and_its_result_when_it
 
 
 def test_a_question_and_its_answer_are_lines_in_the_log_with_their_kind():
-    doc = Document()
+    doc = Session()
     doc.start("t1", "critic", "pick one")
     doc.log("t1", "[critic] started"); doc.log("t1", "which one?", "question"); doc.log("t1", "the first", "answer")
     assert [(l["kind"], l["text"]) for l in doc.steps[1]["lines"]] == [
@@ -37,7 +37,7 @@ def test_a_question_and_its_answer_are_lines_in_the_log_with_their_kind():
 
 
 def test_a_question_the_agent_already_logged_is_marked_not_repeated():
-    doc = Document()
+    doc = Session()
     doc.start("t", "critic", "pick")
     doc.log("t", "[critic] started"); doc.log("t", "which one?")                # the agent's status line carries the question
     doc.log("t", "which one?", "question"); doc.log("t", "the first", "answer")
@@ -48,14 +48,14 @@ def test_a_question_the_agent_already_logged_is_marked_not_repeated():
 
 
 def test_a_failure_is_a_result_step_that_is_not_ok():
-    doc = Document()
+    doc = Session()
     doc.start("t1", "dummy", "x")
     doc.finish("t1", "dummy failed: boom", ok=False)
     assert doc.steps[-1]["type"] == "result" and doc.steps[-1]["ok"] is False and doc.steps[-1]["text"] == "dummy failed: boom"
 
 
 def test_overlapping_tasks_are_mixed_in_time_order_and_told_apart_by_task_id():
-    doc = Document()
+    doc = Session()
     doc.start("a", "lead", "slow"); doc.start("b", "dummy", "quick")
     doc.log("a", "a1"); doc.log("b", "b1")
     doc.finish("b", "quick result"); doc.log("a", "a2"); doc.finish("a", "slow result")
@@ -66,19 +66,19 @@ def test_overlapping_tasks_are_mixed_in_time_order_and_told_apart_by_task_id():
 
 
 def test_a_task_has_one_result_and_a_late_log_line_is_not_added_after_it():
-    doc = Document()
+    doc = Session()
     doc.start("t", "lead", "x"); doc.finish("t", "first"); doc.finish("t", "second"); doc.log("t", "too late")
     assert doc.find("t", "result")["text"] == "first" and doc.find("t", "log")["lines"] == []
 
 
-def test_events_for_a_task_that_is_not_in_the_document_are_ignored():
-    doc = Document()
+def test_events_for_a_task_that_is_not_in_the_session_are_ignored():
+    doc = Session()
     doc.log("ghost", "x"); doc.finish("ghost", "y")
     assert doc.steps == []
 
 
 def test_empty_log_lines_are_skipped_and_the_log_is_capped():
-    doc = Document()
+    doc = Session()
     doc.start("t", "lead", "x")
     doc.log("t", "")
     for i in range(MAX_LINES + 20): doc.log("t", f"line {i}")
@@ -86,17 +86,17 @@ def test_empty_log_lines_are_skipped_and_the_log_is_capped():
     assert len(lines) == MAX_LINES and lines[0]["text"] == "line 20" and lines[-1]["text"] == f"line {MAX_LINES + 19}"
 
 
-def test_the_document_is_plain_json():
-    doc = Document(name="d")
+def test_the_session_is_plain_json():
+    doc = Session(name="d")
     doc.start("t", "lead", "q"); doc.log("t", "l"); doc.finish("t", "a")
     assert json.loads(json.dumps(doc.to_json())) == doc.to_json()
-    assert list(doc.to_json()) == ["name", "steps"] and [s["type"] for s in doc.to_json()["steps"]] == ["input", "log", "result"]
+    assert list(doc.to_json()) == ["name", "settings", "steps"] and [s["type"] for s in doc.to_json()["steps"]] == ["input", "log", "result"]
 
 
 # ---------------------------------------------------------------- context steps
 
 def test_a_context_step_records_where_the_task_stands_after_a_step():
-    doc = Document()
+    doc = Session()
     doc.start("t", "critic", "pick one")
     doc.context("t", "Goal: pick one. Latest: sent.", "input")
     doc.log("t", "[critic] started")
@@ -109,28 +109,28 @@ def test_a_context_step_records_where_the_task_stands_after_a_step():
 
 
 def test_a_context_step_may_arrive_after_the_result_and_is_still_part_of_the_task():
-    doc = Document()
+    doc = Session()
     doc.start("t", "lead", "x"); doc.finish("t", "done")
     doc.context("t", "the end", "result")
     assert [s["type"] for s in doc.steps] == ["input", "log", "result", "context"] and doc.steps[-1]["task_id"] == "t"
 
 
-def test_a_context_for_a_task_that_is_not_in_the_document_or_without_text_is_ignored():
-    doc = Document()
+def test_a_context_for_a_task_that_is_not_in_the_session_or_without_text_is_ignored():
+    doc = Session()
     doc.context("ghost", "x", "input")
     doc.start("t", "lead", "x")
     doc.context("t", "   ", "input")
     assert [s["type"] for s in doc.steps] == ["input", "log"]
 
 
-def test_context_steps_are_saved_with_the_document(tmp_path):
-    doc = Document(tmp_path, "d")
+def test_context_steps_are_saved_with_the_session(tmp_path):
+    doc = Session(tmp_path, "d")
     doc.start("t", "lead", "q"); doc.context("t", "summary", "input")
     assert json.loads((tmp_path / "d.json").read_text(encoding="utf-8"))["steps"][-1] == doc.steps[-1]
 
 
 def test_markdown_lists_each_context_after_the_task_and_quotes_it():
-    doc = Document(name="d")
+    doc = Session(name="d")
     doc.start("t", "lead", "q"); doc.context("t", "first\n# not a heading", "input"); doc.finish("t", "a")
     doc.context("t", "second", "result")
     md = doc.markdown()
@@ -146,16 +146,16 @@ def done(doc, task_id, text, result, ok=True):
 
 
 def test_earlier_gives_the_finished_tasks_oldest_first_and_the_newest_context():
-    doc = Document()
+    doc = Session()
     done(doc, "a", "list cities", "Oslo, Bergen"); doc.context("a", "first summary", "result")
     done(doc, "b", "which is biggest", "Oslo"); doc.context("b", "second summary", "result")
     assert doc.earlier() == ([("list cities", "Oslo, Bergen"), ("which is biggest", "Oslo")], "second summary")
     assert doc.earlier("b") == ([("list cities", "Oslo, Bergen")], "first summary")          # without the task asking
-    assert Document().earlier() == ([], None)
+    assert Session().earlier() == ([], None)
 
 
 def test_earlier_leaves_out_failed_tasks_tasks_still_running_and_keeps_only_the_last_few():
-    doc = Document()
+    doc = Session()
     done(doc, "a", "broken", "boom", ok=False)
     doc.start("b", "lead", "still running")
     for i in range(7): done(doc, f"t{i}", f"task {i}", f"result {i}")
@@ -163,16 +163,16 @@ def test_earlier_leaves_out_failed_tasks_tasks_still_running_and_keeps_only_the_
     assert pairs == [("task 4", "result 4"), ("task 5", "result 5"), ("task 6", "result 6")] and summary is None
 
 
-def test_a_new_document_has_nothing_earlier():
-    doc = Document()
+def test_a_new_session_has_nothing_earlier():
+    doc = Session()
     done(doc, "a", "x", "y"); doc.new("fresh")
     assert doc.earlier() == ([], None)
 
 
 # ---------------------------------------------------------------- names
 
-def test_a_new_document_gets_a_name_from_the_time():
-    assert Document().name.startswith("document-20")
+def test_a_new_session_gets_a_name_from_the_time():
+    assert Session().name.startswith("session-20")
 
 
 @pytest.mark.parametrize("name", ["notes", "Design review 2", "plan_v1.2", "dokument for årsmøtet", "a"])
@@ -187,9 +187,9 @@ def test_bad_names_are_refused(name):
         clean_name(name)
 
 
-def test_a_bad_name_cannot_be_given_to_a_document(tmp_path):
-    with pytest.raises(ValueError): Document(tmp_path, "../escape")
-    doc = Document(tmp_path, "ok")
+def test_a_bad_name_cannot_be_given_to_a_session(tmp_path):
+    with pytest.raises(ValueError): Session(tmp_path, "../escape")
+    doc = Session(tmp_path, "ok")
     with pytest.raises(ValueError): doc.rename("../escape")
     with pytest.raises(ValueError): doc.new("a/b")
     assert doc.name == "ok"
@@ -198,19 +198,19 @@ def test_a_bad_name_cannot_be_given_to_a_document(tmp_path):
 # ---------------------------------------------------------------- the work area
 
 def test_the_work_area_comes_from_the_environment_or_defaults_to_works_in_the_project(monkeypatch, tmp_path):
-    monkeypatch.setenv(document_module.WORKS_VAR, str(tmp_path / "area"))
+    monkeypatch.setenv(session_module.WORKS_VAR, str(tmp_path / "area"))
     assert works_dir() == tmp_path / "area"
-    monkeypatch.setenv(document_module.WORKS_VAR, "my_works")
-    assert works_dir() == document_module.env.ROOT / "my_works"                       # relative: from the project root
-    monkeypatch.setenv(document_module.WORKS_VAR, "  ")
-    assert works_dir() == document_module.env.ROOT / "works"
-    monkeypatch.delenv(document_module.WORKS_VAR)
-    assert works_dir() == document_module.env.ROOT / "works"
+    monkeypatch.setenv(session_module.WORKS_VAR, "my_works")
+    assert works_dir() == session_module.env.ROOT / "my_works"                       # relative: from the project root
+    monkeypatch.setenv(session_module.WORKS_VAR, "  ")
+    assert works_dir() == session_module.env.ROOT / "works"
+    monkeypatch.delenv(session_module.WORKS_VAR)
+    assert works_dir() == session_module.env.ROOT / "works"
 
 
 def test_nothing_is_written_until_the_first_task_and_then_the_file_follows_every_change(tmp_path):
     area = tmp_path / "works"                                                          # does not exist yet
-    doc = Document(area, "plan")
+    doc = Session(area, "plan")
     assert not area.exists()
     doc.start("t", "lead", "q")
     saved = area / "plan.json"
@@ -223,19 +223,19 @@ def test_nothing_is_written_until_the_first_task_and_then_the_file_follows_every
 
 
 def test_the_file_keeps_text_outside_ascii(tmp_path):
-    doc = Document(tmp_path, "norsk")
+    doc = Session(tmp_path, "norsk")
     doc.start("t", "lead", "hei jeg heter Åse → 日本")
     assert "Åse" in (tmp_path / "norsk.json").read_text(encoding="utf-8")
 
 
-def test_without_a_store_the_document_is_kept_in_memory_only(tmp_path):
-    doc = Document(None, "mem")
+def test_without_a_store_the_session_is_kept_in_memory_only(tmp_path):
+    doc = Session(None, "mem")
     doc.start("t", "lead", "q"); doc.finish("t", "a")
     assert doc.path() is None and doc.snapshot()["file"] is None and list(tmp_path.iterdir()) == []
 
 
-def test_a_new_document_leaves_the_saved_one_and_ignores_results_of_tasks_sent_before(tmp_path):
-    doc = Document(tmp_path, "first")
+def test_a_new_session_leaves_the_saved_one_and_ignores_results_of_tasks_sent_before(tmp_path):
+    doc = Session(tmp_path, "first")
     doc.start("old", "lead", "before")
     doc.new("second")
     assert doc.name == "second" and doc.steps == [] and (tmp_path / "first.json").exists() and not (tmp_path / "second.json").exists()
@@ -246,8 +246,8 @@ def test_a_new_document_leaves_the_saved_one_and_ignores_results_of_tasks_sent_b
     assert [s["type"] for s in json.loads((tmp_path / "second.json").read_text())["steps"]] == ["input", "log"]
 
 
-def test_a_new_document_without_a_name_gets_one_from_the_time_and_never_replaces_a_saved_one(tmp_path):
-    doc = Document(tmp_path)
+def test_a_new_session_without_a_name_gets_one_from_the_time_and_never_replaces_a_saved_one(tmp_path):
+    doc = Session(tmp_path)
     doc.start("t", "lead", "q")
     first = doc.name
     doc.new()
@@ -258,14 +258,14 @@ def test_a_new_document_without_a_name_gets_one_from_the_time_and_never_replaces
 
 def test_a_name_that_is_already_saved_is_refused(tmp_path):
     (tmp_path / "taken.json").write_text("{}")
-    doc = Document(tmp_path, "mine")
+    doc = Session(tmp_path, "mine")
     with pytest.raises(FileExistsError): doc.new("taken")
     with pytest.raises(FileExistsError): doc.rename("taken")
     assert doc.name == "mine" and (tmp_path / "taken.json").read_text() == "{}"        # untouched
 
 
 def test_renaming_moves_the_saved_file_and_later_changes_go_to_the_new_name(tmp_path):
-    doc = Document(tmp_path, "draft")
+    doc = Session(tmp_path, "draft")
     doc.start("t", "lead", "q")
     doc.rename("final")
     assert doc.name == "final" and not (tmp_path / "draft.json").exists() and (tmp_path / "final.json").exists()
@@ -277,7 +277,7 @@ def test_renaming_moves_the_saved_file_and_later_changes_go_to_the_new_name(tmp_
 
 
 def test_renaming_before_anything_is_saved_just_changes_the_name(tmp_path):
-    doc = Document(tmp_path, "draft")
+    doc = Session(tmp_path, "draft")
     doc.rename("chosen")
     doc.start("t", "lead", "q")
     assert [p.name for p in tmp_path.iterdir()] == ["chosen.json"]
@@ -285,14 +285,14 @@ def test_renaming_before_anything_is_saved_just_changes_the_name(tmp_path):
 
 def test_a_failing_save_is_reported_but_does_not_stop_the_run(tmp_path):
     blocker = tmp_path / "not-a-folder"; blocker.write_text("x")
-    doc = Document(blocker / "works", "d")                                             # a folder cannot be made inside a file
+    doc = Session(blocker / "works", "d")                                             # a folder cannot be made inside a file
     doc.start("t", "lead", "q"); doc.log("t", "still logged")
     assert "could not save" in doc.error and doc.find("t", "log")["lines"][0]["text"] == "still logged"
 
 
-def test_the_snapshot_says_where_the_document_is_saved(tmp_path):
-    doc = Document(tmp_path, "s")
-    assert doc.snapshot() == {"name": "s", "steps": [], "file": None, "error": None}
+def test_the_snapshot_says_where_the_session_is_saved(tmp_path):
+    doc = Session(tmp_path, "s")
+    assert doc.snapshot() == {"name": "s", "settings": {"service_id": None}, "steps": [], "file": None, "error": None}
     doc.start("t", "lead", "q")
     snap = doc.snapshot()
     assert snap["file"] == str(tmp_path / "s.json") and snap["steps"] == doc.steps
@@ -301,7 +301,7 @@ def test_the_snapshot_says_where_the_document_is_saved(tmp_path):
 # ---------------------------------------------------------------- Markdown
 
 def test_markdown_groups_each_task_as_input_log_and_result_in_order():
-    doc = Document(name="Plan")
+    doc = Session(name="Plan")
     doc.start("t1", "critic", "pick one"); doc.start("t2", "dummy", "hello")
     doc.log("t1", "[critic] started"); doc.log("t1", "which one?", "question"); doc.log("t1", "the first", "answer")
     doc.finish("t2", "echo"); doc.finish("t1", "chose the first")
@@ -314,17 +314,17 @@ def test_markdown_groups_each_task_as_input_log_and_result_in_order():
 
 
 def test_markdown_marks_a_failure_and_skips_an_empty_log():
-    doc = Document(name="d")
+    doc = Session(name="d")
     doc.start("t", "dummy", "x"); doc.finish("t", "boom", ok=False)
     assert "### Failed\n\n> boom" in doc.markdown() and "### Log" not in doc.markdown()
 
 
 def test_markdown_quotes_text_so_an_agent_cannot_break_the_structure():
-    doc = Document(name="d")
+    doc = Session(name="d")
     doc.start("t", "lead", "q"); doc.log("t", "# a heading\n```"); doc.finish("t", "# A heading\n\n```\ncode\n```\n## another")
     md = doc.markdown()
     assert "\n# A heading" not in md and "\n## another" not in md and "\n# a heading" not in md
-    assert md.count("\n## ") == 1                                                      # only the document's own task heading
+    assert md.count("\n## ") == 1                                                      # only the session's own task heading
     assert "> # A heading\n>\n> ```" in md
 
 

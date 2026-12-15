@@ -1,6 +1,6 @@
 """Type 1, PlainAgent: no LLM. A standard Python function wrapped in the agent lifecycle."""
 import skills
-from functions import tools
+from functions import agents, tools
 from functions.core.agent import Agent, Done
 
 
@@ -9,6 +9,7 @@ class PlainAgent(Agent):
     in functions.tools, normally in src/handlers) on the task text and returns what it returns: read or update a
     database, process the input, call a service. A JSON task supplies the function's arguments; plain text goes into its
     single required string field."""
+    about = agents.about("plain")
 
     async def work(self, job, up):
         s = skills.get(self.role)

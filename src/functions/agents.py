@@ -34,6 +34,63 @@ AGENTS: dict[str, str] = {
 }
 
 
+# The worker implementations: the agent class a role's `kind` makes the process run, each with a text that explains it. The
+# classes carry that text themselves (`about`, see Agent), so a running agent can say what it is: it is in its registry entry
+# and the monitor shows it. Kept here, with nothing imported, so the monitor can list them without importing a class that
+# exists only in another build (sql, web). tests/test_agents_list.py checks every entry against the class it names.
+IMPLEMENTATIONS: dict[str, dict] = {
+    "plain": dict(
+        cls="functions.core.plain_agent:PlainAgent", base="Agent", build="bootagents",
+        about="Runs one fixed Python function, the `handler` its skill names (registered in functions.tools), on the task text and "
+              "returns what the function returns. There is no model, so it costs no tokens and behaves the same every time. A JSON "
+              "task supplies the function's arguments; plain text goes into its single required string field. Use it for lookups, "
+              "calculations and updates that need no judgement."),
+    "llm": dict(
+        cls="functions.core.llm_agent:LLMAgent", base="Agent", build="bootagents",
+        about="Holds a conversation with the model. The model may call the tools its skill lists and may ask the human a question "
+              "(the task then waits for the answer); when it has what it needs it answers. Each model turn counts toward a cap of "
+              "6 steps. It cannot start other agents."),
+    "loop": dict(
+        cls="functions.core.loop_agent:LoopAgent", base="LLMAgent", build="bootagents",
+        about="An llm worker that can also delegate. It is given one more tool, spawn_subagents: the model splits its task, each "
+              "part starts as a sub-agent in its own process, the agent waits for all of their results and the model then "
+              "delegates again or answers. Depth, children per agent and agents in total are capped (functions.task). Cap: 8 steps."),
+    "repeat": dict(
+        cls="functions.core.repeat_agent:RepeatAgent", base="LoopAgent", build="bootagents",
+        about="Has no model of its own. In rounds it runs the skill's `worker` role on the task, then its `check` role to judge "
+              "the result, each as a sub-agent. The checker's feedback goes into the next round. It finishes when the checker says "
+              "done and fails after `max_rounds` rounds. Use it to keep trying until a condition holds."),
+    "sql": dict(
+        cls="functions.core.sql_agent:SQLAgent", base="LLMAgent", build="bootagents-sql",
+        about="An llm worker whose tools are generated from the tables its skill describes: one typed, parameterised tool for each "
+              "table and each operation the skill allows (find, add, update, delete). The model never writes SQL, values are bound "
+              "parameters, and an operation the skill does not allow has no tool at all. Runs in its own executable."),
+    "web": dict(
+        cls="functions.core.web_agent:WebAgent", base="LLMAgent", build="bootagents-web",
+        about="An llm worker whose tools only read the web: web_fetch, web_tables and, if its skill names a search provider, "
+              "web_search. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
+              "only, robots.txt, size, time and rate limits, at most `max_requests` per task). What it reads is untrusted text, and "
+              "it has no tool that writes. Cap: 10 steps. Runs in its own executable."),
+}
+
+
+def about(kind: str) -> str:
+    """The text a worker of this kind uses to explain itself."""
+    return IMPLEMENTATIONS[kind]["about"]
+
+
+def implementations() -> list[dict]:
+    """The worker implementations as data for the monitor: kind, class (module:Class) and what it extends, the text that explains
+    it, the runnable that hosts it (the one a skill of this kind names) and the build (executable) it is in, and the roles
+    of the skill catalog that run as it."""
+    import skills                                      # not at the top: this module imports nothing until it is asked
+    roles = skills.load()
+    return [dict(kind=kind, kind_label=skills.KIND_LABEL[kind], cls=i["cls"], module=i["cls"].partition(":")[0], base=i["base"],
+                 build=i["build"], about=i["about"], runnable=skills.KIND_RUNNABLE.get(kind, "bootagents.worker:Worker"),
+                 roles=[n for n, s in roles.items() if s.kind == kind])
+            for kind, i in IMPLEMENTATIONS.items()]
+
+
 def executable(name: str) -> str:
     """The runnable ("module.path:Class") that runs the agent `name`."""
     try: return AGENTS[name]

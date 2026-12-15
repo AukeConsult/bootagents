@@ -3,12 +3,12 @@ import asyncio
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 import skills
-from functions import llm, vault
+from functions import agents, llm, vault
 from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
-from functions.core.runnable import Runnable, free_port, resolve_runnable
+from functions.core.runnable import Runnable, child_port, resolve_runnable
 from functions.serve import connect, consume
-from functions.task import MAX_CHILDREN, MAX_DEPTH, split_budget, spawn_cost, with_parent
+from functions.task import MAX_CHILDREN, MAX_DEPTH, split_budget, spawn_cost, with_parent, with_service
 
 
 class LoopAgent(LLMAgent):
@@ -16,6 +16,7 @@ class LoopAgent(LLMAgent):
     spawn call runs a round: start the children, forward their logs and questions upward, wait for all results, return
     them to the model, which may then delegate again or answer. Which code starts for a sub-agent is up to its role: the
     skill names the runnable (see runnable_for)."""
+    about = agents.about("loop")
     max_steps = 8
 
     def runnable_for(self, role: str) -> type[Runnable]:
@@ -64,13 +65,12 @@ class LoopAgent(LLMAgent):
         job.left -= cost
         job.spawn_id, job.subtasks, job.results = call_id, subtasks[:n], {}
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
-        ports = [free_port() for _ in job.subtasks]
-        for s, p in zip(job.subtasks, ports):
+        for s in job.subtasks:                                           # no port is picked here: each child takes one from the OS
             needs = skills.credentials_of(skills.get(s["role"]))         # names only; the values go down the child's stdin
             given = [n for n in needs if n in vault.held()]
             if given: await self.say(up, f"passing credentials to {s['role']}: {', '.join(given)}")
-            job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], port=p, budget=child_budget,
-                                              credentials=needs))
+            job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], budget=child_budget, credentials=needs))
+        ports = await asyncio.gather(*[child_port(proc) for proc in job.procs])      # what each child announced
         await asyncio.gather(*[wait_for_card(p, proc) for p, proc in zip(ports, job.procs)])
         job.bg = [asyncio.create_task(self.run_child(job, s, p)) for s, p in zip(job.subtasks, ports)]
 
@@ -86,14 +86,17 @@ class LoopAgent(LLMAgent):
             if text and state == TaskState.TASK_STATE_WORKING: job.events.put_nowait(("log", role, text))
         try:
             client = await connect(f"http://127.0.0.1:{port}")
-            msg = with_parent(new_text_message(s["task"], role=1), job.task.id)
+            msg = with_service(with_parent(new_text_message(s["task"], role=1), job.task.id), job.task.service_id)
             while True:
                 r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
+                if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED:
+                    job.ledger.merge(r.get("tokens"))                     # what this sub-agent (and its own sub-agents) spent
                 if r["state"] == TaskState.TASK_STATE_INPUT_REQUIRED:
                     fut = asyncio.get_running_loop().create_future(); job.answers[role] = fut
                     await job.events.put(("ask", role, r["text"]))
                     answer = await fut
-                    msg = new_text_message(answer, role=1, task_id=r["task_id"], context_id=r["context_id"])
+                    msg = with_service(new_text_message(answer, role=1, task_id=r["task_id"], context_id=r["context_id"]),
+                                       job.task.service_id)
                     continue
                 if r["state"] != TaskState.TASK_STATE_COMPLETED:
                     await job.events.put(("fail", role, r["text"] or f"ended in state {r['state']}")); break

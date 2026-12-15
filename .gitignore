@@ -12,3 +12,4 @@ registry/
 build/
 dist/
 .idea/
+/dist-linux/

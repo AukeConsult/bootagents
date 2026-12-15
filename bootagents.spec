@@ -6,6 +6,10 @@
 #             dist\bootagents-web\bootagents-web.exe  the web roles (kind: web)       } started by the main exe, which looks for
 #             dist\bootagents-sql\bootagents-sql.exe  the sql roles (kind: sql)       } them next to its own folder
 #
+# Linux: the same spec, run on Linux (PyInstaller builds for the system it runs on; it cannot cross-compile). The folders then hold
+# executables without .exe. packaging/linux builds and tests it in Docker from any machine and packs the three folders into
+# one tar.gz (README "Standalone exe", "Linux").
+#
 # Why separate builds: the web agents will carry a browser (Playwright), which is far bigger than everything else together, and
 # the sql agents are only needed where there are databases. A role says which build runs it through its skill's `runnable`
 # (bootagents.web_worker:WebWorker, bootagents.sql_worker:SQLWorker), and Runnable.popen starts that runnable from the
@@ -27,6 +31,7 @@ SRC = os.path.join(SPECPATH, "src")
 BASE = ("functions", "handlers", "skills", "a2a", "uvicorn", "anthropic")      # every build needs these
 ENTRY = [os.path.join(SRC, "bootagents", "__main__.py")]
 SKILLS = collect_data_files("skills", includes=["*.md"])                         # the skill catalog is read from these files
+WEBUI = collect_data_files("webui", includes=["*.html", "*.css", "*.js"])        # the monitor page, served from these files
 
 # The code that exists only in its own build (the main build's skill parser needs functions.web and functions.sql, which are
 # small: the heavy part, the browser, will be imported only by functions.core.web_agent's side).
@@ -35,7 +40,7 @@ LEAF = ["bootagents", "bootagents.__main__", "bootagents.worker"]               
 
 
 def build(name, hidden, excludes):
-    a = Analysis(ENTRY, pathex=[SRC], datas=SKILLS, hiddenimports=[m for m in hidden if m not in excludes],
+    a = Analysis(ENTRY, pathex=[SRC], datas=SKILLS + WEBUI, hiddenimports=[m for m in hidden if m not in excludes],
                  excludes=["pytest", "tkinter", *excludes])
     exe = EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name=name, console=True)
     COLLECT(exe, a.binaries, a.datas, name=name)

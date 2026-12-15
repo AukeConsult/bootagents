@@ -13,14 +13,16 @@ pyproject.toml
 src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
+    ports.py        (in functions/) Ports without a port authority: bind, announce, pid check: see "Ports"
     sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
-    lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
-    context.py      The context agent (port 9500): an LLM agent that writes the running summary of a task, after each step
-    dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
+    lead.py         The root agent (prefers port 9300): a Worker that runs under the 'lead' skill
+    context.py      The context agent (prefers port 9500): an LLM agent that writes the running summary of a task, after each step
+    dummy.py        A dummy top-level plain agent (prefers port 9400): a PlainAgent that echoes its task, with no LLM
     send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
     monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
     server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
+src/webui/         the monitor's pages (Tasks, Agents, Skills, Interfaces) as plain static files, with a shared top menu: html, css and ES modules (no build step); served by monitor.py
 src/functions/      shared libraries (imported by the runnables, never started directly)
     core/           the core classes
         runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
@@ -40,7 +42,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
-    document.py     Document: the page's JSON document of input/log/result steps per task, saved by name in the work area
+    session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in the work area
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
@@ -162,6 +164,43 @@ bootagents-dummy                  # role 'dummy' on port 9400; echoes any task i
 Copy `dummy.py`, its skill `src/skills/dummy.md` and `src/handlers/dummy.py` as the starting point for a standalone
 plain agent of your own.
 
+### Ports
+
+No agent has a port chosen for it and nothing hands ports out, so two agents can never be given the same one and a taken
+port never stops anything. An agent asks the operating system for its port at the moment it starts listening and keeps
+that socket open (`functions/ports.py`): the port is its own from then on, with no gap in which someone else can take it.
+
+- The standard numbers (page 9000, lead 9300, dummy 9400, context 9500) are only the port an agent *prefers*. They are in
+  `.env` as `BOOTAGENTS_MONITOR_PORT`, `BOOTAGENTS_LEAD_PORT`, `BOOTAGENTS_DUMMY_PORT` and `BOOTAGENTS_CONTEXT_PORT`, and
+  the web and sql executables have 9600 (`BOOTAGENTS_WEB_PORT`) and 9700 (`BOOTAGENTS_SQL_PORT`) for a role started by
+  hand without a port (`bootagents-web web_reader`); change
+  one there (or in the environment) to move that agent, and restart. A value that is not a port number is ignored. If it is taken
+  (a second server, another program) the agent takes any free port instead and logs `port 9300 is busy; listening on 51234
+  instead`. Sub-agents ask for no particular port at all.
+- A parent learns a child's real port from the child: it starts it with `--announce <file>`, the child writes its port there
+  as soon as it is listening, and the parent waits for that file (and notices at once if the child died instead).
+  `bootagents-server` and `bootagents-demo` do the same with the page, lead and context agent, and print the real address.
+- Everyone else finds agents through the registry (`%TEMP%\bootagents-registry`, one `<port>.json` per agent, written by the
+  agent itself with its pid): the page lists it, and `bootagents-send` accepts a **role** instead of a port
+  (`bootagents-send lead "task"`). An entry whose process no longer exists is removed by whoever reads it next.
+- Two separate stacks on one machine share the registry unless you give each its own `A2A_REGISTRY`; the page would
+  otherwise list both.
+
+### Tokens
+
+Every model call is counted and every answer says what its task cost. The count rides with the answer (artifact metadata, or the
+failure message for a failed task) as `{"input", "output", "total", "calls", "by_role": {role: {...}}, "estimated"}`:
+
+- An LLM agent adds up the calls of its own conversation. A loop or repeat agent adds what each sub-agent reported, which
+  already includes that sub-agent's own sub-agents, so the final result of a task carries the cost of the whole tree, with
+  `by_role` saying who spent what. A plain agent reports zero calls. A failed task reports what it spent before it failed.
+- Live, the numbers are the API's own (input includes prompt-cache writes and reads, which are billed). Offline, the stand-in
+  has no tokenizer: it counts about four characters a token and marks the total `"estimated": true`; the mark survives every
+  merge, so a total that includes an estimate says so.
+- The page shows the line under each result, the session's `result` step keeps it in a `tokens` field (in the saved JSON too), the
+  Markdown export has a `### Tokens` section, and `bootagents-send` and `bootagents-demo` print it after the answer.
+- Not counted: the context agent's summaries (they are separate tasks, written by the page) and the question to the human.
+
 ### Reading web pages and searching the web
 
 A `web` role reads web pages (text, links, tables) and, if its skill names a search provider, searches the web. The agent
@@ -226,7 +265,7 @@ parameterised operation each, so a caller can never run arbitrary SQL; copy that
 ### Credentials
 
 An agent that needs a password, token or key to reach a resource gets it as a **credential**: a name (`github_token`) and a
-value. The value never goes into a model query, a task, a log line, the document or the agent registry; only the name does,
+value. The value never goes into a model query, a task, a log line, the session or the agent registry; only the name does,
 and only code inside a tool reads the value.
 
 1. **Put the value in `secrets.env`** (copy `secrets.env.example`; the file is git-ignored; `BOOTAGENTS_SECRETS` names
@@ -244,7 +283,7 @@ and only code inside a tool reads the value.
 
 As well as keeping values out of prompts, every value an agent holds is replaced by `[secret:name]` in tool results, errors,
 log lines, answers and results before they leave the tool or the agent, so a value a tool returns by mistake still does not
-reach the model, the caller or the document. This catches the value as it is (and JSON-escaped), not a transformed copy, so
+reach the model, the caller or the session. This catches the value as it is (and JSON-escaped), not a transformed copy, so
 a tool must not return a secret at all, and you must not type one into an answer to an agent's question. A missing
 credential is an error that names it; it is never asked of you through the model. The page shows each agent's credential
 names (not values). Try the plumbing with the `credential_check` role: put `DEMO_TOKEN=anything` in `secrets.env`, restart
@@ -286,6 +325,39 @@ purpose: a one-file exe would unpack itself once per agent process, and on Windo
 unpacking stub. Rebuild after changing code, skills or handlers; `bootagents.spec` collects the `bootagents`, `functions`,
 `handlers` and `skills` packages whole because roles and handlers are found by name at run time.
 
+#### Linux
+
+PyInstaller builds for the system it runs on, so the Linux package has to be built on Linux. `packaging/linux/` does that in a
+Debian container, so it works from your Windows machine too (Docker Desktop must be running):
+
+```powershell
+packaging\linux\build.ps1                        # -> dist-linux\bootagents-linux-x86_64.tar.gz
+packaging\linux\build.ps1 -Platform linux/arm64  # a package for ARM (Raspberry Pi, Graviton), built under emulation: slow
+```
+
+```sh
+packaging/linux/build.sh [linux/arm64]           # the same from a Linux or macOS shell
+```
+
+The build installs the project, runs `pyinstaller bootagents.spec` (the same spec as on Windows), packs the three folders into one
+`tar.gz` (a tar keeps the executable bit, which a copy to a Windows folder would lose), then unpacks that archive on a clean
+Debian image with no Python and runs `packaging/linux/smoke.sh`: it starts the server, fetches every page and API, sends a task
+through the lead and two sub-agents, and starts the web and sql executables. If any of that fails, the build fails and there is
+no archive. The container build never sees `.env`, `secrets.env`, `apikeys.txt` or `works/` (`.dockerignore`).
+
+On the Linux machine:
+
+```sh
+tar -xzf bootagents-linux-x86_64.tar.gz        # three folders: bootagents, bootagents-web, bootagents-sql
+./bootagents/bootagents server                 # the page address is printed; or: send lead "task", demo "request", ...
+```
+
+Everything above for the exe applies, without `.exe` (`bootagents-web/bootagents-web` is started next to `bootagents/`). Keep the
+three folders side by side, and put `.env`, `secrets.env` and `works/` in `bootagents/`. The package needs a glibc at least as new
+as the build image's (2.36: Debian 12, Ubuntu 22.04 or newer); it carries its own Python and libraries, nothing else is installed.
+`PYTHON=3.12 packaging/linux/build.sh` (or `-Python 3.12`) picks the Python the package is built with. Without Docker, on a Linux
+machine with Python 3.10+: `pip install ".[build]" && pyinstaller bootagents.spec --noconfirm`.
+
 ## Run
 
 There are three ways to give the agents a task: the web page, a one-shot console demo, and a console client.
@@ -298,13 +370,21 @@ fill it in (`.env` is git-ignored):
 ```
 ANTHROPIC_API_KEY=your key
 ANTHROPIC_MODEL=claude-sonnet-5-5
+BOOTAGENTS_SERVICE_ID=shop-7
 ```
 
 Every runnable reads it when it starts, from the current directory or else the project root. A variable already set in
 the terminal wins over the file, and a blank value in the file is skipped. Without a key the agents use the offline
-stand-in. The file can also set `BOOTAGENTS_WORKS` (where the page's document is saved, see [The document](#the-document)),
+stand-in. The file can also set `BOOTAGENTS_WORKS` (where the page's session is saved, see [The session](#the-session)),
 `A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
 apply to agents started afterwards, so restart the server after editing it.
+
+**`BOOTAGENTS_SERVICE_ID`** names the service this stack runs for (letters, digits and `. _ : @ / -`, at most 64
+characters; anything else is ignored). It follows a task through every message between the agents: the task going down
+(also to each sub-agent, and the human's answers), and the log lines, questions, result and failure coming back all carry
+it in their metadata. A task is handled under the id of the message that brought it, else the id of the agent's own
+environment, so one agent can serve callers of several services and each gets its own id back. The page's session
+stores it under a top-level `settings` tag (see [The session](#the-session)).
 
 ### From the web page
 
@@ -320,7 +400,7 @@ everything it started). Open http://127.0.0.1:9000, then:
    `bootagents-worker <role> <port>`, appears there too). The line beside the list shows the input it takes and the
    output it returns.
 2. Write the task and press **Send**.
-3. The task appears in the **Document** section as one card, newest first: the input you sent, the log of the run (the
+3. The task appears in the **Session** section as one card, newest first: the input you sent, the log of the run (the
    agent's log lines stream in as it works, sub-agents included) and, when it ends, the result or the reason it failed.
    If an agent asks a question, it is in the log with an answer box (press Enter or **Answer**), and your answer is
    logged too. Between the input and the log the card shows the task's **context**: a short summary of where it stands,
@@ -331,13 +411,14 @@ with canned text, because `ANTHROPIC_API_KEY` was not set when they started) or 
 
 Below that is the agent tree, with each agent's status and recent log lines.
 
-#### The document
+#### The session
 
-The document is JSON with an array of steps. Every task adds an input, a log and a result step that share one
+The session is JSON with a `settings` tag (what it was made under: `service_id`, the `BOOTAGENTS_SERVICE_ID` of the
+stack, or `null`) and an array of steps. Every task adds an input, a log and a result step that share one
 `task_id`, so a task is always a group, plus a `context` step for each step that was summarized:
 
 ```json
-{"name": "Weekly review", "steps": [
+{"name": "Weekly review", "settings": {"service_id": "shop-7"}, "steps": [
   {"type": "input",  "task_id": "059b546b497a", "role": "critic", "at": 1765800000.1, "text": "suggest which database to pick"},
   {"type": "log",    "task_id": "059b546b497a", "role": "critic", "lines": [
       {"at": 1765800000.4, "kind": "log",      "text": "[critic] started task d16afed6: ..."},
@@ -364,24 +445,24 @@ goal plus the latest event. Summaries are written in the background, one at a ti
 after the step (even after the result). If the context agent is not running no summaries are added and nothing else
 changes; the page says whether it is. The context agent never asks you a question.
 
-**Follow-up tasks.** Everything in the document is one conversation. When you send a task, the agent is also told what
+**Follow-up tasks.** Everything in the session is one conversation. When you send a task, the agent is also told what
 came before: the newest context summary and the last five completed tasks with their results (long results are cut, the
 oldest are dropped first). So after "list five cities", the task "give it as CSV" arrives with the list. This reaches
 agents that use Claude (the lead, workers); plain agents and the offline stand-in work from the task text only, and the
-document still shows just what you typed. A lead's sub-agents get only the task the lead writes for them. **new document**
+session still shows just what you typed. A lead's sub-agents get only the task the lead writes for them. **new session**
 starts a new conversation with nothing before it.
 
-The document has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
+The session has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
 folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), and it is created
-when the first task is saved. A new server starts a new document named from the time (`document-2026-12-15-153045`).
+when the first task is saved. A new server starts a new session named from the time (`session-2026-12-15-153045`).
 Change the name in the box above the cards (the saved file is renamed; a name that is already saved is refused), and
-**new document** starts an empty one while the saved one stays in the work area (a task still running when you press it
-finishes into the old document). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
-**.json** download the document (the Markdown quotes every entry, so an agent's text cannot break its structure).
-The page shows where the file is saved. Saved documents are not loaded again, so after a restart they stay as files.
+**new session** starts an empty one while the saved one stays in the work area (a task still running when you press it
+finishes into the old session). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
+**.json** download the session (the Markdown quotes every entry, so an agent's text cannot break its structure).
+The page shows where the file is saved. Saved sessions are not loaded again, so after a restart they stay as files.
 
 The run state (the answer box, the agent tree) lives in memory in the monitor process and is gone when the server stops,
-and only the last 20 runs are kept; the saved document is what stays.
+and only the last 20 runs are kept; the saved session is what stays.
 
 The page can make agents do work, so it only serves itself: requests must be addressed to `127.0.0.1:9000` or
 `localhost:9000`, a request from another web site's page is refused, and a task can only be sent to a running

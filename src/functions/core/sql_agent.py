@@ -7,12 +7,13 @@ the typed fields of a tool, every value is a bound parameter and an operation th
 conversation, steps cap, questions to the human and errors are LLMAgent's."""
 import functools
 import skills
-from functions import sql
+from functions import agents, sql
 from functions.core.llm_agent import LLMAgent
 
 
 class SQLAgent(LLMAgent):
     """Base class of every sql agent (see the module docstring)."""
+    about = agents.about("sql")
 
     @functools.cached_property
     def sql_tools(self) -> dict:

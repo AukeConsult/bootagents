@@ -2,11 +2,11 @@
 
 After each milestone of a task (it was sent, the agent asked a question, the human answered, the run ended) the monitor
 sends the context agent a short text made by `payload()`: the goal, the context written so far, the log lines since the
-last summary and what just happened. The agent answers with the new context, which goes into the document as a `context`
+last summary and what just happened. The agent answers with the new context, which goes into the session as a `context`
 step. Because the previous context is part of the input, the summary is a running one and the input stays small.
 Offline (no API key) the agent has no model, so `offline_summary()` writes a plain one from the same text.
 
-The same history goes the other way too: when a task is sent, `brief()` turns the document's earlier tasks and results and
+The same history goes the other way too: when a task is sent, `brief()` turns the session's earlier tasks and results and
 the newest summary into text that travels in the message metadata, so the agent knows what "it" and "the list" refer to."""
 import re
 
@@ -16,7 +16,7 @@ MAX_LINES = 12                           # log lines since the last summary put 
 MAX_TASK = 500                           # characters of an earlier task / of its result in a brief
 MAX_RESULT = 3000
 MAX_BRIEF = 8000                         # characters of a whole brief (the oldest exchanges go first)
-EXCHANGES = 5                            # earlier tasks of the document that go into a brief
+EXCHANGES = 5                            # earlier tasks of the session that go into a brief
 
 
 def one_line(text: str, limit: int = MAX_FIELD) -> str:

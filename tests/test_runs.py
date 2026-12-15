@@ -16,9 +16,10 @@ def outcome(state, text="", artifacts=()):
 def fake_send(monkeypatch, fn):
     """Replace send_task with fn(url, text, on_status, ask); the brief of each task sent is collected in the returned list."""
     briefs = []
-    async def send(url, text, on_status=None, ask=None, brief=""):
-        briefs.append(brief)
+    async def send(url, text, on_status=None, ask=None, brief="", service=None):
+        briefs.append(brief); fake_send.services.append(service)
         return await fn(url, text, on_status=on_status, ask=ask)
+    fake_send.services = []                                  # the service id each task was sent under
     monkeypatch.setattr(runs_module, "send_task", send)
     return briefs
 
@@ -40,12 +41,12 @@ def test_a_completed_run_keeps_the_logs_and_the_result(monkeypatch):
     assert run.logs == ["[dummy] started", "[dummy] finished"] and run.ended is not None
 
 
-def test_a_task_is_a_group_of_steps_in_the_document_with_the_run_id_as_task_id(monkeypatch):
+def test_a_task_is_a_group_of_steps_in_the_session_with_the_run_id_as_task_id(monkeypatch):
     seen = {}
     async def send(url, text, on_status=None, ask=None):
-        seen["during"] = [s["type"] for s in runs.document.steps]                # the input and the log exist before the run
+        seen["during"] = [s["type"] for s in runs.session.steps]                # the input and the log exist before the run
         on_status(WORKING, "[dummy] started"); on_status(WORKING, ""); on_status(WORKING, "[dummy] finished")
-        seen["lines"] = [l["text"] for l in runs.document.find(run_id["id"], "log")["lines"]]   # logged as they arrive
+        seen["lines"] = [l["text"] for l in runs.session.find(run_id["id"], "log")["lines"]]   # logged as they arrive
         return dict(outcome(DONE, artifacts=["the result"]), task_id="agent-task-9")
     fake_send(monkeypatch, send)
     runs, run_id = Runs(), {}
@@ -56,8 +57,8 @@ def test_a_task_is_a_group_of_steps_in_the_document_with_the_run_id_as_task_id(m
         return run
     run = asyncio.run(go())
     assert seen["during"] == ["input", "log"] and seen["lines"] == ["[dummy] started", "[dummy] finished"]
-    assert [(s["type"], s["task_id"]) for s in runs.document.steps] == [("input", run.id), ("log", run.id), ("result", run.id)]
-    input_, log, result = runs.document.steps
+    assert [(s["type"], s["task_id"]) for s in runs.session.steps] == [("input", run.id), ("log", run.id), ("result", run.id)]
+    input_, log, result = runs.session.steps
     assert (input_["role"], input_["text"]) == ("dummy", "the task")
     assert [l["text"] for l in log["lines"]] == ["[dummy] started", "[dummy] finished"]
     assert (result["ok"], result["text"], result["role"], result["agent_task_id"]) == (True, "the result", "dummy", "agent-task-9")
@@ -88,12 +89,12 @@ def test_a_context_summary_is_written_after_each_step_with_the_new_log_lines_and
         context.payload("pick", "critic", "summary 1", ["[critic] started", "[critic] thinking"], "the agent asked the human: which one?"),
         context.payload("pick", "critic", "summary 2", [], "the human answered: free"),
         context.payload("pick", "critic", "summary 3", ["[critic] finishing"], "the run completed with this result: chose free")]
-    ctx = [s for s in runs.document.steps if s["type"] == "context"]
+    ctx = [s for s in runs.session.steps if s["type"] == "context"]
     assert [(c["after"], c["text"], c["task_id"]) for c in ctx] == [
         ("input", "summary 1", run.id), ("question", "summary 2", run.id), ("answer", "summary 3", run.id), ("result", "summary 4", run.id)]
 
 
-def test_a_task_is_sent_with_the_earlier_tasks_and_results_but_the_document_shows_only_what_was_typed(monkeypatch):
+def test_a_task_is_sent_with_the_earlier_tasks_and_results_but_the_session_shows_only_what_was_typed(monkeypatch):
     async def send(url, text, on_status=None, ask=None):
         return outcome(DONE, artifacts=["Oslo\nBergen\nTromso" if "list" in text else "city\nOslo\nBergen\nTromso"])
     briefs = fake_send(monkeypatch, send)
@@ -107,7 +108,7 @@ def test_a_task_is_sent_with_the_earlier_tasks_and_results_but_the_document_show
     assert briefs[0] == ""                                                    # the first task has nothing before it
     assert briefs[1] == context.brief([("list three cities", "Oslo\nBergen\nTromso")], None)
     assert "Oslo\nBergen\nTromso" in briefs[1] and "give it as CSV" not in briefs[1]
-    assert [s["text"] for s in runs.document.steps if s["type"] == "input"] == ["list three cities", "give it as CSV"]
+    assert [s["text"] for s in runs.session.steps if s["type"] == "input"] == ["list three cities", "give it as CSV"]
 
 
 def test_the_brief_has_the_summary_of_the_task_before_and_leaves_out_failures(monkeypatch):
@@ -126,20 +127,20 @@ def test_the_brief_has_the_summary_of_the_task_before_and_leaves_out_failures(mo
     assert briefs[2].startswith("Summary so far: summary: cities were listed")
 
 
-def test_a_new_document_starts_a_new_conversation_with_no_brief(monkeypatch):
+def test_a_new_session_starts_a_new_conversation_with_no_brief(monkeypatch):
     async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["Oslo"])
     briefs = fake_send(monkeypatch, send)
 
     async def go():
         runs = Runs()
         await finish(runs, "lead", "list a city")
-        runs.document.new("fresh")
+        runs.session.new("fresh")
         await finish(runs, "lead", "csv please")
     asyncio.run(go())
     assert briefs == ["", ""]
 
 
-def test_the_first_summary_of_a_task_continues_from_the_document_before(monkeypatch):
+def test_the_first_summary_of_a_task_continues_from_the_session_before(monkeypatch):
     payloads = []
     async def summarizer(text): payloads.append(text); return f"summary {len(payloads)}"
     async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["ok"])
@@ -166,7 +167,7 @@ def test_a_failed_run_is_summarized_too(monkeypatch):
         return runs
     runs = asyncio.run(go())
     assert payloads[-1].splitlines()[-1] == "Now: the run failed: ConnectionError: nobody home"
-    assert [s["after"] for s in runs.document.steps if s["type"] == "context"] == ["input", "result"]
+    assert [s["after"] for s in runs.session.steps if s["type"] == "context"] == ["input", "result"]
 
 
 def test_a_summary_that_fails_or_is_empty_adds_nothing_and_never_stops_the_run(monkeypatch):
@@ -187,7 +188,7 @@ def test_a_summary_that_fails_or_is_empty_adds_nothing_and_never_stops_the_run(m
         return runs, run
     runs, run = asyncio.run(go())
     assert run.state == "completed" and run.result == "yes"
-    assert [(s["after"], s["text"]) for s in runs.document.steps if s["type"] == "context"] == [("answer", "third")]
+    assert [(s["after"], s["text"]) for s in runs.session.steps if s["type"] == "context"] == [("answer", "third")]
 
 
 def test_a_long_summary_is_cut_and_no_summarizer_means_no_context_steps(monkeypatch):
@@ -196,10 +197,10 @@ def test_a_long_summary_is_cut_and_no_summarizer_means_no_context_steps(monkeypa
     async def long_summary(text): return "w" * 5000
     runs = Runs(summarizer=long_summary)
     run = asyncio.run(_finish_and_wait(runs))
-    assert [len(s["text"]) for s in runs.document.steps if s["type"] == "context"] == [runs_module.MAX_CONTEXT_CHARS] * 2
+    assert [len(s["text"]) for s in runs.session.steps if s["type"] == "context"] == [runs_module.MAX_CONTEXT_CHARS] * 2
     plain = Runs()
     asyncio.run(finish(plain))
-    assert [s["type"] for s in plain.document.steps] == ["input", "log", "result"]
+    assert [s["type"] for s in plain.session.steps] == ["input", "log", "result"]
 
 
 async def _finish_and_wait(runs):
@@ -208,7 +209,7 @@ async def _finish_and_wait(runs):
     return run
 
 
-def test_a_summary_that_arrives_after_a_new_document_was_started_is_not_added_to_it(monkeypatch):
+def test_a_summary_that_arrives_after_a_new_session_was_started_is_not_added_to_it(monkeypatch):
     gate = {}
     async def summarizer(text):
         await gate["open"].wait()
@@ -219,13 +220,13 @@ def test_a_summary_that_arrives_after_a_new_document_was_started_is_not_added_to
     async def go():
         gate["open"] = asyncio.Event()
         runs = Runs(summarizer=summarizer); run = runs.start("http://x", "dummy", "slow"); await run.task
-        runs.document.new("next")
+        runs.session.new("next")
         gate["open"].set(); await run.summary_task
         return runs
-    assert asyncio.run(go()).document.steps == []
+    assert asyncio.run(go()).session.steps == []
 
 
-def test_a_question_and_the_answer_are_logged_in_the_document(monkeypatch):
+def test_a_question_and_the_answer_are_logged_in_the_session(monkeypatch):
     async def send(url, text, on_status=None, ask=None):
         on_status(WORKING, "[critic] needs input")
         return outcome(DONE, artifacts=[await ask("which one?")])
@@ -234,14 +235,14 @@ def test_a_question_and_the_answer_are_logged_in_the_document(monkeypatch):
     async def go():
         runs = Runs(); run = runs.start("http://x", "critic", "pick")
         while run.state != "asking": await asyncio.sleep(0)
-        assert [(l["kind"], l["text"]) for l in runs.document.find(run.id, "log")["lines"]] == [
+        assert [(l["kind"], l["text"]) for l in runs.session.find(run.id, "log")["lines"]] == [
             ("log", "[critic] needs input"), ("question", "which one?")]
         runs.answer(run.id, "the first"); await run.task
         return runs, run
     runs, run = asyncio.run(go())
-    assert [(l["kind"], l["text"]) for l in runs.document.find(run.id, "log")["lines"]] == [
+    assert [(l["kind"], l["text"]) for l in runs.session.find(run.id, "log")["lines"]] == [
         ("log", "[critic] needs input"), ("question", "which one?"), ("answer", "the first")]
-    assert runs.document.find(run.id, "result")["text"] == "the first"
+    assert runs.session.find(run.id, "result")["text"] == "the first"
 
 
 def test_an_empty_answer_is_logged_as_no_preference(monkeypatch):
@@ -252,7 +253,7 @@ def test_an_empty_answer_is_logged_as_no_preference(monkeypatch):
         runs = Runs(); run = runs.start("http://x", "critic", "pick")
         while run.state != "asking": await asyncio.sleep(0)
         runs.answer(run.id, ""); await run.task
-        return runs.document.find(run.id, "log")["lines"][-1]
+        return runs.session.find(run.id, "log")["lines"][-1]
     last = asyncio.run(go())
     assert (last["kind"], last["text"]) == ("answer", "no preference")
 
@@ -262,11 +263,11 @@ def test_a_failed_run_adds_a_result_step_that_is_not_ok(monkeypatch):
     fake_send(monkeypatch, send)
     runs = Runs()
     asyncio.run(finish(runs))
-    result = runs.document.steps[-1]
+    result = runs.session.steps[-1]
     assert (result["type"], result["ok"], result["text"], result["agent_task_id"]) == ("result", False, "ConnectionError: nobody home", None)
 
 
-def test_a_new_document_while_a_run_is_going_keeps_its_events_out_of_the_new_document(monkeypatch):
+def test_a_new_session_while_a_run_is_going_keeps_its_events_out_of_the_new_session(monkeypatch):
     gate = {}
     async def send(url, text, on_status=None, ask=None):
         await gate["open"].wait()
@@ -278,21 +279,21 @@ def test_a_new_document_while_a_run_is_going_keeps_its_events_out_of_the_new_doc
         gate["open"] = asyncio.Event()
         runs = Runs()
         run = runs.start("http://x", "dummy", "slow")
-        runs.document.new("next")
+        runs.session.new("next")
         gate["open"].set(); await run.task
         return runs, run
     runs, run = asyncio.run(go())
-    assert runs.document.steps == [] and run.state == "completed" and run.logs == ["late line"]      # the run itself is unaffected
+    assert runs.session.steps == [] and run.state == "completed" and run.logs == ["late line"]      # the run itself is unaffected
 
 
-def test_the_documents_log_is_the_same_as_the_runs_up_to_its_own_cap(monkeypatch):
+def test_the_sessions_log_is_the_same_as_the_runs_up_to_its_own_cap(monkeypatch):
     async def send(url, text, on_status=None, ask=None):
         for i in range(MAX_LOG_LINES + 50): on_status(WORKING, f"line {i}")
         return outcome(DONE, artifacts=["x"])
     fake_send(monkeypatch, send)
     runs = Runs()
     run = asyncio.run(finish(runs))
-    lines = runs.document.find(run.id, "log")["lines"]
+    lines = runs.session.find(run.id, "log")["lines"]
     assert [l["text"] for l in lines] == run.logs and len(lines) == MAX_LOG_LINES
 
 
@@ -409,3 +410,15 @@ def test_a_run_that_is_still_going_is_never_dropped(monkeypatch):
         assert slow.id in runs.runs and slow.state == "running"
         gate["open"].set(); await slow.task
     asyncio.run(go())
+
+
+def test_a_task_is_sent_under_the_sessions_service_id(monkeypatch):
+    async def send(url, text, on_status=None, ask=None): return outcome(DONE, artifacts=["ok"])
+    fake_send(monkeypatch, send)
+    monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-7")
+    runs = Runs()                                           # its session was made under shop-7
+    asyncio.run(finish(runs))
+    assert runs.session.settings == {"service_id": "shop-7"} and fake_send.services == ["shop-7"]
+    monkeypatch.delenv("BOOTAGENTS_SERVICE_ID")
+    asyncio.run(finish(Runs()))
+    assert fake_send.services[-1] is None                   # no service id: nothing to stamp (send_task then looks at the environment)

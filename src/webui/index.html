@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · Tasks</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<h1>Send a task</h1>
+<form id="sendform" class="c wide">
+  <select id="who"></select> <small id="hint"></small>
+  <textarea id="txt" rows="3" placeholder="What should the agent do?"></textarea>
+  <button>Send</button><span id="msg"></span>
+</form>
+
+<h1>Session</h1>
+<div class="c wide docbox">
+  <input id="dname" size="34" aria-label="session name"> <button id="dnew" type="button">new session</button>
+  <small>download <a href="api/session.md">.md</a> · <a href="api/session.json">.json</a></small>
+  <div><small id="dfile"></small> <span id="dmsg" class="e"></span></div>
+  <div><small id="dctx"></small></div>
+</div>
+<small id="dempty">Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
+<div class="g" id="doc"></div>
+
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

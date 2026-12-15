@@ -4,7 +4,7 @@ runnable: bootagents.context:Context
 input: plain text of labelled lines. "Goal:" is what the human asked, "Agent:" who works on it, "Context so far:" the summary written earlier (or none yet), "Since then:" log lines since that summary, "Now:" what just happened.
 output: plain text, at most 120 words: the goal, what has been done or decided, what the human answered, and what is still open.
 kind: llm
-description: Keeps the running context of one task, writing a short summary after each step for the document and for other agents.
+description: Keeps the running context of one task, writing a short summary after each step for the session and for other agents.
 use_when: the monitor page asks for it after each step of a task; it is a standing agent on port 9500, never started by a loop agent.
 avoid_when: always, as a sub-agent or for a task from a person.
 asks_user: never; it writes only from what it is given.

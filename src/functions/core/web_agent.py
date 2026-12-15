@@ -8,13 +8,14 @@ only, robots.txt, paced, size-limited. The agent only reads; what it returns is 
 conversation, step cap, questions to the human and errors are LLMAgent's."""
 import functools
 import skills
-from functions import web
+from functions import agents, web
 from functions.core.llm_agent import LLMAgent
 from functions.core.agent import Result
 
 
 class WebAgent(LLMAgent):
     """Base class of every web agent (see the module docstring)."""
+    about = agents.about("web")
     max_steps = 10                      # a few searches and reads, then the answer
 
     @functools.cached_property

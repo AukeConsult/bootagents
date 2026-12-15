@@ -9,12 +9,12 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 from a2a.types import TaskState
 from functions import context
-from functions.document import Document
+from functions.session import Session
 from functions.serve import send_task
 
 MAX_RUNS = 20            # runs kept; the oldest finished ones are dropped first
 MAX_LOG_LINES = 300      # log lines kept per run
-MAX_CONTEXT_CHARS = 2000 # characters of a context summary kept in the document
+MAX_CONTEXT_CHARS = 2000 # characters of a context summary kept in the session
 
 
 @dataclass
@@ -23,11 +23,12 @@ class Run:
     url: str                                  # the agent the task was sent to
     role: str                                 # its role, for display
     text: str                                 # the task
-    brief: str = ""                           # what came before it in the document, sent along (see context.brief)
+    brief: str = ""                           # what came before it in the session, sent along (see context.brief)
     state: str = "running"                   # running | asking | completed | failed
     logs: list = field(default_factory=list)
     question: str | None = None               # what the agent asked, while state is "asking"
     result: str = ""                          # the result (completed) or the reason (failed)
+    tokens: dict | None = None                # what the task cost, sub-agents included (functions.tokens), once it ends
     started: float = field(default_factory=time.time)
     ended: float | None = None
     reply: asyncio.Future | None = None       # resolved with the human's answer
@@ -43,16 +44,16 @@ class Run:
 
     def snapshot(self) -> dict:
         return dict(id=self.id, role=self.role, text=self.text, state=self.state,
-                    logs=self.logs[-MAX_LOG_LINES:], question=self.question, result=self.result,
+                    logs=self.logs[-MAX_LOG_LINES:], question=self.question, result=self.result, tokens=self.tokens,
                     secs=round((self.ended or time.time()) - self.started, 1))
 
 
 class Runs:
-    def __init__(self, document: Document | None = None, summarizer: Callable[[str], Awaitable[str | None]] | None = None):
+    def __init__(self, session: Session | None = None, summarizer: Callable[[str], Awaitable[str | None]] | None = None):
         self.runs: dict[str, Run] = {}        # oldest first
-        # Every task goes into the document with its run id as task id: the input and log when it is sent, the log lines,
+        # Every task goes into the session with its run id as task id: the input and log when it is sent, the log lines,
         # questions and answers as the run goes on, and the result when it ends.
-        self.document = document or Document()
+        self.session = session or Session()
         # Writes the context of a task: gets the text made by functions.context.payload, returns the summary (or None).
         # Without one no context steps are added.
         self.summarizer = summarizer
@@ -60,11 +61,11 @@ class Runs:
     def start(self, url: str, role: str, text: str) -> Run:
         """Send `text` to the agent at `url` in the background; must be called from a running event loop."""
         self.drop_old()
-        # The agent gets the document's earlier tasks and results with the task, so "make it a CSV" means something; the
-        # document itself shows only what was typed. A new document starts a new conversation.
-        brief = context.brief(*self.document.earlier(limit=context.EXCHANGES))
+        # The agent gets the session's earlier tasks and results with the task, so "make it a CSV" means something; the
+        # session itself shows only what was typed. A new session starts a new conversation.
+        brief = context.brief(*self.session.earlier(limit=context.EXCHANGES))
         run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text, brief=brief)
-        self.document.start(run.id, role, text)
+        self.session.start(run.id, role, text)
         self.runs[run.id] = run
         run.task = asyncio.create_task(self.drive(run))
         self.milestone(run, "input", f"the task was sent to the {role} agent")
@@ -84,13 +85,13 @@ class Runs:
         if before is not None:
             await before                                     # never raises: this method swallows its own errors
         try:
-            # the first summary of a task continues the document's newest one, so the context runs on from task to task
-            previous = self.document.latest_context(run.id) or self.document.earlier(run.id)[1]
+            # the first summary of a task continues the session's newest one, so the context runs on from task to task
+            previous = self.session.latest_context(run.id) or self.session.earlier(run.id)[1]
             text = await self.summarizer(context.payload(run.text, run.role, previous, fresh, event))
-        except Exception:                                    # no context agent, or it failed: the document just has no summary
+        except Exception:                                    # no context agent, or it failed: the session just has no summary
             return
         if text:
-            self.document.context(run.id, text[:MAX_CONTEXT_CHARS], after)
+            self.session.context(run.id, text[:MAX_CONTEXT_CHARS], after)
 
     def get(self, run_id: str) -> Run | None:
         return self.runs.get(run_id)
@@ -117,23 +118,25 @@ class Runs:
                 run.logs.append(text)
                 del run.logs[:-MAX_LOG_LINES]
                 run.lines_total += 1
-                self.document.log(run.id, text)
+                self.session.log(run.id, text)
 
         async def ask(question):
             run.question, run.state = question, "asking"
             run.reply = asyncio.get_running_loop().create_future()
-            self.document.log(run.id, question, "question")
+            self.session.log(run.id, question, "question")
             self.milestone(run, "question", f"the agent asked the human: {question}")
             try:
                 answer = (await run.reply) or "no preference"
-                self.document.log(run.id, answer, "answer")
+                self.session.log(run.id, answer, "answer")
                 self.milestone(run, "answer", f"the human answered: {answer}")
                 return answer
             finally: run.reply, run.question, run.state = None, None, "running"
 
         try:
-            r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief)
+            r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief,
+                                service=self.session.settings.get("service_id") or None)   # the session's service id goes with every message
             run.agent_task_id = r.get("task_id")
+            run.tokens = r.get("tokens")
             if r["state"] == TaskState.TASK_STATE_COMPLETED:
                 run.state, run.result = "completed", "\n".join(r["artifacts"]) or r["text"]
             else:
@@ -142,7 +145,7 @@ class Runs:
             run.state, run.result = "failed", f"{type(e).__name__}: {e}"
         finally:
             run.ended = time.time()
-            self.document.finish(run.id, run.result, ok=run.state == "completed", secs=round(run.ended - run.started, 1),
-                                 agent_task_id=run.agent_task_id)
+            self.session.finish(run.id, run.result, ok=run.state == "completed", secs=round(run.ended - run.started, 1),
+                                 agent_task_id=run.agent_task_id, tokens=run.tokens)
             self.milestone(run, "result", f"the run completed with this result: {run.result}" if run.state == "completed"
                            else f"the run failed: {run.result}")

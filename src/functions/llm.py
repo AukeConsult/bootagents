@@ -2,7 +2,8 @@
 so the multi-process flow still runs end to end.
 
 chat() is one turn of a tool-using conversation: the agent sends the message history and the tools it offers, gets back
-text and/or tool calls, runs the calls, appends the results and calls chat() again until the model only answers.
+text and/or tool calls, runs the calls, appends the results and calls chat() again until the model only answers. Every turn
+says what it cost (Turn.usage, see functions.tokens): the API's own token counts when live, an estimate offline.
 
 Offline stand-in rules (it is scripted, not intelligent):
   - the lead splits its request on 'and' / commas / ';' and spawns one agent per part;
@@ -13,9 +14,10 @@ Offline stand-in rules (it is scripted, not intelligent):
   - the context agent answers with the goal and the latest event read from its input (functions.context.offline_summary);
   - otherwise it answers with a line saying what it was asked."""
 import json, os, re, random, asyncio, uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import skills
 from functions.context import CONTEXT, offline_summary
+from functions.tokens import Tokens, estimate
 from functions.task import MAX_CHILDREN
 
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
@@ -37,6 +39,7 @@ class Turn:
     text: str               # what the model said (the answer, when it makes no calls)
     calls: list[Call]       # tools it wants run
     blocks: list[dict]      # the same turn as message content blocks, to append to the history
+    usage: Tokens = field(default_factory=Tokens)     # what this model call cost (see functions.tokens); chat() fills it in
 
 
 def spawn_tool() -> dict:
@@ -119,10 +122,22 @@ async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = 
         kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask, brief), messages=messages)
         if tools: kw["tools"] = tools
         r = await (await _client()).messages.create(**kw)
-        return _turn([{"type": "text", "text": b.text} if b.type == "text" else
+        turn = _turn([{"type": "text", "text": b.text} if b.type == "text" else
                       {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
                       for b in r.content if b.type in ("text", "tool_use")])
-    return await _offline_chat(role, messages, tools)
+        turn.usage = _usage_of(r)
+        return turn
+    turn = await _offline_chat(role, messages, tools)
+    turn.usage = Tokens(estimate(json.dumps([messages, tools], default=str)), estimate(json.dumps(turn.blocks, default=str)),
+                        1, estimated=True)                   # the stand-in has no tokenizer: about four characters a token
+    return turn
+
+
+def _usage_of(response) -> Tokens:
+    """The API's own count of one call. Input includes the tokens written to and read from the prompt cache (both are billed)."""
+    u = getattr(response, "usage", None)
+    n = lambda name: v if isinstance(v := getattr(u, name, 0), int) else 0
+    return Tokens(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens"), 1)
 
 
 def _offline_plan(request: str) -> list[dict]:

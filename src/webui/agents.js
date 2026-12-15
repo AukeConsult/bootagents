@@ -1,0 +1,91 @@
+// The agent side of the pages: the target <select> of the form, the LIVE/OFFLINE banner, the context-summary hint and the
+// "Agent processes" list. Each part is only updated on the page that has it (the form and hint on Tasks, the list on Agents).
+import {$, h} from './dom.js';
+
+let agents = [];
+const aboutOpen = new Set();   // ports whose "About" the user opened (the list is rebuilt every second)
+let targetKey = '';          // which agents the <select> was built for; it is only rebuilt when they change
+
+const topLevel = a => a.up && !a.parent_port;
+
+function updateTargets() {
+  if (!$('who')) return;
+  const who = $('who'), targets = agents.filter(topLevel), key = targets.map(a => a.port + a.name).join();
+  if (key !== targetKey) {
+    targetKey = key;
+    const current = who.value;
+    who.replaceChildren(...targets.map(a => h('option', {value: a.port}, `${a.name} · ${a.kind || ''} · :${a.port}`)));
+    if (targets.some(a => String(a.port) === current)) who.value = current;                     // keep the pick
+    else { const lead = targets.find(a => a.name === 'lead'); if (lead) who.value = lead.port; }  // else the lead
+  }
+  const a = agents.find(x => String(x.port) === who.value);
+  $('hint').textContent = a && a.input ? `Input: ${a.input} Output: ${a.output}` : '';
+}
+
+function updateBanner() {
+  const mode = $('mode'), llm = agents.filter(a => topLevel(a) && a.kind !== 'plain' && typeof a.live === 'boolean');
+  const off = llm.filter(a => !a.live);
+  if (off.length) {
+    mode.className = 'off';
+    mode.textContent = `OFFLINE stand-in: ${off.map(a => a.name).join(', ')} reply with canned text, not real answers. Set ANTHROPIC_API_KEY and restart the server to use Claude.`;
+  } else if (llm.length) {
+    mode.className = 'on';
+    mode.textContent = `LIVE Claude · ${llm[0].model}`;
+  } else {
+    mode.className = '';
+    mode.textContent = '';
+  }
+}
+
+function updateContextHint() {
+  if (!$('dctx')) return;
+  const on = agents.some(a => topLevel(a) && a.role === 'context');
+  $('dctx').textContent = on
+    ? 'context summaries: on (the context agent writes one after each step)'
+    : 'context summaries: off (no context agent is running; bootagents-server starts one)';
+}
+
+function agentCard(a) {
+  const dot = !a.up ? 'down' : a.active ? 'busy' : 'up';
+  const kids = [h('h3', {}, h('span', {class: 'd ' + dot}), a.name, h('small', {}, a.kind || ''))];
+  if ((a.credentials || []).length) {
+    kids.push(h('small', {title: 'the names of the credentials this agent holds, never their values'},
+                'credentials: ' + a.credentials.join(', '), h('br')));
+  }
+  if (a.about) {
+    kids.push(h('details', {dataset: {port: a.port}, open: aboutOpen.has(String(a.port))},
+                h('summary', {}, 'About this agent'), h('p', {class: 'desc'}, a.about)));
+  }
+  kids.push(h('small', {}, a.up
+    ? [`pid ${a.pid} · :${a.port} · up ${a.uptime_s}s · `, h('a', {href: `http://127.0.0.1:${a.port}/dashboard`}, 'detail')]
+    : `:${a.port} · not responding`));
+  if (a.up) {
+    kids.push(
+      h('div', {class: 'counts'}, 'active ', h('b', {}, a.active), ' · done ', h('b', {}, a.completed), ' · errors ', h('b', {}, a.errors)),
+      h('table', {}, ...a.recent.slice(0, 6).map(r => h('tr', {},
+        h('td', {}, r.id.slice(0, 6)),
+        h('td', {}, r.input),
+        h('td', {class: r.state === 'running' || r.state === 'input-required' ? 'r' : r.state === 'error' ? 'e' : ''}, r.state),
+        h('td', {}, r.secs + 's')))),
+      h('pre', {class: 'l'}, (a.logs || []).slice(-4).join('\n')));
+  }
+  return h('div', {class: 'c', style: {marginLeft: (a.depth || 0) * 28 + 'px'}}, ...kids);
+}
+
+export function initAgents() {
+  if ($('g')) {
+    $('g').addEventListener('toggle', ev => {             // toggle does not bubble; remember what the user opened
+      const port = ev.target.dataset && ev.target.dataset.port;
+      if (port) ev.target.open ? aboutOpen.add(port) : aboutOpen.delete(port);
+    }, true);
+  }
+  if ($('who')) $('who').onchange = updateTargets;
+}
+
+export function updateAgents(list) {
+  agents = list;
+  updateTargets();
+  updateBanner();
+  updateContextHint();
+  if ($('g')) $('g').replaceChildren(...agents.map(agentCard));
+}

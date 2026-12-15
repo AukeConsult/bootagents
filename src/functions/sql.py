@@ -26,7 +26,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from functions.document import works_dir
+from functions.session import works_dir
 from functions.tools import Tool
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")             # table and column names

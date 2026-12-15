@@ -1,0 +1,93 @@
+body { font: 15px system-ui; margin: 2rem; background: #fafafa; color: #222; }
+h1 { font-size: 20px; }
+select, textarea, input, button { font: inherit; }
+textarea { width: 100%; box-sizing: border-box; margin: 8px 0; }
+button { padding: 4px 14px; cursor: pointer; }
+small { color: #777; }
+details { margin-top: 6px; }
+summary { cursor: pointer; color: #777; font-size: 13px; }
+
+/* the top menu, on every page (menu.js); it cancels the body margin so it spans the window and stays on top when scrolling */
+#menu { position: sticky; top: 0; z-index: 10; display: flex; align-items: stretch; gap: 22px; min-height: 48px;
+        margin: -2rem -2rem 1.5rem; padding: 0 2rem; background: #fff; border-bottom: 1px solid #ddd; }
+#menu .brand { display: flex; align-items: center; margin-right: 10px; }
+#menu a { display: flex; align-items: center; color: #555; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+#menu a:hover { color: #222; }
+#menu .service { align-self: center; margin-left: auto; font: 13px ui-monospace, monospace; color: #0b5a49; background: #e6f6f1;
+                 border: 1px solid #1a9; border-radius: 10px; padding: 1px 10px; }
+#menu .service.none { color: #777; background: #f4f4f4; border-color: #ddd; }
+#menu .service:empty { display: none; }
+#menu a.current { color: #0b5a49; font-weight: 600; border-bottom-color: #1a9; }
+
+/* layout */
+.g { display: flex; flex-direction: column; gap: 14px; max-width: 820px; }
+.wide { max-width: 820px; box-sizing: border-box; }
+.docbox { margin-bottom: 14px; }
+.c { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 14px; }
+.c h3 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
+.counts { margin-top: 6px; }
+
+/* the mode banner */
+#mode { max-width: 820px; box-sizing: border-box; padding: 8px 14px; border-radius: 8px; margin-bottom: 14px; }
+#mode:empty { display: none; }
+#mode.off { background: #fff3cd; border: 1px solid #e6c200; color: #6b5200; }
+#mode.on { background: #e6f6f1; border: 1px solid #1a9; color: #0b5a49; }
+#msg { color: #c33; margin-left: 8px; }
+
+/* status dots */
+.d { width: 10px; height: 10px; border-radius: 50%; }
+.up { background: #1a9; }
+.busy { background: #e90; animation: p 1s infinite; }
+.down { background: #c33; }
+@keyframes p { 50% { opacity: .3; } }
+
+/* an agent's recent tasks and log */
+table { width: 100%; margin-top: 8px; font-size: 13px; border-collapse: collapse; }
+td { padding: 2px 4px; border-top: 1px solid #eee; }
+.r { color: #e90; }
+.e { color: #c33; }
+pre.l { margin: 8px 0 0; font: 12px ui-monospace, monospace; color: #555; white-space: pre-wrap; }
+
+/* the Interfaces page: prose, tables and the diagram */
+.prose { max-width: 820px; line-height: 1.5; }
+.prose h2 { font-size: 17px; margin: 28px 0 6px; }
+.prose p, .prose li { margin: 6px 0; }
+.note { color: #666; font-size: 14px; }
+table.t { margin: 8px 0 12px; background: #fff; border: 1px solid #ddd; border-radius: 8px; border-collapse: separate; border-spacing: 0; overflow: hidden; }
+table.t th { text-align: left; font-weight: 600; font-size: 13px; color: #555; background: #f4f4f4; padding: 6px 10px; }
+table.t td { vertical-align: top; padding: 6px 10px; border-top: 1px solid #eee; font-size: 14px; }
+table.t td:first-child { white-space: nowrap; }
+.prose h3 { font-size: 15px; margin: 18px 0 4px; }
+.prose pre { background: #f4f4f4; border-radius: 6px; padding: 10px 12px; margin: 8px 0; font: 12.5px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prose ol > li { margin: 10px 0; }
+svg.flow { width: 100%; max-width: 760px; height: auto; margin: 8px 0; }
+svg.flow .box { fill: #fff; stroke: #bbb; stroke-width: 1.5; }
+svg.flow .box.human { fill: #f4f9ff; stroke: #48c; }
+svg.flow .box.registry { fill: #faf6ff; stroke: #96c; stroke-dasharray: 5 4; }
+svg.flow .name { font: 600 15px system-ui; fill: #222; }
+svg.flow .sub { font: 12px system-ui; fill: #777; }
+svg.flow .label { font: 12px system-ui; fill: #0b5a49; }
+svg.flow .link { stroke: #1a9; stroke-width: 1.8; }
+svg.flow .headfill { fill: #1a9; }
+
+/* the Skills page: a role's name with its kind, and its definition as label / value rows */
+.tag { font-size: 12px; font-weight: 400; color: #0b5a49; background: #e6f6f1; border: 1px solid #1a9; border-radius: 10px; padding: 0 8px; }
+.tag.root { color: #6b5200; background: #fff3cd; border-color: #e6c200; }
+.desc { margin: 4px 0 8px; }
+button.tag { cursor: pointer; font-family: inherit; }
+button.tag:hover { background: #d3efe6; }
+dl.def { display: grid; grid-template-columns: 110px 1fr; gap: 4px 12px; margin: 0; font-size: 14px; }
+dl.def dt { color: #777; }
+dl.def dd { margin: 0; }
+dl.def ul { margin: 0; padding-left: 18px; }
+code { font: 13px ui-monospace, monospace; }
+
+/* the session: input, context, question and result of each task */
+.din, .dout { border-left: 4px solid #48c; padding: 4px 12px; margin: 10px 0; background: #f4f9ff; }
+.dout { border-color: #1a9; background: #f3fbf8; }
+.dout.dfail { border-color: #c33; background: #fff5f5; }
+.dtok { display: block; color: #678; margin-top: 4px; }
+.dctx { border-left: 4px solid #96c; padding: 4px 12px; margin: 10px 0; background: #faf6ff; }
+.din pre, .dout pre, .dctx pre { margin: 4px 0 0; font: 13px ui-monospace, monospace; white-space: pre-wrap; }
+.ask { margin-top: 8px; padding: 8px; background: #fff7e6; border-radius: 6px; }
+.ask input { width: 60%; }

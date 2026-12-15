@@ -1,4 +1,6 @@
-"""The document built up by the tasks sent from the web page: JSON with an array of steps, saved by name in a work area.
+"""The session built up by the tasks sent from the web page: JSON `{"name", "settings", "steps"}`, saved by name in a work
+area. `settings` is what the session was made under: `{"service_id": BOOTAGENTS_SERVICE_ID or None}`; tasks are sent
+under it and every message between the agents about them carries it.
 
 Every task adds steps that share its `task_id` (the id the page uses for the task):
     {"type": "input",  "task_id", "role", "at", "text"}        the task as it was sent
@@ -11,9 +13,9 @@ The input and the (still empty) log are added when the task is sent, lines are a
 is added when it ends; a task has any number of context steps, one for each step that was summarized. The array is in
 time order, so steps of tasks that overlap are mixed; group by `task_id`.
 
-The document has a name and, when it has a store folder, is written to `<store>/<name>.json` after every change (the
+The session has a name and, when it has a store folder, is written to `<store>/<name>.json` after every change (the
 monitor's store is the work area, `works_dir()`: BOOTAGENTS_WORKS in the environment or .env, default `works` in the
-project). Without a store it lives in memory only. Events for a task that is not in the document (it was sent before
+project). Without a store it lives in memory only. Events for a task that is not in the session (it was sent before
 `new()`) are ignored."""
 import json
 import os
@@ -22,6 +24,8 @@ import time
 from pathlib import Path
 
 from functions import env
+from functions import task as task_module
+from functions import tokens as token_counts
 
 WORKS_VAR = "BOOTAGENTS_WORKS"
 MAX_LINES = 300                                       # log lines kept per task
@@ -30,7 +34,7 @@ RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"
 
 
 def works_dir() -> Path:
-    """The work area documents are saved in: BOOTAGENTS_WORKS (a relative path is from the project root), else `works`."""
+    """The work area sessions are saved in: BOOTAGENTS_WORKS (a relative path is from the project root), else `works`."""
     return env.ROOT / (os.environ.get(WORKS_VAR, "").strip() or "works")
 
 
@@ -43,7 +47,7 @@ def clean_name(name) -> str:
 
 
 def quote(text: str) -> str:
-    """Text as a Markdown blockquote, so whatever an agent wrote (headings, fences) cannot break the document's structure."""
+    """Text as a Markdown blockquote, so whatever an agent wrote (headings, fences) cannot break the session's structure."""
     return "\n".join(f"> {line}" if line else ">" for line in (text.strip() or "(empty)").splitlines())
 
 
@@ -51,12 +55,18 @@ def line_text(line: dict) -> str:
     return line["text"] if line["kind"] == "log" else f"{line['kind']}: {line['text']}"
 
 
-class Document:
+class Session:
     def __init__(self, store: Path | None = None, name: str | None = None):
         self.store = Path(store) if store else None
         self.name = clean_name(name) if name else self.fresh_name()
+        self.settings = self.fresh_settings()
         self.steps: list[dict] = []
         self.error: str | None = None                 # why the last save failed, if it did
+
+    @staticmethod
+    def fresh_settings() -> dict:
+        """What the session was made under: the service id of this stack (BOOTAGENTS_SERVICE_ID), None if it has none."""
+        return {"service_id": task_module.service_id() or None}
 
     # --- where it is saved
     def path(self, name: str | None = None) -> Path | None:
@@ -67,8 +77,8 @@ class Document:
         return bool(p and p.exists())
 
     def fresh_name(self) -> str:
-        """A name from the time (document-2026-12-15-153045), made unique if a saved one has it."""
-        base = "document-" + time.strftime("%Y-%m-%d-%H%M%S")
+        """A name from the time (session-2026-12-15-153045), made unique if a saved one has it."""
+        base = "session-" + time.strftime("%Y-%m-%d-%H%M%S")
         name, n = base, 1
         while self.taken(name):
             n += 1
@@ -81,14 +91,14 @@ class Document:
             return
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")                  # write, then replace: never a half-written document
+            tmp = path.with_name(path.name + ".tmp")                  # write, then replace: never a half-written session
             tmp.write_text(json.dumps(self.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, path)
             self.error = None
         except OSError as e:                                          # a full disk must not stop the runs
             self.error = f"could not save: {e}"
 
-    # --- changing the document
+    # --- changing the session
     def start(self, task_id: str, role: str, text: str) -> None:
         """A task was sent: add its input and an empty log."""
         self.steps += [dict(type="input", task_id=task_id, role=role, at=time.time(), text=text),
@@ -111,13 +121,15 @@ class Document:
             del step["lines"][:-MAX_LINES]
         self.save()
 
-    def finish(self, task_id: str, text: str, ok: bool = True, secs: float | None = None, agent_task_id: str | None = None) -> None:
-        """The run ended: add the result, or the reason it failed (ok=False)."""
+    def finish(self, task_id: str, text: str, ok: bool = True, secs: float | None = None, agent_task_id: str | None = None,
+               tokens: dict | None = None) -> None:
+        """The run ended: add the result, or the reason it failed (ok=False). `tokens` is what the task cost, sub-agents
+        included (input, output, total, calls, by_role; see functions.tokens), kept in the step."""
         step = self.find(task_id, "log")
         if step is None or self.find(task_id, "result"):
             return
         self.steps.append(dict(type="result", task_id=task_id, role=step["role"], at=time.time(), ok=ok, secs=secs,
-                               text=text, agent_task_id=agent_task_id))
+                               text=text, agent_task_id=agent_task_id, **({"tokens": tokens} if tokens else {})))
         self.save()
 
     def context(self, task_id: str, text: str, after: str, role: str = "context") -> None:
@@ -140,14 +152,14 @@ class Document:
         return pairs[-limit:], summary
 
     def new(self, name: str | None = None) -> None:
-        """Start an empty document under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
+        """Start an empty session under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
         name = clean_name(name) if name else self.fresh_name()
         if self.taken(name):
             raise FileExistsError(name)
-        self.steps, self.name, self.error = [], name, None
+        self.steps, self.name, self.error, self.settings = [], name, None, self.fresh_settings()
 
     def rename(self, name: str) -> None:
-        """Give the document another name, moving its saved file. ValueError for a bad name, FileExistsError if it is used."""
+        """Give the session another name, moving its saved file. ValueError for a bad name, FileExistsError if it is used."""
         name = clean_name(name)
         if name == self.name:
             return
@@ -160,10 +172,10 @@ class Document:
 
     # --- reading it
     def to_json(self) -> dict:
-        return {"name": self.name, "steps": self.steps}
+        return {"name": self.name, "settings": self.settings, "steps": self.steps}
 
     def snapshot(self) -> dict:
-        """What the page gets: the document plus where it is saved (None until something has been saved) and any save error."""
+        """What the page gets: the session plus where it is saved (None until something has been saved) and any save error."""
         path = self.path()
         return {**self.to_json(), "file": str(path) if path and path.exists() else None, "error": self.error}
 
@@ -176,12 +188,17 @@ class Document:
             else:
                 g[s["type"]] = s
         out = [f"# {self.name}", ""]
+        if self.settings.get("service_id"):
+            out += [f"Service id: {self.settings['service_id']}", ""]
         for task_id, g in groups.items():
             out += [f"## Task {task_id} → {g['input']['role']}", "", "### Input", "", quote(g["input"]["text"]), ""]
             if g["log"]["lines"]:
                 out += ["### Log", "", quote("\n".join(line_text(line) for line in g["log"]["lines"])), ""]
             if "result" in g:
                 out += ["### Result" if g["result"]["ok"] else "### Failed", "", quote(g["result"]["text"]), ""]
+                shown = token_counts.lines(g["result"].get("tokens"))             # nothing when no model was called
+                if shown:
+                    out += ["### Tokens", "", *shown, ""]
             for c in g["context"]:
                 out += [f"### Context after {c['after']}", "", quote(c["text"]), ""]
         return "\n".join(out)

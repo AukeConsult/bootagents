@@ -2,6 +2,8 @@
 
 An agent is handed a Task by its caller (another agent, or the human via the demo). The caller's own task id travels in
 the A2A message metadata; everything else about the task comes from how the agent process was started."""
+import os
+import re
 from dataclasses import dataclass
 from google.protobuf.json_format import MessageToDict
 
@@ -10,6 +12,18 @@ MAX_CHILDREN = 4     # sub-agents one agent may start
 MAX_AGENTS = 12      # sub-agents a whole request may start, handed down the tree as each agent's budget
 MAX_ROUNDS = 10      # the most rounds a repeat role may ask for (each round starts a worker and a checker)
 DEFAULT_ROUNDS = 3   # rounds a repeat role runs when its skill does not say
+
+SERVICE_VAR = "BOOTAGENTS_SERVICE_ID"     # names the service this stack runs for; set in .env or the environment
+SERVICE_KEY = "service_id"                # the metadata key it travels under, on every message between agents
+SERVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
+
+
+def service_id() -> str:
+    """The service id from the environment (BOOTAGENTS_SERVICE_ID), or "" if it is not set or not of the form
+    letters, digits and . _ : @ / - (1 to 64 characters, starting with a letter or digit): it is stamped on every message
+    and written to files, so it is kept plain."""
+    value = os.environ.get(SERVICE_VAR, "").strip()
+    return value if SERVICE_ID.fullmatch(value) else ""
 
 
 @dataclass(frozen=True)
@@ -21,6 +35,7 @@ class Task:
     budget: int = MAX_AGENTS        # sub-agents this agent and its descendants may still start
     parent_id: str | None = None    # the caller's task id, if the caller is an agent
     brief: str = ""                 # what the caller says came before (earlier tasks and results); "" if nothing
+    service_id: str = ""            # the service this task belongs to; it follows the task into every message about it
 
     @property
     def can_spawn(self) -> bool:
@@ -52,6 +67,19 @@ def with_parent(message, parent_id: str):
 
 def parent_id_of(message) -> str | None:
     return MessageToDict(message.metadata).get("parent_task")
+
+
+def with_service(message, sid: str):
+    """Stamp the service id onto a message (nothing if there is none). Every message of a task carries it: the task and
+    its answers going down, the log lines, questions, result and failure coming back."""
+    if sid: message.metadata.update({SERVICE_KEY: sid})
+    return message
+
+
+def service_of(message) -> str:
+    """The service id a message carries, "" if none or not of the plain form."""
+    found = str(MessageToDict(message.metadata).get(SERVICE_KEY) or "")
+    return found if SERVICE_ID.fullmatch(found) else ""
 
 
 def with_brief(message, brief: str):

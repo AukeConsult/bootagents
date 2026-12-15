@@ -15,7 +15,7 @@ import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, t
 from abc import ABC, abstractmethod
 from pathlib import Path
 import httpx
-from functions import env, vault
+from functions import env, ports, vault
 from functions.task import MAX_AGENTS, format_log
 
 
@@ -33,8 +33,14 @@ def resolve_runnable(path: str) -> "type[Runnable]":
 
 
 def free_port() -> int:
+    """A port that is free right now. Racy: another process can take it before you use it, so agents do not use this (they
+    bind their own port, Runnable.listen); it is for scripts and tests that need a number before starting something."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
+
+async def child_port(proc, timeout: float = 30.0) -> int:
+    """The port a child started by spawn_child (without a fixed port) got from the OS, once it has announced it."""
+    return await ports.wait_announced(proc.announce_file, proc, timeout)
 
 async def wait_for_http(url: str, proc=None, timeout: float = 30.0) -> None:
     """Wait until url answers. Fails fast if its process (proc) has already exited: on Windows a connection to a
@@ -66,7 +72,8 @@ def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, 
 
 class Runnable(ABC):
     # process context (set by the subclass; the defaults describe a root process that does not serve)
-    port: int | None = None             # the port this process serves on, if any
+    port: int | None = None             # the port this process serves on, if any (a wish until listen() has run, then the real one)
+    announce_file: str | None = None    # where to tell the parent which port this process got (--announce)
     depth: int = 0                      # 0 for the root; one more for each level below it
     budget: int = MAX_AGENTS            # sub-processes this one and its descendants may still start
     parent_port: int | None = None      # the port of the runnable that started this one
@@ -98,8 +105,10 @@ class Runnable(ABC):
         Credentials come from the parent on stdin (when it started this process with the vault flag) or, for a top-level
         process, from secrets.env. Only the names this runnable declares are kept, and they are never put into os.environ."""
         argv = list(sys.argv[1:] if argv is None else argv)
+        announce, argv = ports.take_option(argv, "--announce")
         handed = vault.FLAG in argv
         runnable = cls.from_argv([a for a in argv if a != vault.FLAG])
+        runnable.announce_file = announce
         wanted = runnable.credential_names()
         if handed: vault.hold(vault.read_handoff(sys.stdin.buffer), only=wanted)
         elif wanted and not runnable.parent_port: vault.hold(vault.load_file(wanted))
@@ -107,11 +116,12 @@ class Runnable(ABC):
         runnable.run()
 
     @classmethod
-    def popen(cls, *args, credentials: dict[str, str] | None = None) -> subprocess.Popen:
+    def popen(cls, *args, credentials: dict[str, str] | None = None, announce: str | None = None) -> subprocess.Popen:
         """Start this runnable in a new Python process: python -m <module of cls> <args...>.
         Works from inside a process that was itself started with `python -m <module>` (where the class's module is
         reported as __main__) by looking up the real module name. `credentials` (name -> value) are written to the new
-        process's stdin and nowhere else: not its command line, its environment or any message."""
+        process's stdin and nowhere else: not its command line, its environment or any message. With `announce` (a path from
+        functions.ports.new_announce) the process writes the port it got there (ports.wait_announced reads it)."""
         module = cls.__module__
         if module == "__main__":
             spec = getattr(sys.modules["__main__"], "__spec__", None)
@@ -120,12 +130,28 @@ class Runnable(ABC):
             module = spec.name
         exe, environment = cls.launcher()
         extra = {} if environment is None else {"env": environment}          # only another exe needs its own environment
-        cmd = [exe, "-m", module, *map(str, args)]
+        cmd = [exe, "-m", module, *map(str, args)] + (["--announce", announce] if announce else [])
         if not credentials:
-            return subprocess.Popen(cmd, **extra)
-        proc = subprocess.Popen(cmd + [vault.FLAG], stdin=subprocess.PIPE, **extra)
-        vault.hand_over(proc, credentials)
+            proc = subprocess.Popen(cmd, **extra)
+        else:
+            proc = subprocess.Popen(cmd + [vault.FLAG], stdin=subprocess.PIPE, **extra)
+            vault.hand_over(proc, credentials)
         return proc
+
+    # ---- the port
+    def listen(self) -> socket.socket:
+        """Open this process's listening socket. self.port is the port it would like (a fixed one such as 9300, or 0 for any);
+        if that is taken the OS gives another, which is logged, becomes self.port and is what the parent is told (--announce).
+        The socket is already listening, so the port is ours from here on; hand it to the server."""
+        sock = ports.bind(self.port or 0)
+        real = sock.getsockname()[1]
+        if self.port and real != self.port:
+            line = self.log(f"port {self.port} is busy; listening on {real} instead")
+            print(line, file=sys.stderr, flush=True)
+        self.port = real
+        if self.announce_file:
+            ports.announce(self.announce_file, real)
+        return sock
 
     # The name of the separate PyInstaller build that runs this runnable (a sibling of the main build's folder), or None for
     # the main build. A runnable with a heavy dependency (a browser, say) sets it, so the main exe stays small. Python
@@ -168,11 +194,16 @@ class Runnable(ABC):
         return self.record(format_log(self.label, self.depth, text))
 
     # ---- child processes
-    def spawn_child(self, cls: "type[Runnable]", *args, port: int, budget: int, credentials=()) -> subprocess.Popen:
+    def spawn_child(self, cls: "type[Runnable]", *args, port: int | None = None, budget: int, credentials=()) -> subprocess.Popen:
         """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port.
+        Without `port` the child takes any port from the OS and announces it: `await child_port(proc)` is the number. With
+        one, the child wants that port (and falls back if it is taken; the announcement is then the only way to know).
         `credentials` are the names the child needs; it is handed those this process holds, on its stdin (see vault)."""
-        return cls.popen(*args, port, "--depth", self.depth + 1, "--budget", budget, "--parent-port", self.port,
-                         credentials=vault.grant(credentials))
+        note = ports.new_announce() if port is None else None
+        proc = cls.popen(*args, 0 if port is None else port, "--depth", self.depth + 1, "--budget", budget,
+                         "--parent-port", self.port, credentials=vault.grant(credentials), **({"announce": note} if note else {}))
+        if note: proc.announce_file = note                                # child_port(proc) reads the port from here
+        return proc
 
     @staticmethod
     def stop(procs: list[subprocess.Popen]) -> None:

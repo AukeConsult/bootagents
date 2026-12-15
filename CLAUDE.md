@@ -10,8 +10,8 @@ with one result. See README.md for the full description.
   can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` + `context` and stays up; `monitor` is the web page (port 9000)
   with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
-  page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.document`
-  (`functions.document.Document`) is the page's document: JSON `{"name", "steps"}`, an array of `input`, `log` and
+  page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.session`
+  (`functions.session.Session`) is the page's session: JSON `{"name", "steps"}`, an array of `input`, `log` and
   `result` steps that share the run id as `task_id`. `Runs.start()` adds the input and an empty log, `drive()` appends log
   lines, the question and the human's answer (`kind` log/question/answer) and `finish()` adds the result (`ok` false for a
   failure). After each milestone (sent, question, answer, result) `Runs.milestone()` has the context written in the
@@ -20,18 +20,23 @@ with one result. See README.md for the full description.
   milestone); `monitor.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
   port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
   agent, or a failure: no step, and the run is unaffected. The history also goes forward: `Runs.start()` sends each task
-  with a **brief** (`functions.context.brief(*document.earlier())`: the newest summary plus the last 5 completed
+  with a **brief** (`functions.context.brief(*session.earlier())`: the newest summary plus the last 5 completed
   tasks and their results, capped) in the message metadata (`task.with_brief`/`brief_of`, `Task.brief`, `send_task(brief=)`).
   `LLMAgent` passes `job.task.brief` to `llm.chat(..., brief)`, which puts it in the live system prompt; the task text
-  stays the first message, so the offline stand-in, plain agents and the document's input are unchanged. Sub-agents are
-  not given it (the lead writes their tasks); a new document is a new conversation. Events for a task not in the document (sent before `new()`)
+  stays the first message, so the offline stand-in, plain agents and the session's input are unchanged. Sub-agents are
+  not given it (the lead writes their tasks); a new session is a new conversation. Events for a task not in the session (sent before `new()`)
   are ignored, so there is no generation counter. It is
   saved as `<name>.json` after every change in the work area `works_dir()` (`BOOTAGENTS_WORKS`, relative to the project
   root, default `works/`, git-ignored; names are validated by `clean_name`, never a path); the monitor builds it with a
   store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
-  Routes: `/api/document`, `.md`, `.json`, `POST /api/document/name` (rename) and `POST /api/document/new`. Every agent writes `live` and `model`
+  Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
-  agents' `live` flags. Every monitor route goes
+  agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), four pages (`monitor.PAGES`): Tasks at `/`, Agents at `/agents`, Skills at `/skills` (every role of the catalog with its definition, from `GET /api/skills` = `skills.describe`, and the worker implementations from `GET /api/workers` = `agents.implementations()`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
+  list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
+  script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
+  file type or folder in `webui` needs a line in `pyproject.toml` package-data and `bootagents.spec`. Every monitor route goes
   through `local_only` (Host must be `127.0.0.1:9000`/`localhost:9000`, no foreign Origin, writes must be JSON); keep new
   routes behind it, because the page can start agents' work. `send` is the human's console client for one running agent (result on stdout, logs on stderr, exit codes
   0/1/2); `demo` and `send` share `functions.serve.send_task`, which relays an agent's questions to the human.
@@ -84,6 +89,10 @@ with one result. See README.md for the full description.
   `serve`, `task`, `registry`. New base classes go in `core`, new helpers beside `llm`. Runnables import from here;
   nothing in `functions` imports from `bootagents`, and it is never started directly.
   `functions.tools` imports the sibling `handlers` package lazily (`ensure_loaded`), which is the only upward import.
+- Each worker implementation (the six agent classes) explains itself: `Agent.about` is a text the class sets from
+  `functions.agents.IMPLEMENTATIONS` (one entry per kind: class, what it extends, build, text; nothing imported there, so the
+  monitor can list the sql/web classes without importing them), every agent puts it in its registry entry and the monitor shows it.
+  `tests/test_agents_list.py` checks each entry against the class it names. A new agent type adds its entry and `about = agents.about(kind)`.
 - `functions.agents.AGENTS` is the hardcoded list of every agent role by name with its executable (the runnable,
   `module:Class`); `agents.table()` prints it. `tests/test_agents_list.py` keeps it equal to the skill catalog, so a new
   role goes in both.
@@ -124,7 +133,13 @@ with one result. See README.md for the full description.
   When frozen, `env.ROOT` is the exe's folder (`.env`, `secrets.env`, `works/`). A module that is only named by a string
   (skill `runnable:`, `handlers/` auto-import) is invisible to PyInstaller, so the spec collects whole packages; a new
   top-level package or data file needs a line in `bootagents.spec`. `build/` and `dist/` are git-ignored.
-- `AGENT_INTERFACES.md` documents the agent interfaces (wire protocol, start-up arguments, the plain/llm/loop types, writing a
+  **Linux** (`packaging/linux/`, README "Standalone exe" > "Linux"): PyInstaller cannot cross-compile, so `build.ps1`/`build.sh` run the same spec in a
+  Debian container (`Dockerfile`: build, then unpack on a clean image and run `smoke.sh`, then export only a `tar.gz` of the three
+  folders to `dist-linux/`, git-ignored). Launch code must stay platform-neutral: `Runnable.launcher` builds the sibling exe name from
+  `sys.executable`'s own suffix (`.exe` or none), never a literal `.exe`. `.dockerignore` must keep `.env`, `secrets.env`, `apikeys.txt` and
+  `works` out of the build context (a test checks it). A new top-level package needs a line in the spec as before, and the smoke test
+  is where a missing module on Linux shows up.
+- `AGENT_INTERFACES.md` sessions the agent interfaces (wire protocol, start-up arguments, the plain/llm/loop types, writing a
   new agent, reusing the code in another project). Written by hand: update it when you change `functions.core`, `serve`,
   the skill fields or the task/limits contract.
 - `tests/` holds the pytest suite.
@@ -138,6 +153,10 @@ pip install -e ".[dev]"      # after adding or moving packages, reinstall so the
 pytest                       # offline tests, no API key or network
 bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
 ```
+
+**Do not run the test suite after every change.** Make the change, then wait for the user to tell you to run the tests. The
+full suite takes several minutes and starts real processes. Until asked, run nothing more than a quick import check or
+the one test you need to understand a failure you are looking at. When asked, say what you ran and what it showed.
 
 ## Conventions and gotchas
 
@@ -161,7 +180,8 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
 - Inside a `python -m pkg.mod` process a class's `__module__` is `__main__`; `Runnable.popen` resolves the real name so
   agents can start agents. Run runnables with `-m`, never as plain scripts.
 - The agent registry lives in the temp dir (`%TEMP%\bootagents-registry`, override with `A2A_REGISTRY`). On Windows,
-  `terminate()` skips cleanup hooks, so stale entries can remain; `monitor` removes them.
+  `terminate()` skips cleanup hooks, so stale entries can remain; whoever reads the registry drops entries whose pid is gone,
+  and the monitor also removes ones that stay silent for `GRACE` seconds.
 - Credentials for agents go in `secrets.env` (git-ignored, template `secrets.env.example`), see the Credentials bullet above.
   The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
   to a process through the environment only. Settings (key, `ANTHROPIC_MODEL`, ...) can also come from a git-ignored
@@ -170,6 +190,29 @@ bootagents-demo "request"    # end-to-end run; monitor at http://127.0.0.1:9000
   create a `.env` containing the user's key. `tests/conftest.py` sets `BOOTAGENTS_NO_ENV_FILE=1` so the suite stays
   offline whatever `.env` holds; a new test that needs the file must clear that variable (see `tests/test_env.py`).
 - Dependencies are declared in `pyproject.toml` (there is no requirements.txt). The a2a-sdk must be 1.x.
-- Shell is PowerShell on Windows. Ports used: 9000 (monitor), 9300 (lead), 9400 (dummy), 9500 (context), random free ports for workers.
+- Shell is PowerShell on Windows. **Ports are never picked for an agent** (no port table, no authority): `Runnable.listen()` binds
+  the wanted port (9000 monitor, 9300 lead, 9400 dummy, 9500 context are only preferences, `ports.preferred(name)`, overridable with
+  `BOOTAGENTS_MONITOR_PORT`/`_LEAD_PORT`/`_DUMMY_PORT`/`_CONTEXT_PORT`/`_WEB_PORT` (9600)/`_SQL_PORT` (9700) in `.env`; sub-agents ask for `0`) and falls back
+  to any port the OS gives, keeps that exclusive socket open and hands it to uvicorn (`serve(..., sock=)`, so there is no
+  chosen-then-taken race), and writes the real port to the `--announce` file its parent gave it (`ports.take_option` in
+  `Runnable.main`). A parent uses `spawn_child(cls, *args, budget=)` then `await child_port(proc)`; launchers use
+  `ports.new_announce`/`popen(announce=)`/`ports.wait_announced`. Never `free_port()` in production code (racy; it is for
+  tests). Anything that needs an agent's address reads the registry (`functions.registry.entries()/find(role)`), never a
+  hardcoded port; `bootagents-send` takes a role. Registry entries carry the pid and are pruned when the pid is gone
+  (`ports.pid_alive`, which must never signal: `os.kill` terminates on Windows). `monitor.HOSTS` follows the real port.
+  A test that starts the real server must not assume 9000/9300/9500.
+- **Service id** (`BOOTAGENTS_SERVICE_ID`, `task.service_id()`; README "Settings"): `Task.service_id` is the incoming message's
+  (`service_of`), else the process's environment. `Agent.message(up, text)` is how an agent sends anything about a task (it
+  scrubs and stamps the id; use it, not a bare `new_text_message`), `finish`/the failure path/`requires_input` stamp it, and
+  `LoopAgent.run_child` stamps the tasks and answers sent down (`with_service`). `send_task(service=)` stamps the first task
+  and the human's answers, `consume` returns `service_id`. `Runs` sends under `session.settings["service_id"]`, and
+  `Session.to_json()` is `{"name", "settings": {"service_id"}, "steps"}` (`settings` is re-read on `new()`). A new message
+  type between agents must carry it. `tests/conftest.py` removes the variable so the suite does not depend on it.
+- **Tokens** (`functions.tokens`; README "Tokens"): `llm.chat` returns `Turn.usage` (the API's counts; offline an estimate marked
+  `estimated`), `LLMAgent.work` does `job.ledger.add(self.role, turn.usage)` after each call, `LoopAgent.run_child` merges each
+  sub-agent's reported tokens into `job.ledger`, and `Agent.finish`/the failure path attach `job.ledger.to_dict()` as artifact /
+  message metadata under `tokens.KEY`; `serve.consume` returns it as `r["tokens"]`. `Runs.drive` keeps it on the run and
+  `Session.finish(tokens=)` stores it in the result step (`tokens` field, `### Tokens` in the Markdown); the page shows it
+  under the result. A new agent type that calls a model must add its usage to the ledger.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
   starts it must kill the whole tree (`taskkill /PID <pid> /T /F`, see `tests/test_server.py`).

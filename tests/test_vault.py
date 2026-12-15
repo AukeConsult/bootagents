@@ -192,7 +192,7 @@ class FakeUp:
     """Stands in for the A2A TaskUpdater and records everything sent to the caller."""
     def __init__(self): self.sent = []
     async def update_status(self, state, message=None): self.sent.append(message.parts[0].text)
-    async def add_artifact(self, parts, name=None): self.sent.append(parts[0].text)
+    async def add_artifact(self, parts, name=None, metadata=None): self.sent.append(parts[0].text)
     async def complete(self): pass
     async def requires_input(self, message): self.sent.append(message.parts[0].text)
     async def failed(self, message): self.sent.append(message.parts[0].text)
@@ -264,6 +264,7 @@ def test_a_plain_agents_failure_message_is_scrubbed(vaulted_role, monkeypatch):
         monkeypatch.setattr(agent, "work", boom)
         monkeypatch.setattr("functions.core.agent.parent_id_of", lambda m: None)
         monkeypatch.setattr("functions.core.agent.brief_of", lambda m: "")
+        monkeypatch.setattr("functions.core.agent.service_of", lambda m: "")
         await agent.execute(Ctx(), Events())
         return up
     up = asyncio.run(go())

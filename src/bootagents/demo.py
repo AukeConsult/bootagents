@@ -1,10 +1,10 @@
 """You are the human. Sends one request to the lead; whenever a sub-agent needs input you are asked, and your reply
 goes back to that sub-agent.  bootagents-demo "request"   (answers are read from the terminal)"""
-import asyncio, httpx, time
+import asyncio, time
 from a2a.types import TaskState
-from functions.core.runnable import Runnable
+from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import send_task
-from functions import llm
+from functions import llm, ports, tokens
 from bootagents.lead import Lead
 from bootagents.monitor import Monitor
 
@@ -28,17 +28,17 @@ class Demo(Runnable):
     def run(self): asyncio.run(self.session())
 
     async def session(self):
-        procs = [Monitor.popen(), Lead.popen()]
+        notes = [ports.new_announce(), ports.new_announce()]
+        procs = [Monitor.popen(announce=notes[0]), Lead.popen(announce=notes[1])]
         try:
-            async with httpx.AsyncClient() as h:
-                for _ in range(60):
-                    try: await h.get("http://127.0.0.1:9300/.well-known/agent-card.json"); break
-                    except Exception: await asyncio.sleep(0.2)
-            print(f"mode: {'LIVE Claude' if llm.LIVE else 'OFFLINE stand-in'} | monitor: http://127.0.0.1:9000\nrequest: {self.request}\n", flush=True)
-            r = await send_task("http://127.0.0.1:9300", self.request, on_status=lambda st, t: t and log(t),
+            page, lead = await asyncio.gather(*[ports.wait_announced(n, p) for n, p in zip(notes, procs)])   # the real ports
+            await wait_for_http(f"http://127.0.0.1:{lead}/.well-known/agent-card.json", procs[1])
+            print(f"mode: {'LIVE Claude' if llm.LIVE else 'OFFLINE stand-in'} | monitor: http://127.0.0.1:{page}\nrequest: {self.request}\n", flush=True)
+            r = await send_task(f"http://127.0.0.1:{lead}", self.request, on_status=lambda st, t: t and log(t),
                                 ask=ask_human)
             if r["state"] == TaskState.TASK_STATE_COMPLETED:
                 print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"]))
+                if tokens.describe(r.get("tokens")): print(f"\ntokens: {tokens.describe(r['tokens'])}")
             else:
                 print(f"\n=== FAILED ===\n{r['text']}")
         finally:

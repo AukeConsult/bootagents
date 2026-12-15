@@ -244,12 +244,14 @@ def test_loop_agent_can_delegate_more_than_once_before_answering(monkeypatch):
 def test_start_round_starts_the_runnable_of_each_role(monkeypatch):
     from functions.core import loop_agent
     async def no_wait(*a, **k): pass
+    async def any_port(proc, timeout=30): return 9401
     monkeypatch.setattr(loop_agent, "wait_for_card", no_wait)
+    monkeypatch.setattr(loop_agent, "child_port", any_port)
     started = []
 
     class Real(FakeLoop):
         start_round = LoopAgent.start_round
-        def spawn_child(self, cls, *args, port, budget, credentials=()):
+        def spawn_child(self, cls, *args, port=None, budget, credentials=()):
             started.append((cls, args))
             return type("P", (), {"terminate": lambda s: None, "wait": lambda s, timeout=None: None})()
         async def run_child(self, job, s, port): pass
@@ -276,7 +278,9 @@ def test_an_unimportable_runnable_in_a_skill_is_reported_clearly():
 def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkeypatch):
     from functions.core import loop_agent
     async def no_wait(*a, **k): pass
+    async def any_port(proc, timeout=30): return 9401
     monkeypatch.setattr(loop_agent, "wait_for_card", no_wait)
+    monkeypatch.setattr(loop_agent, "child_port", any_port)
 
     class Proc:
         def terminate(self): pass
@@ -285,7 +289,7 @@ def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkey
     class Real(FakeLoop):                                        # the real start_round, with no processes behind it
         start_round = LoopAgent.start_round
         def __init__(self, *a, **k): super().__init__(*a, **k); self.budgets = []
-        def spawn_child(self, cls, *args, port, budget, credentials=()): self.budgets.append(budget); return Proc()
+        def spawn_child(self, cls, *args, port=None, budget, credentials=()): self.budgets.append(budget); return Proc()
         async def run_child(self, job, s, port): pass
 
     async def go():
@@ -442,7 +446,7 @@ from functions.core.runnable import Runnable
 class Broken(Runnable):
     def run(self): pass
     @classmethod
-    def popen(cls, *a, credentials=None): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
+    def popen(cls, *a, credentials=None, announce=None): return subprocess.Popen([sys.executable, '-c', 'raise SystemExit(1)'])
 class BadLoop(LoopAgent):
     def runnable_for(self, role): return Broken
 class Bad(Worker):

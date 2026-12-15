@@ -1,0 +1,14 @@
+# What the Docker build of the Linux package (packaging/linux/Dockerfile) must never see. The Dockerfile only copies
+# pyproject.toml, README.md, bootagents.spec and src/, but keep the secrets out of the build context altogether.
+.env
+secrets.env
+apikeys.txt
+works
+.venv
+.git
+build
+dist
+dist-linux
+**/__pycache__
+*.egg-info
+tests

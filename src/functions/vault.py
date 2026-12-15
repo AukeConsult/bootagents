@@ -1,7 +1,7 @@
 """Credentials for the agents that need them, kept out of every model query.
 
 A credential has a name (`github_token`) and a value. Only code ever sees the value; an LLM, a task, a log line, the
-document and the registry only ever carry the name. How a value travels:
+session and the registry only ever carry the name. How a value travels:
 
   secrets.env            the human's git-ignored file, one NAME=value per line (BOOTAGENTS_SECRETS names another file)
       |  a top-level agent reads it at startup, and only the names its skill declares (load_file); it is never put into
@@ -16,7 +16,7 @@ document and the registry only ever carry the name. How a value travels:
 
 Defence in depth: scrub() replaces any held value in text with `[secret:name]`, and runs on tool results, errors, log
 lines, answers and failure messages, so a value a tool returned by mistake still never reaches the model, the caller or the
-document. It catches the value as is (and JSON-escaped), not a transformed copy, so a tool must not return a secret at all.
+session. It catches the value as is (and JSON-escaped), not a transformed copy, so a tool must not return a secret at all.
 A missing credential is an error that names it (never asked of the human through the model: an answer goes into the
 conversation). Values shorter than MIN_SCRUB characters are not scrubbed, as they would mangle ordinary text."""
 import contextlib

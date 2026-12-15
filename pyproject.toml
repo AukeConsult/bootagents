@@ -38,6 +38,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 skills = ["*.md"]
+webui = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

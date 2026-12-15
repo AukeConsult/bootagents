@@ -23,3 +23,28 @@ def test_table_has_one_line_per_agent():
     lines = agents.table().splitlines()
     assert len(lines) == len(agents.AGENTS)
     assert lines[0].split() == ["lead", "bootagents.lead:Lead"]
+
+
+# ---------------------------------------------------------------- the worker implementations explain themselves
+
+def test_every_kind_has_one_implementation_with_a_text():
+    assert list(agents.IMPLEMENTATIONS) == list(skills.KINDS)
+    for kind, i in agents.IMPLEMENTATIONS.items():
+        assert len(i["about"].split()) > 25 and agents.about(kind) == i["about"], kind
+
+
+def test_each_implementation_names_the_class_that_really_runs_and_that_class_carries_the_same_text():
+    from functions.core.runnable import resolve_runnable
+    for i in agents.implementations():
+        host = resolve_runnable(i["runnable"])
+        cls = host.agent_class(i["kind"])                       # the class a process for this kind really becomes
+        assert f"{cls.__module__}:{cls.__name__}" == i["cls"], i["kind"]
+        assert cls.__bases__[0].__name__ == i["base"], i["kind"]
+        assert cls.about == i["about"], i["kind"]               # the class says it itself (and so does its registry entry)
+        assert i["build"] == (host.executable or "bootagents"), i["kind"]
+
+
+def test_the_implementations_list_the_roles_of_each_kind():
+    by_kind = {i["kind"]: i["roles"] for i in agents.implementations()}
+    assert sorted(r for roles in by_kind.values() for r in roles) == sorted(skills.names())
+    assert "word_counter" in by_kind["plain"] and "lead" in by_kind["loop"] and "contact_book" in by_kind["sql"]

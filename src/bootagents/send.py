@@ -1,13 +1,16 @@
 """Send one task to a running agent and print its result: you are the human, from the console.
 
-    bootagents-send <port|url> "task text"      the agent must already be running (bootagents-dummy, -lead, -worker ...)
+    bootagents-send <port|url|role> "task text"   the agent must already be running (bootagents-dummy, -lead, -worker ...)
+                                                  a role (lead, dummy, ...) is looked up in the registry: agents may not be on
+                                                  their usual port, because a taken port is replaced by a free one
     "task text" | bootagents-send 9400          the task can also come from stdin
 
 The agent's log lines go to stderr (hide them with -q), so stdout holds only the result and can be piped. If the agent
-asks a question, it is printed to stderr and the answer is read from stdin. Exit code: 0 completed, 1 the task failed,
-2 no agent answering."""
+asks a question, it is printed to stderr and the answer is read from stdin. A last line "tokens: ..." (stderr) says what the
+task cost, sub-agents included. Exit code: 0 completed, 1 the task failed, 2 no agent answering."""
 import argparse, asyncio, httpx, sys, time
 from a2a.types import TaskState
+from functions import registry, tokens
 from functions.core.runnable import Runnable
 from functions.serve import send_task
 
@@ -24,13 +27,17 @@ class Send(Runnable):
     @classmethod
     def from_argv(cls, argv):
         p = argparse.ArgumentParser(prog="bootagents-send", description="Send one task to a running agent.")
-        p.add_argument("target", help="the agent's port (for example 9400) or its URL")
+        p.add_argument("target", help="the agent's port (for example 9400), its URL, or its role (for example lead)")
         p.add_argument("task", nargs="*", help="the task text; leave out (or give -) to read it from stdin")
         p.add_argument("-q", "--quiet", action="store_true", help="do not show the agent's log lines")
         a = p.parse_args(argv)
         if "://" in a.target: url = a.target.rstrip("/")
         elif a.target.isdigit(): url = f"http://127.0.0.1:{a.target}"
-        else: p.error(f"target must be a port number or a URL, not {a.target!r}")
+        else:
+            found = registry.find(a.target)
+            if not found: p.error(f"no running agent with the role {a.target!r}; give a port number or a URL")
+            if len(found) > 1: p.error(f"several agents run {a.target!r}, on ports {', '.join(str(d['port']) for d in found)}: give one")
+            url = f"http://127.0.0.1:{found[0]['port']}"
         task = " ".join(a.task) if a.task and a.task != ["-"] else sys.stdin.read()
         task = task.lstrip("﻿").strip()                  # PowerShell puts a byte-order mark in front of piped text
         if not task: p.error("no task given")
@@ -54,10 +61,13 @@ class Send(Runnable):
             try: return (await asyncio.to_thread(input, "  your answer> ")).strip() or "no preference"
             except EOFError: return "no preference"
         r = await send_task(self.url, self.task, on_status=on_status, ask=ask)
+        cost = tokens.describe(r.get("tokens"))                  # what the task cost, sub-agents included; nothing if no model ran
         if r["state"] == TaskState.TASK_STATE_COMPLETED:
             print("\n".join(r["artifacts"]) or r["text"], flush=True)
+            if cost: err(f"tokens: {cost}")
             return 0
         err(f"FAILED: {r['text'] or r['state']}")
+        if cost: err(f"tokens: {cost}")
         return 1
 
 

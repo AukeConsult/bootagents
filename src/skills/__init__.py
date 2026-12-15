@@ -244,6 +244,28 @@ def input_hint(s: Skill) -> str:
     return f"{s.input} Format: {handler_format(s)}." if s.kind == "plain" else s.input
 
 
+def describe(s: Skill) -> dict:
+    """A role as plain JSON-able data (for the monitor's Skills page): the facts _role_section writes as markdown. Never a
+    credential value, only the names."""
+    from functions import tools
+    tools.ensure_loaded()
+    d = {"name": s.name, "description": s.description, "kind": s.kind, "kind_label": KIND_LABEL[s.kind],
+         "runnable": s.runnable, "spawnable": s.spawnable, "input": input_hint(s), "output": s.output,
+         "use_when": s.use_when, "avoid_when": s.avoid_when, "asks_user": s.asks_user, "instructions": s.instructions,
+         "handler": s.handler, "credentials": list(credentials_of(s)),
+         "tools": [{"name": n, "description": tools.get(n).description} for n in s.tools]}
+    if s.kind == "repeat":
+        d.update(worker=s.worker, check=s.check, max_rounds=s.max_rounds)
+    if s.kind == "web":
+        d.update(sites=list(s.sites), search=s.search, max_requests=s.max_requests)
+    if s.kind == "sql":
+        d.update(database=s.database, tables=[
+            {"name": t.name, "description": t.description, "allow": list(t.allow),
+             "columns": [{"name": c.name, "type": c.type, "key": c.key, "required": c.required} for c in t.columns]}
+            for t in s.tables])
+    return d
+
+
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 

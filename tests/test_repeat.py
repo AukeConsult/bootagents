@@ -146,7 +146,9 @@ def test_a_question_from_a_sub_agent_pauses_and_the_task_resumes_where_it_stoppe
 def test_a_leaf_round_costs_one_agent_each_and_hands_down_none(catalog, monkeypatch):
     agent, seen = RepeatAgent("r_llm", 9400), []
     async def nothing(*a, **k): pass
-    monkeypatch.setattr(agent, "spawn_child", lambda cls, *a, port, budget, credentials=(): seen.append(budget) or object())
+    async def any_port(proc, timeout=30): return 9401
+    monkeypatch.setattr(agent, "spawn_child", lambda cls, *a, budget, port=None, credentials=(): seen.append(budget) or object())
+    monkeypatch.setattr("functions.core.loop_agent.child_port", any_port)
     monkeypatch.setattr("functions.core.loop_agent.wait_for_card", nothing)
     monkeypatch.setattr(agent, "run_child", nothing)
     job = job_for("r_llm", budget=12)

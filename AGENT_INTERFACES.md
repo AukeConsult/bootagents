@@ -56,6 +56,7 @@ A task is a text message from the user role. Optional metadata keys on the messa
 | metadata key | meaning |
 |---|---|
 | `parent_task` | the caller's own task id, when the caller is an agent (shown in the agent's first log line) |
+| `service_id` | the service this task belongs to (`BOOTAGENTS_SERVICE_ID`: 1 to 64 of letters, digits and `. _ : @ / -`, otherwise ignored). The agent keeps it as `job.task.service_id` (the message's, else its own environment's) and stamps it on **every** message it sends about the task: log lines, questions, the result artifact's metadata and the failure message, and on the tasks and answers it sends to sub-agents. `send_task(..., service=)` sets it; `r["service_id"]` is the one the answer carried. |
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
 
 The agent itself is started with the rest of the task's context (role, depth, budget); see section 3.
@@ -70,6 +71,15 @@ The response is a stream. Only the states below are used:
 | `INPUT_REQUIRED` | the agent (or one of its sub-agents) needs the human | the question; for a sub-agent's question it starts `[role] asks: ` |
 | `COMPLETED` | finished | no status text: the result is an **artifact** named `"<role> result"` with one text part. The last `WORKING` line before it is `[role] finished`. |
 | `FAILED` | any exception, a bad input, a step cap, a sub-agent failure | `"<role> failed: <repr of the error>"` |
+
+**Tokens.** Every terminal answer says what the task cost: the artifact's `metadata` (COMPLETED) or the failure message's
+`metadata` (FAILED) holds `{"tokens": {"input", "output", "total", "calls", "by_role": {role: {input, output, total, calls}},
+"estimated"?}}`. It is the whole tree: an agent's own model calls plus what each sub-agent reported (which already includes
+its own sub-agents), so a loop agent's answer is the cost of the request. A plain agent reports zeros. `estimated` is present
+and true when any call was counted by the offline stand-in (about 4 characters a token) rather than by the API. Live input
+counts include prompt-cache writes and reads. A new agent type gets this by calling `job.ledger.add(role, turn.usage)` after
+each model call; `Agent.finish` and the failure path attach it. `functions.tokens` has the types (`Tokens`, `Ledger`) and
+`describe()` for a one-line form. A client reads it as `r["tokens"]` from `send_task()`/`consume()` (None if absent).
 
 To **answer a question**, send a new message with the same `task_id` and `context_id` the question came with. The agent
 resumes where it stopped. A task that is cancelled (`cancel`) drops its state and stops its sub-agents.
@@ -90,7 +100,7 @@ async def ask_human(question: str) -> str:
 r = await send_task("http://127.0.0.1:9300", "Compare SQLite and DuckDB",
                     on_status=lambda state, text: text and print(text),
                     ask=ask_human)               # without ask=, a question ends the call (r["state"] is INPUT_REQUIRED)
-# r = {"state", "task_id", "context_id", "text", "artifacts": [result text, ...]}
+# r = {"state", "task_id", "context_id", "text", "artifacts": [result text, ...], "tokens": {...} or None}
 if r["state"] == TaskState.TASK_STATE_COMPLETED:
     print("\n".join(r["artifacts"]))
 ```
@@ -105,11 +115,13 @@ While an agent runs it writes `<registry>/<port>.json` (the registry is `%TEMP%\
 and removes it on exit. The monitor uses these to list agents; you can too.
 
 ```json
-{"name": "researcher", "port": 51234, "pid": 4321, "role": "researcher", "kind": "llm", "depth": 1,
- "parent_port": 9300, "live": false, "model": null, "credentials": []}
+{"name": "researcher", "port": 51234, "pid": 4321, "role": "researcher", "kind": "llm", "about": "Holds a conversation with the model. ...",
+ "depth": 1, "parent_port": 9300, "live": false, "model": null, "credentials": []}
 ```
 
-`credentials` holds names only, never values. `live` is true when an API key is set (the agent calls the real model).
+The `port` is the one the agent really got from the OS (there is no port table: two entries never share a port), and `pid` lets
+a reader drop the entry of a process that is gone (`functions.registry.entries()` does, `registry.find(role)` looks agents up by
+role; `bootagents-send lead "task"` uses it). `about` is the text the agent's class uses to explain itself (`Agent.about`, from `functions.agents.IMPLEMENTATIONS`; a new agent type sets its own). `credentials` holds names only, never values. `live` is true when an API key is set (the agent calls the real model).
 
 ## 3. Starting an agent (the process interface)
 
@@ -121,7 +133,8 @@ bootagents.exe worker <role> <port> ...            (the PyInstaller build; see R
 | argument | meaning | default |
 |---|---|---|
 | `role` | the skill to run under (`skills.get(role)`; an unknown role falls back to `generalist`, `researcher_2` maps to `researcher`) | none, or the class's `default_role` |
-| `port` | the port to serve on | none, or the class's `default_port` |
+| `port` | the port it would like (`0`: any). If it is taken the agent listens on a free one instead, logs it, and announces the real port: see below | none, or the class's `default_port` |
+| `--announce` | a file to write the real port into once listening; a parent starts a child with this and waits for the file | none |
 | `--depth` | 0 for the root; one more per level | 0 |
 | `--budget` | how many more sub-agents this agent and its descendants may start | `MAX_AGENTS` (12) |
 | `--parent-port` | the port of the agent that started this one | none |
@@ -129,6 +142,16 @@ bootagents.exe worker <role> <port> ...            (the PyInstaller build; see R
 
 Every runnable is started the same way (`MyClass.popen(*args)` runs `python -m <module> <args>`), so one process can
 start another from anywhere.
+
+**Ports.** Nothing chooses a port for an agent. `Runnable.listen()` (called by `Agent.run` and the monitor) opens the
+listening socket itself, on the wanted port if it is free and on any free port the OS gives otherwise, keeps it open (it is
+handed to the web server already listening, so the port cannot be taken in between) and writes the real number to the
+`--announce` file if there is one. A parent starts a child with `spawn_child(cls, *args, budget=...)` (no port), then
+`await child_port(proc)` is the number; a child that dies first makes that wait fail at once. A launcher that starts
+top-level runnables does the same with `ports.new_announce()`, `Runnable.popen(..., announce=path)` and `ports.wait_announced`.
+The fixed ports (9000, 9300, 9400, 9500) are preferences: `ports.preferred(name)` gives the standard one, or the value of
+`BOOTAGENTS_MONITOR_PORT` / `_LEAD_PORT` / `_DUMMY_PORT` / `_CONTEXT_PORT` / `_WEB_PORT` (9600) / `_SQL_PORT` (9700) from the environment or `.env`; a runnable's
+`default_port` is set from it. See `functions/ports.py`.
 
 **Lifetime.** A top-level agent (no `--parent-port`) stays up until stopped. A child checks its parent's `/status` every
 2 seconds and exits after 3 misses, so a crashed parent leaves no orphans. A parent ends its children with
@@ -505,7 +528,7 @@ from functions.core.agent import Agent, Done, Pause
 
 class MyAgent(Agent):
     async def work(self, job, up):
-        # job.task: Task(id, text, role, depth, budget, parent_id, brief)
+        # job.task: Task(id, text, role, depth, budget, parent_id, brief, service_id)
         # up: where status updates go; use `await self.say(up, "doing X")` to log a line to the caller
         ...
         return Done("the result")                        # finish
