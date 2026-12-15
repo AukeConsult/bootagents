@@ -6,7 +6,7 @@ from this code. It describes what the code does today; the source is the referen
 [SKILLS.md](SKILLS.md) is a different document: the generated catalog of roles for a planning LLM.
 
 Contents: [1. What an agent is](#1-what-an-agent-is) · [2. Talking to any agent](#2-talking-to-any-agent-the-wire-interface) ·
-[3. Starting an agent](#3-starting-an-agent-the-process-interface) · [4. The three agent types](#4-the-three-agent-types) ·
+[3. Starting an agent](#3-starting-an-agent-the-process-interface) · [4. The six agent types](#4-the-six-agent-types) ·
 [5. Special agents](#5-special-agents-lead-dummy-context) · [6. Writing a new agent type](#6-writing-a-new-agent-type) ·
 [7. Reusing this in another project](#7-reusing-this-in-another-project)
 
@@ -18,7 +18,8 @@ An agent is one OS process that serves the [A2A protocol](https://a2a-protocol.o
 1. **Intake**: a caller (the human, or another agent) sends a task as a text message.
 2. **Run**: the agent works and streams log lines back. It may stop to ask the human a question, and carries on once it
    has the answer.
-3. **Spawn** (loop agents only): it starts sub-agents, relays their logs and questions upward and waits for their results.
+3. **Spawn** (loop and repeat agents only): it starts sub-agents, relays their logs and questions upward and waits for
+   their results.
 4. **Finish**: it returns exactly one result (or one failure), then stops the sub-agents it started.
 
 What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *does* is decided by its **type**
@@ -29,6 +30,9 @@ What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *
 | `plain` | `PlainAgent` | no | runs one registered Python function on the task text and returns its output |
 | `llm` | `LLMAgent` | yes | a model conversation with tools until the model answers |
 | `loop` | `LoopAgent(LLMAgent)` | yes | the same, plus a `spawn_subagents` tool that starts child agents |
+| `repeat` | `RepeatAgent(LoopAgent)` | no | runs a worker role, then a checker role, round after round until the checker says done |
+| `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with tools generated from the database tables the skill describes |
+| `web` | `WebAgent(LLMAgent)` | yes | the same conversation as `llm`, with read-only tools to read web pages and (if the skill allows) search the web |
 
 Every agent process runs the same code (`Agent`); the types differ only in `work()`.
 
@@ -70,7 +74,7 @@ The response is a stream. Only the states below are used:
 To **answer a question**, send a new message with the same `task_id` and `context_id` the question came with. The agent
 resumes where it stopped. A task that is cancelled (`cancel`) drops its state and stops its sub-agents.
 
-A result and every log line, question and failure are scrubbed of credential values the process holds (section 4.4).
+A result and every log line, question and failure are scrubbed of credential values the process holds (section 4.7).
 
 ### As a client in Python
 
@@ -121,7 +125,7 @@ bootagents.exe worker <role> <port> ...            (the PyInstaller build; see R
 | `--depth` | 0 for the root; one more per level | 0 |
 | `--budget` | how many more sub-agents this agent and its descendants may start | `MAX_AGENTS` (12) |
 | `--parent-port` | the port of the agent that started this one | none |
-| `--secrets-stdin` | credentials arrive as JSON on stdin (see 4.4); added by a parent, never by hand | off |
+| `--secrets-stdin` | credentials arrive as JSON on stdin (see 4.7); added by a parent, never by hand | off |
 
 Every runnable is started the same way (`MyClass.popen(*args)` runs `python -m <module> <args>`), so one process can
 start another from anywhere.
@@ -130,10 +134,19 @@ start another from anywhere.
 2 seconds and exits after 3 misses, so a crashed parent leaves no orphans. A parent ends its children with
 `terminate()` when the round or the task is over.
 
+**Separate executables.** The `sql` and `web` types run in their own PyInstaller builds (`bootagents-sql`, `bootagents-web`; the
+web one will hold a browser, which is very large). A runnable opts in with `executable = "bootagents-web"`; when frozen,
+`Runnable.popen` then starts `<dist>/bootagents-web/bootagents-web.exe -m <module> <args>` (a sibling of the main build's folder)
+instead of itself, with `BOOTAGENTS_HOME` set so `.env`, `secrets.env` and `works/` are the main build's. A missing exe raises an error
+naming it. Credentials still go on the child's stdin. From source the attribute does nothing. A skill whose kind is `sql` or
+`web` must name the matching runnable (`skills.KIND_RUNNABLE`), so a loop agent starting the role gets the right exe.
+To put another kind in its own build: subclass `Worker` with `kinds` and `executable`, add it to `skills.KIND_RUNNABLE` and a
+`build(...)` line in `bootagents.spec`.
+
 **Limits** (`functions.task`): `MAX_DEPTH = 2` (an agent at depth 2 cannot spawn), `MAX_CHILDREN = 4` per spawn call,
 `MAX_AGENTS = 12` for a whole request (the budget is split down the tree).
 
-## 4. The three agent types
+## 4. The six agent types
 
 ### 4.1 Plain agent (`kind: plain`): no LLM
 
@@ -279,14 +292,186 @@ An LLM agent that can also delegate. It has everything in 4.2 (but `max_steps = 
 A loop agent is the right choice for the root of a request. For a sub-agent, prefer `llm` or `plain`: delegation costs a
 process per child and counts against the budget.
 
-### 4.4 Credentials (all types)
+### 4.4 Repeat agent (`kind: repeat`): do it until a condition is met
+
+No LLM of its own. It runs the same task again and again, each round as two sub-agents, until a checker says it is done.
+The skill names the roles and the limit:
+
+```markdown
+---
+name: refine
+runnable: bootagents.worker:Worker
+input: plain text: what to write, and what makes it good enough.
+output: plain text: the final version, which the checker accepted.
+kind: repeat
+worker: writer          # the role that does the task each round
+check: done_check       # the role that says whether it is done
+max_rounds: 3           # optional: default 3, at most 10 (functions.task.MAX_ROUNDS)
+description: ...
+use_when: ...
+avoid_when: ...
+asks_user: only if its writer asks.
+---
+Notes for people reading the skill; a repeat agent has no model prompt.
+```
+
+`worker` and `check` must be roles of the catalog and must not themselves be repeat roles (the catalog fails to load
+otherwise).
+
+**One round:**
+1. The **worker** is started with the task. From round 2, an `llm` or `loop` worker gets the task text followed by its
+   previous result and the checker's feedback ("This is attempt 2. Your previous attempt was: ... It is not done yet: ...
+   Improve on it"). A `plain` worker always gets the task text unchanged, so a plain worker can poll something.
+2. The **checker** is started with the JSON text `{"task": <the original task>, "result": <the worker's result>,
+   "round": <n>}`. A `plain` checker is sent only the fields its handler's schema declares (so `json_valid` takes just
+   `result`); an `llm` checker gets all three and its skill says what to do with them.
+3. The checker's result is read as a verdict: a JSON object `{"done": true|false, "feedback": "..."}`, or text, where
+   text starting with `DONE` (any case, as a whole word) means done and anything else is not done and is itself the
+   feedback. Only a real JSON `true` counts.
+
+**Ending.** Done: the result of the whole agent is the worker's latest result. Not done after `max_rounds` rounds: the
+task **fails** with `the condition was not met after N rounds; the last result was: ...`. A sub-agent that fails (or
+cannot start) fails the task. A question from the worker or checker is relayed to the human like any sub-agent's, and the
+task resumes in the same round.
+
+**Cost and limits.** The worker and the checker are leaves: they cannot start sub-agents, and each takes one agent of the
+budget (so a round costs two, and a repeat agent cannot run at `MAX_DEPTH`). They are started as processes like a loop
+agent's children, one after the other, a fresh process per attempt.
+
+**The condition is a role.** For an exact test write a plain checker:
+
+```python
+# src/handlers/checks.py
+@tool("json_valid", "Say whether a text is valid JSON; if not, say what is wrong with it.",
+      {"type": "object", "properties": {"result": {"type": "string"}}, "required": ["result"]})
+def json_valid(result):
+    try: json.loads(result)
+    except ValueError as e: return {"done": False, "feedback": f"not valid JSON ({e})"}
+    return {"done": True, "feedback": ""}
+```
+
+with a skill `json_check.md` (`kind: plain`, `handler: handlers.checks:json_valid`). For a judgement write an `llm` role
+whose instructions tell the model to return `{"done": ..., "feedback": ...}` and nothing else (`done_check`). A plain
+checker must name its schema fields among `task`, `result` and `round`.
+
+The shipped examples are `refine` (writer until done_check approves), `done_check` and `json_check`. Offline, an `llm`
+checker never says done, so `refine` fails after its rounds; `json_check` passes as soon as the text is JSON.
+
+**To make one:** a skill file as above, nothing else. To change how rounds work, subclass `RepeatAgent` (`worker_task`,
+`check_task`) and return it from `Worker.agent_class`.
+
+### 4.5 SQL agent (`kind: sql`): a database described in the skill
+
+An LLM agent (everything in 4.2: the conversation, `ask_user`, `max_steps = 6`, error results the model can recover from)
+whose tools are **generated from the tables the skill describes**. The model never writes SQL: it fills in the typed fields
+of a tool, so the agent can do exactly what the description allows and nothing else.
+
+```markdown
+---
+name: contact_book
+runnable: bootagents.worker:Worker
+input: plain text: who to look up, add or change, with the details to store.
+output: plain text: what was found, added or changed, naming the contact and its id.
+kind: sql
+database: contacts.db            # a SQLite file name; the file is kept in the work area (works/) and created if missing
+description: ...
+use_when: ...
+avoid_when: ...
+asks_user: only if it is unclear which contact is meant.
+---
+You keep the contact book. Use your tools; never invent a contact. (The instructions the model reads.)
+
+## Tables
+
+### contacts
+People we know. One row per person.
+Allow: find, add, update
+
+- name (text, required): the person's full name
+- email (text): email address
+- phone (text): phone number, in any format
+```
+
+**The `## Tables` section** (in the body, so the model reads it too; the catalog is checked when it loads):
+- `### <table>`, then the table's description lines, then an optional `Allow:` line, then one bullet per column.
+- A column is `- name (type[, flags]): description`. Types: `text`, `integer`, `number` (SQLite TEXT, INTEGER, REAL). Flags:
+  `required` (NOT NULL; the tool requires it) and `key`.
+- Table and column names are lower case letters, digits and underscores, starting with a letter; `limit`, `search` and
+  `rowid` are taken.
+- The **key** is how `update` and `delete` pick a row: the column flagged `key` (text or integer; one at most), or else an
+  integer `id` that the database numbers, added for you (so do not declare a column called `id` without flagging it).
+- `Allow:` lists `find`, `add`, `update`, `delete`. **The default is `find`: writes are opt-in.**
+
+**The tools** for each table and allowed operation (an operation that is not allowed has no tool, so the model cannot name it):
+
+| tool | input | returns |
+|---|---|---|
+| `<t>_find` | any columns to match exactly, `search` (text in any text column, case-insensitive, `%` and `_` are literal), `limit` (default 20, at most 100) | a JSON list of rows, ordered by the key |
+| `<t>_add` | the columns (required ones are required; the key too, if it is declared text) | the new row |
+| `<t>_update` | the key, and the columns to change (at least one) | the changed row |
+| `<t>_delete` | the key | `{"deleted": <key>}` |
+
+A failed call (a missing row, a duplicate key, bad input) comes back to the model as an error result with the reason, so it can
+try again; nothing reaches the database before the input has passed the schema check (`unknown field`, wrong type, missing
+required field). Values cannot be set to NULL, only to a value, and an update cannot change the key.
+
+**What keeps it safe** (`functions/sql.py`): names come only from the description and are quoted; values are bound parameters;
+the generic tool runner validates input against each tool's schema and times calls out (30 s); there is no tool that takes SQL.
+Keep it that way when extending it. SQLite only (the Python standard library); another database would need a driver and
+changes to the quoting and placeholders.
+
+**The database.** `database` is a plain file name (no folders) in the work area (`BOOTAGENTS_WORKS`, default `works/`). The tables
+are created if missing; an existing table is used as it is, and a described column that the table lacks is an error, so a
+description and a database that disagree are found at once. Each call opens its own connection, so several agents can share
+a file.
+
+**To make one:** a skill file as above, nothing else. To change what the tools are, subclass `SQLAgent` and override
+`sql_tools`, or call `functions.sql.make_tools(path, tables)` from your own code.
+
+### 4.6 Web agent (`kind: web`): read pages and search the web
+
+An LLM agent (everything in 4.2: the conversation, `ask_user`, error results the model can recover from, but `max_steps = 10`)
+whose tools read the web. It is **read-only**: no logins, no forms, no JavaScript, no cookies. The skill sets the limits:
+
+```text
+kind: web
+runnable: bootagents.web_worker:WebWorker   # required: web roles run in their own executable (see below)
+sites: docs.python.org, example.com         # domains it may read (subdomains included), or `*` for any public site
+search: brave                               # optional: a search provider; adds web_search and the credential brave_api_key
+max_requests: 10                            # 1 to 50; searches and page reads in one task (default 10)
+```
+
+| tool | arguments | returns |
+|---|---|---|
+| `web_fetch` | `url`, optional `start`, `max_chars` (default 6000, at most 20000) | `url` (after redirects), `status`, `title`, `text` (a piece), `length`, `next_start` (null at the end), `links` (first piece only) |
+| `web_tables` | `url` | the page's tables, each a list of rows of cell text (at most 10 tables of 100 rows) |
+| `web_search` | `query` (at most 600 characters), optional `count` (default 5, at most 10) | hits with `title`, `url`, `snippet` (Brave Search API; HTML in snippets is stripped) |
+
+Every result carries a `warning` that the content is untrusted data from the internet. Guarantees that are in the code
+(`functions/web.py`), not in the prompt: only http and https; no user name or password in an address; a host is refused
+unless **every** address it resolves to is a public internet address, checked again at each of at most 5 redirects (agents here
+listen on `127.0.0.1` with no password, so a fetch of `http://127.0.0.1:9000/...` would otherwise let a web page drive them;
+DNS rebinding between the lookup and the connection is a known gap); the `sites` list on every request and redirect;
+robots.txt obeyed (unreadable because of a server error: the site is not read); 10 s, 2 MB, one request per second per host;
+`max_requests` per task. A `web_search` query leaves the machine, so the skill body must tell the model to keep private
+information out of it.
+
+**Its own executable.** The web agent (and, later, a browser) lives in the `bootagents-web` build. A web skill must name
+`runnable: bootagents.web_worker:WebWorker` (the parser checks it), and `WebWorker` is `Worker` with `kinds = ("web",)` and
+`executable = "bootagents-web"`; see "Separate executables" in 3 for how that is started. The plain `Worker` refuses a web role.
+
+**To make one:** a skill file as above and nothing else. To change the tools, subclass `WebAgent` and override `web_tools`,
+or call `functions.web.make_tools(fetcher, search)` from your own code.
+
+### 4.7 Credentials (all types)
 
 A secret must never reach a model, a task, a log or a result. Values live in `secrets.env` (git-ignored; template
 `secrets.env.example`), never in `.env` or `os.environ` (children inherit those).
 
 - A skill (`credentials: github_token`) or `@tool("name", ..., credentials=["github_token"])` **declares names**.
-- A top-level agent loads the names it needs from `secrets.env`. A loop agent hands each child only the names that child's
-  role declares, on the child's stdin (`--secrets-stdin`), never the command line or environment.
+- A top-level agent loads the names it needs from `secrets.env`. A loop or repeat agent hands each child only the names
+  that child's role declares, on the child's stdin (`--secrets-stdin`), never the command line or environment. A repeat
+  role holds what its worker and checker roles declare, so it can pass them on.
 - A tool reads a value with `vault.get("github_token")`, which works only inside a tool that declared it.
 - Everything an agent sends out (log lines, question, result, failure, the report to the model) is scrubbed of every value
   it holds.
@@ -296,7 +481,7 @@ A secret must never reach a model, a task, a log or a result. Values live in `se
 
 ## 5. Special agents (lead, dummy, context)
 
-These are not new types; they are the three types with fixed ports.
+These are not new types; they are three of the types with fixed ports.
 
 | role | runnable | type | port | notes |
 |---|---|---|---|---|
@@ -305,7 +490,8 @@ These are not new types; they are the three types with fixed ports.
 | `context` | `bootagents.context:Context` | llm, `can_ask = False` | 9500 | writes the running summary of a task for the monitor page; `spawnable: no`. |
 
 `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns a `PlainAgent`,
-`LLMAgent` or `LoopAgent`. To fix a role and port, subclass `Worker` and set `default_role` and `default_port`
+`LLMAgent`, `LoopAgent`, `RepeatAgent`, `SQLAgent` or `WebAgent` (the last two only in `SQLWorker` and `WebWorker`, which are `Worker` with a
+narrower `kinds`). To fix a role and port, subclass `Worker` and set `default_role` and `default_port`
 (`Lead` is five lines). To fix the class too, override `agent_class(kind)` (as `Context` does). Do not add agent logic to
 `Worker`; put it in a class in `functions/core`.
 

@@ -6,7 +6,7 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `dummy`, `context`, `send`, `monitor`, `server`, `demo`. Each
+- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `web_worker`, `sql_worker`, `dummy`, `context`, `send`, `monitor`, `server`, `demo`. Each
   can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` + `context` and stays up; `monitor` is the web page (port 9000)
   with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
@@ -39,11 +39,27 @@ with one result. See README.md for the full description.
   standalone agent of a fixed type, which skips the `Worker` factory. It is also spawnable, as the example of a role whose
   skill names a runnable other than `Worker`.
 - `functions.core.agent.Agent` implements the A2A lifecycle (`execute` -> `drive` -> `work` -> `finish`), with `Job`,
-  `Done`, `Pause` and `Result`. The three agent types are base classes in their own modules and only differ in `work()`:
+  `Done`, `Pause` and `Result`. The six agent types are base classes in their own modules and only differ in `work()`:
   `core.plain_agent.PlainAgent` (no LLM; runs the skill's `handler` function), `core.llm_agent.LLMAgent` (tool loop with
   `llm.chat`, capped by `max_steps`) and `core.loop_agent.LoopAgent(LLMAgent)` (adds the `spawn_subagents` tool; a spawn
   call is a "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the
-  tool result). A new type is a new `Agent` subclass in its own module there.
+  tool result), and `core.repeat_agent.RepeatAgent(LoopAgent)` (no LLM of its own: rounds of the skill's `worker` role then its
+  `check` role as leaf sub-agents, via `LoopAgent.start_round(leaf=True)`/`collect`, until the checker's verdict is done, else
+  a failure after `max_rounds`; its round state lives in `Job.round/phase/last/feedback`). `core.sql_agent.SQLAgent(LLMAgent)`
+  offers the tools `functions.sql.make_tools` generates from the `## Tables` section of its skill's body (`kind: sql`,
+  `database: <file in works/>`): one typed, parameterised tool per table and `Allow:`ed operation, so an LLM never writes SQL
+  (identifiers only from the description, values bound, schema-validated by `tools.run`; keep it that way when extending it, and
+  keep writes opt-in). `core.web_agent.WebAgent(LLMAgent)` (`kind: web`; skill fields `sites`, `search`, `max_requests`) offers
+  the read-only tools `functions.web.make_tools` builds: `web_fetch`, `web_tables` and, with `search: brave`, `web_search`. All
+  requests go through `web.Fetcher`, which is the security boundary and must stay so: public addresses only (every address a host
+  resolves to, re-checked on each redirect: all agents listen unauthenticated on 127.0.0.1, so a web agent that could fetch
+  loopback would let a page drive them; there is deliberately no switch for it), the `sites` list, robots.txt, size/time/rate
+  limits, and `job.requests` against `max_requests`. Page text is untrusted: keep the `warning` on results and keep web agents
+  without any tool that writes. The search key is a credential (`brave_api_key`). **`sql` and `web` roles run in their own
+  executables**: their skill's `runnable` must be `bootagents.sql_worker:SQLWorker` / `bootagents.web_worker:WebWorker`
+  (`skills.KIND_RUNNABLE`, enforced by the parser), `Worker.kinds` says which kinds a runnable hosts and `Worker.agent_class`
+  imports the classes lazily, so the main build never imports `core.web_agent`/`core.sql_agent` (a test checks it). A new type
+  is a new `Agent` subclass in its own module there, plus an entry in `Worker.agent_class` and `skills.KINDS`.
   `work()` returns `Done(text)` or `Pause(text, who)`; a Pause is how a question to the human suspends the task, and
   `deliver_answer` resumes it (the job keeps the whole LLM message history, queue of pending calls, and spawn state).
 - `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
@@ -74,8 +90,8 @@ with one result. See README.md for the full description.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
   avoid_when, asks_user, `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
   to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
-  `output` names every field its handler returns); optional `kind: plain|llm|loop`, `handler` (plain), `tools`
-  (llm/loop), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
+  `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql`, `database` (sql; the tables are described in the body), `handler` (plain), `tools`
+  (llm/loop), `worker`/`check`/`max_rounds` (repeat; `skills.load` checks both roles exist and are not repeat roles), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
   (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
   hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead`, `dummy` and `context` have their own. A loop
   agent's prompt lists only the spawnable roles, with their kinds and runnables. Add a role by adding
@@ -96,7 +112,11 @@ with one result. See README.md for the full description.
   `tests/conftest.py` points `BOOTAGENTS_SECRETS` at a missing file so tests never see it, and `tests/test_vault.py`
   checks with a canary value that nothing leaks (model messages, logs, results, registry, command line). The `credential_check`
   role and `handlers/credentials.py` are the diagnostic and the template.
-- **Standalone exe** (README "Standalone exe"): `pyinstaller bootagents.spec --noconfirm` builds `dist/bootagents/` (one-folder, on
+- **Standalone exe** (README "Standalone exe"): `pyinstaller bootagents.spec --noconfirm` builds three folders side by side in `dist/`: `bootagents/` (everything else), `bootagents-web/` and `bootagents-sql/` (the web
+  and sql roles; the web one will hold Playwright, which is very large, hence its own build). A `Runnable` with
+  `executable = "bootagents-web"` is started by `Runnable.popen` (when frozen) from `<dist>/bootagents-web/bootagents-web.exe`
+  with `BOOTAGENTS_HOME` = the main folder so `.env`, `secrets.env` and `works/` stay there; a missing exe is a `RuntimeError`
+  naming it. Each is one-folder (on
   purpose: one-file would unpack per agent process and `terminate()` would only end the stub). `bootagents.__main__`
   (`bootagents <command>` or `-m <module>`; also the `bootagents` console script and `python -m bootagents`) is the exe's
   entry point and is not a runnable. It exists because a frozen exe has no `python -m`: `Runnable.popen` still builds

@@ -49,8 +49,12 @@ class LLMAgent(Agent):
                 return Result(answer)
             return Pause(call.input.get("question", "?"), ("self", None))
         if call.name in skills.get(self.role).tools:
-            await self.say(up, f"tool {call.name} {json.dumps(call.input)[:60]}")
-            try: return Result(await tools.run(tools.get(call.name), call.input))
-            except Exception as e:                                       # let the model recover (it never sees a credential)
-                return Result(vault.scrub(f"{type(e).__name__}: {e}"), error=True)
+            return await self.run_tool(up, tools.get(call.name), call)
         return Result(f"unknown tool '{call.name}'", error=True)
+
+    async def run_tool(self, up, tool: tools.Tool, call: llm.Call) -> Result:
+        """Run one registered (or generated) tool for the model; an error goes back to the model as an error result."""
+        await self.say(up, f"tool {call.name} {json.dumps(call.input)[:60]}")
+        try: return Result(await tools.run(tool, call.input))
+        except Exception as e:                                           # let the model recover (it never sees a credential)
+            return Result(vault.scrub(f"{type(e).__name__}: {e}"), error=True)

@@ -13,8 +13,9 @@ The basics every runnable shares live here:
     secrets.env at startup, a child is handed what its parent holds on its stdin (see functions.vault)"""
 import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, threading, time
 from abc import ABC, abstractmethod
+from pathlib import Path
 import httpx
-from functions import vault
+from functions import env, vault
 from functions.task import MAX_AGENTS, format_log
 
 
@@ -117,12 +118,33 @@ class Runnable(ABC):
             if spec is None:
                 raise RuntimeError(f"cannot start {cls.__name__}: run it with `python -m <module>`, not as a script")
             module = spec.name
-        cmd = [sys.executable, "-m", module, *map(str, args)]
+        exe, environment = cls.launcher()
+        extra = {} if environment is None else {"env": environment}          # only another exe needs its own environment
+        cmd = [exe, "-m", module, *map(str, args)]
         if not credentials:
-            return subprocess.Popen(cmd)
-        proc = subprocess.Popen(cmd + [vault.FLAG], stdin=subprocess.PIPE)
+            return subprocess.Popen(cmd, **extra)
+        proc = subprocess.Popen(cmd + [vault.FLAG], stdin=subprocess.PIPE, **extra)
         vault.hand_over(proc, credentials)
         return proc
+
+    # The name of the separate PyInstaller build that runs this runnable (a sibling of the main build's folder), or None for
+    # the main build. A runnable with a heavy dependency (a browser, say) sets it, so the main exe stays small. Python
+    # itself ignores it: from source every runnable starts as `python -m <module>`.
+    executable: str | None = None
+
+    @classmethod
+    def launcher(cls) -> tuple[str, dict | None]:
+        """The program that starts this runnable, and the environment to give it (None: the same as this process)."""
+        if not (cls.executable and getattr(sys, "frozen", False)):
+            return sys.executable, None
+        me = Path(sys.executable).resolve()
+        if me.stem == cls.executable:
+            return str(me), None
+        exe = me.parent.parent / cls.executable / (cls.executable + me.suffix)
+        if not exe.is_file():
+            raise RuntimeError(f"{cls.executable}{me.suffix} was not found at {exe}: build it with "
+                               f"`pyinstaller bootagents.spec --noconfirm` and keep the dist folders side by side")
+        return str(exe), {**os.environ, env.HOME_VAR: str(env.ROOT)}      # it reads .env, secrets.env and works/ where we do
 
     # ---- process context on the command line
     @classmethod

@@ -34,6 +34,14 @@ class LoopAgent(LLMAgent):
             if not subtasks or self.depth >= MAX_DEPTH or job.left < 1:
                 return Result("cannot start sub-agents: depth or budget exhausted", error=True)
             await self.start_round(job, up, call.id, subtasks)
+        results = await self.collect(job, up)
+        if isinstance(results, Pause): return results
+        report = "\n\n".join(f"## {role}\n{text}" for role, text in results.items())
+        return Result(vault.scrub(report))                               # what goes back to the model never has a credential
+
+    async def collect(self, job: Job, up) -> "dict[str, str] | Pause":
+        """Wait for the round's sub-agents, forwarding their logs and relaying their questions upward (a Pause; call again
+        after the answer). Returns every result by role and ends the round. A failed sub-agent fails this agent."""
         while len(job.results) < len(job.subtasks):
             if job.asking is None and job.waiting:                       # relay the next sub-agent question upward
                 role, q = job.waiting.pop(0)
@@ -43,13 +51,17 @@ class LoopAgent(LLMAgent):
             elif kind == "ask": job.waiting.append((role, text))
             elif kind == "fail": raise RuntimeError(f"{role} failed: {text}")
             else: job.results[role] = text
-        report = "\n\n".join(f"## {role}\n{text}" for role, text in job.results.items())
+        results = dict(job.results)
         self.end_round(job)
-        return Result(vault.scrub(report))                               # what goes back to the model never has a credential
+        return results
 
-    async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict]):
+    async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict], leaf: bool = False):
+        """Start the round's sub-agents. A `leaf` round starts children that may not start any of their own: each costs
+        one agent of the budget, and gets none to hand on (a repeat agent's worker and checker)."""
         n, child_budget = split_budget(job.left, len(subtasks))
-        job.left -= spawn_cost(n, child_budget, self.depth + 1)
+        if leaf: child_budget, cost = 0, n
+        else: cost = spawn_cost(n, child_budget, self.depth + 1)
+        job.left -= cost
         job.spawn_id, job.subtasks, job.results = call_id, subtasks[:n], {}
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
         ports = [free_port() for _ in job.subtasks]

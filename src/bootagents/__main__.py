@@ -2,14 +2,17 @@
 
     bootagents server                       the web page + lead + context agent (what bootagents-server does)
     bootagents demo "request"               the same as bootagents-demo; likewise lead, worker, dummy, context, send, monitor
+    bootagents web <role> <port>            a web agent (the bootagents-web build); sql: a sql agent (the bootagents-sql build)
     bootagents -m bootagents.monitor        run any module the way `python -m` would
 
-This is what the PyInstaller exe runs (see bootagents.spec). A frozen exe has no `python -m`, so `Runnable.popen`, which
+This is what the PyInstaller exes run (see bootagents.spec: bootagents, bootagents-web and bootagents-sql, each with its
+own set of modules, all with this entry point). A frozen exe has no `python -m`, so `Runnable.popen`, which
 starts a child as `<sys.executable> -m <module> <args>`, starts the exe itself with `-m`, and this module then runs the
 module as `__main__`, the same as Python would."""
 import runpy, sys
 
-COMMANDS = ("server", "demo", "monitor", "lead", "worker", "dummy", "context", "send")
+COMMANDS = {name: f"bootagents.{name}" for name in ("server", "demo", "monitor", "lead", "worker", "dummy", "context", "send")}
+COMMANDS |= {"web": "bootagents.web_worker", "sql": "bootagents.sql_worker"}      # these two run in their own builds
 USAGE = f"usage: bootagents {{{'|'.join(COMMANDS)}}} [args...]\n       bootagents -m <module> [args...]"
 
 
@@ -18,7 +21,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(argv) >= 2 and argv[0] == "-m":
         module, rest = argv[1], argv[2:]
     elif argv and argv[0] in COMMANDS:
-        module, rest = f"bootagents.{argv[0]}", argv[1:]
+        module, rest = COMMANDS[argv[0]], argv[1:]
     else:
         print(USAGE, file=sys.stderr)
         return 0 if argv[:1] in (["-h"], ["--help"]) else 2

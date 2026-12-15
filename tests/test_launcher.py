@@ -34,8 +34,8 @@ def test_unknown_or_missing_command_prints_usage(ran, capsys, argv, code):
 
 def test_every_command_is_a_runnable_module():
     import importlib
-    for name in launcher.COMMANDS:
-        assert hasattr(importlib.import_module(f"bootagents.{name}"), "main"), name
+    for name, module in launcher.COMMANDS.items():
+        assert hasattr(importlib.import_module(module), "main"), name
 
 
 def test_a_child_started_through_the_launcher_sees_the_same_main_module(tmp_path):

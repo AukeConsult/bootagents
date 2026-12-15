@@ -28,6 +28,8 @@ bootagents-dummy = "bootagents.dummy:main"
 bootagents-context = "bootagents.context:main"
 bootagents-send = "bootagents.send:main"
 bootagents-worker = "bootagents.worker:main"
+bootagents-web = "bootagents.web_worker:main"
+bootagents-sql = "bootagents.sql_worker:main"
 bootagents-monitor = "bootagents.monitor:main"
 bootagents-server = "bootagents.server:main"
 

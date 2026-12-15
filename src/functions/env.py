@@ -13,10 +13,19 @@ import sys
 from pathlib import Path
 
 DISABLE = "BOOTAGENTS_NO_ENV_FILE"
+HOME_VAR = "BOOTAGENTS_HOME"        # set by an exe that starts another exe (Runnable.popen): the folder with .env, secrets.env, works/
 PATH_VAR = "BOOTAGENTS_ENV"
 # The project root: src/functions/env.py -> two levels up. In the PyInstaller exe the code is unpacked somewhere else, so
-# the root is the folder holding the exe: that is where .env, secrets.env and the works/ folder are looked for.
-ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2]
+# the root is the folder holding the exe: that is where .env, secrets.env and the works/ folder are looked for. An exe
+# that the main exe started (the web and sql builds) takes the main exe's folder from BOOTAGENTS_HOME instead of its own.
+def _root() -> Path:
+    if not getattr(sys, "frozen", False):
+        return Path(__file__).resolve().parents[2]
+    home = os.environ.get(HOME_VAR, "").strip()
+    return Path(home) if home else Path(sys.executable).resolve().parent
+
+
+ROOT = _root()
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

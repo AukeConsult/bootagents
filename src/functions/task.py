@@ -8,6 +8,8 @@ from google.protobuf.json_format import MessageToDict
 MAX_DEPTH = 2        # the root agent is depth 0; an agent at MAX_DEPTH cannot spawn
 MAX_CHILDREN = 4     # sub-agents one agent may start
 MAX_AGENTS = 12      # sub-agents a whole request may start, handed down the tree as each agent's budget
+MAX_ROUNDS = 10      # the most rounds a repeat role may ask for (each round starts a worker and a checker)
+DEFAULT_ROUNDS = 3   # rounds a repeat role runs when its skill does not say
 
 
 @dataclass(frozen=True)

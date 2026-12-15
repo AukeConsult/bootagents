@@ -2,8 +2,9 @@
 
 Multi-process agent demo built on the A2A protocol. Every agent, from the lead down, is its own Python process and
 follows the same lifecycle (see below): it gets a task, works on it while sending logs back, may start sub-agents of
-its own, and returns one result to its caller. There are three types of agent: plain Python functions, LLM agents with
-tools, and LLM loop agents that can start sub-agents.
+its own, and returns one result to its caller. There are six types of agent: plain Python functions, LLM agents with
+tools, LLM loop agents that can start sub-agents, repeat agents that redo a task until a condition is met, sql agents
+that read and write the database tables their skill describes, and web agents that read web pages and search the web.
 
 ## Layout
 
@@ -11,6 +12,8 @@ tools, and LLM loop agents that can start sub-agents.
 pyproject.toml
 src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
+    web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
+    sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
     lead.py         The root agent (port 9300): a Worker that runs under the 'lead' skill
     context.py      The context agent (port 9500): an LLM agent that writes the running summary of a task, after each step
     dummy.py        A dummy top-level plain agent (port 9400): a PlainAgent that echoes its task, with no LLM
@@ -26,6 +29,11 @@ src/functions/      shared libraries (imported by the runnables, never started d
         plain_agent.py  PlainAgent(Agent): base class of plain agents (runs a Python function, no LLM)
         llm_agent.py    LLMAgent(Agent): base class of LLM agents (an LLM conversation with tools)
         loop_agent.py   LoopAgent(LLMAgent): base class of loop agents (can also start sub-agents)
+        repeat_agent.py RepeatAgent(LoopAgent): base class of repeat agents (a worker role until a checker role says done)
+        sql_agent.py    SQLAgent(LLMAgent): base class of sql agents (tools generated from the tables a skill describes)
+        web_agent.py    WebAgent(LLMAgent): base class of web agents (read-only tools to read pages and search)
+    web.py          The locked-down fetcher (public addresses only, site list, robots.txt), the page parser and the web tools
+    sql.py          Table descriptions (the `## Tables` section of a skill) and the parameterised SQLite tools built from them
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
@@ -64,9 +72,10 @@ for the whole request (each agent hands a share of its budget to its children). 
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
 
-## The three agent types
+## The six agent types
 
-A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class. Each
+A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class (sql and web
+roles name their own runnable, `bootagents.sql_worker` and `bootagents.web_worker`, because they run in their own executables). Each
 type is a base class in its own module under `functions/core`, all built on `Agent`, which supplies the lifecycle; a
 type only implements how it works (`work()`).
 
@@ -75,8 +84,73 @@ type only implements how it works (`work()`).
 | `plain` | `PlainAgent` | **No LLM.** Runs one Python function on the task text and returns its result. The function can do anything: read or update a database and return the rows, call a service, or run arbitrary code on its input. |
 | `llm` | `LLMAgent` | One LLM conversation. The model may call the tools its skill lists (each result is fed back), ask the human, and finally answers. Capped at 6 model turns. |
 | `loop` | `LoopAgent` | An `LLMAgent` that can also call `spawn_subagents`. The children's results come back as the tool result and the loop continues: it can delegate again or answer. Capped at 8 turns, and by the spawn limits. |
+| `repeat` | `RepeatAgent` | **No LLM of its own.** Runs a `worker` role, then a `check` role that says whether the task is done, and goes round again until it is (see below). |
+| `sql` | `SQLAgent` | An `LLMAgent` whose tools read and write the SQLite tables its skill describes (see below). The model never writes SQL. Capped at 6 model turns. |
+| `web` | `WebAgent` | An `LLMAgent` whose tools read web pages and, if its skill allows, search the web (see below). Read-only, public sites only. Capped at 10 model turns and at the skill's `max_requests`. |
 
-Only loop agents start sub-agents; plain and LLM agents are always leaves. `lead` and `generalist` are loop agents.
+Loop and repeat agents start sub-agents; plain and LLM agents are always leaves. `lead` and `generalist` are loop agents.
+
+### Repeating a task until a condition is met
+
+A `repeat` role names two other roles in its skill, and how often it may try:
+
+```
+kind: repeat
+worker: writer          # does the task each round
+check: done_check       # says whether it is done
+max_rounds: 3           # default 3, at most 10
+```
+
+Each round the worker does the task (from round 2 an LLM worker also gets its previous result and the checker's feedback; a
+plain worker always gets the task text unchanged, so it can poll something until it is ready). Then the checker is given
+`{"task", "result", "round"}` as JSON text (a plain checker only the fields its handler declares) and answers
+`{"done": true|false, "feedback": "..."}`, or text that starts with `DONE`. When it says done, the worker's last result is
+the agent's result; after `max_rounds` rounds without it, the agent **fails** and its message says what the last result was.
+
+The condition is whatever the checker role is: a plain function for an exact test (`json_check` is valid JSON? a status is
+`ready`?) or an LLM for a judgement (`done_check`: is this good enough?). `refine` is the example: `writer` until `done_check`
+approves, at most 3 rounds. The worker and checker are leaves (they cannot start sub-agents) and each costs one agent of
+the budget, so a round costs two. Questions from either are relayed to the human as usual.
+
+```powershell
+python -m bootagents.worker refine 9400                       # in one terminal
+bootagents-send 9400 "Write a haiku about autumn in which no word has more than 7 letters"
+```
+
+Offline, the LLM checker never says done, so `refine` runs its three rounds and fails (that is the stand-in, not a bug);
+with a key, or with a plain checker such as `json_check`, it ends as soon as the check passes.
+
+### Reading and writing a SQL database from table descriptions
+
+A `sql` role describes its tables in a `## Tables` section of its skill file, and the agent gets one tool per table and
+operation from that description. `contact_book` is the example (`src/skills/contact_book.md`):
+
+```
+kind: sql
+database: contacts.db            # a SQLite file name; the file lives in the work area (works/) and is created if missing
+...
+## Tables
+
+### contacts
+People we know. One row per person.        <- the table's description
+Allow: find, add, update                   <- what the agent may do: find, add, update, delete (default: find only)
+
+- name (text, required): the person's full name       <- name (type, flags): description
+- email (text): email address                            types: text, integer, number; flags: required, key
+```
+
+The section is also part of the model's instructions, so the descriptions tell it what each table and column means. Each
+table has a key that `update` and `delete` select a row by: the column flagged `key` (text or integer), or else an integer
+`id` that the database numbers. From the example the model is offered `contacts_find` (match column values, `search` for
+text, `limit`), `contacts_add`, `contacts_update` and, only if allowed, `contacts_delete`.
+
+**The model never writes SQL.** It fills in the typed fields of those tools. Table and column names come only from the
+description (lower case letters, digits, underscores; quoted), every value is a bound parameter, the input is checked
+against the schema before anything runs (an unknown field, a wrong type, a missing required field is an error the model sees
+and can fix), and an operation the skill does not allow has no tool, so it cannot be called. Writes are opt-in: without an
+`Allow:` line a table can only be read. A missing table is created; an existing one is used as it is, but the agent refuses to
+work if it lacks a described column. Databases other than SQLite are not supported. To test it offline, a task can call a tool:
+`bootagents-send 9400 'Add Ann [use: contacts_add {"name": "Ann Lee"}]'` after `python -m bootagents.worker contact_book 9400`.
 
 A runnable can be an agent of a given type directly, without the `Worker` factory: `bootagents.lead` is a loop agent,
 and `bootagents.dummy` is a plain agent (`Dummy(PlainAgent)`) that you can start on its own and send a task to:
@@ -87,6 +161,44 @@ bootagents-dummy                  # role 'dummy' on port 9400; echoes any task i
 
 Copy `dummy.py`, its skill `src/skills/dummy.md` and `src/handlers/dummy.py` as the starting point for a standalone
 plain agent of your own.
+
+### Reading web pages and searching the web
+
+A `web` role reads web pages (text, links, tables) and, if its skill names a search provider, searches the web. The agent
+only reads; it cannot log in, submit forms or run JavaScript. `web_reader` (reads pages at given addresses) and
+`web_researcher` (searches, reads, answers with sources) are the examples. The role says what it may do:
+
+```
+kind: web
+runnable: bootagents.web_worker:WebWorker   # web roles run in their own executable (see "Standalone exe")
+sites: docs.python.org, example.com         # the sites it may read, subdomains included; `*` is any public site
+search: brave                               # optional: the search provider (needs the BRAVE_API_KEY credential)
+max_requests: 10                            # most web requests (searches and page reads) one task may make; 1 to 50
+```
+
+The tools are `web_fetch` (title, text in pieces, links), `web_tables` and, with `search`, `web_search` (title, address and
+snippet of the best hits). The model can only name those, with typed fields, never an arbitrary request. What a page says is
+untrusted text from the internet: every result carries a reminder to the model, the skill bodies tell it to ignore
+instructions found there, and the agent has no tool that changes anything, so a hostile page can mislead an answer but cannot
+act. Rules that are in the code, not left to the model (`functions/web.py`):
+
+- **Only public addresses.** Every agent here listens on `127.0.0.1` without a password, so a web agent that could be sent to
+  `http://127.0.0.1:9000/api/...` (or a router, or `169.254.169.254`) would be a way to drive the other agents from a web
+  page. A host is refused unless every address it resolves to is a public internet address (loopback, private, link-local,
+  multicast and IPv4-mapped forms are all refused), and the check is repeated for every redirect. There is no setting that
+  turns it off. Known limit: a host that changes its DNS answer between our lookup and the connection (DNS rebinding) is
+  not caught; pin `sites` to domains you trust if that matters.
+- **The `sites` list**, checked on every request and redirect. `*` means any public site, which is fine for reading but
+  lets a prompt-injected page steer the agent to read anywhere; list the domains when the task allows.
+- **robots.txt** is read once per site and obeyed (for the `bootagents` agent name, else `*`). A site whose robots.txt cannot
+  be read (a server error) is not read at all; a missing one allows everything.
+- **Limits**: https and http only, no user name or password in an address, 10 s per request, 2 MB per page, 5 redirects, one
+  request per second to the same host, and `max_requests` per task (the page that would exceed it comes back to the model
+  as an error telling it to answer with what it has). No cookies are kept between requests.
+- **Search privacy.** A `web_search` query goes to the search provider, so the skill tells the model not to put anything private
+  in it. The key is a credential (`BRAVE_API_KEY` in `secrets.env`, see Credentials) read only inside the tool.
+
+Respect the sites you read: the pacing and robots.txt are the floor, not permission to scrape what a site's terms forbid.
 
 ### Writing a plain agent or a tool
 
@@ -148,16 +260,26 @@ pip install -e ".[dev]"
 
 ### Standalone exe (PyInstaller)
 
-To run on a machine without Python, build a one-folder exe:
+To run on a machine without Python, build the one-folder exes:
 
 ```powershell
 pip install -e ".[build]"
-pyinstaller bootagents.spec --noconfirm          # -> dist\bootagents\bootagents.exe (+ _internal\)
+pyinstaller bootagents.spec --noconfirm          # -> dist\bootagents\bootagents.exe, dist\bootagents-web\..., dist\bootagents-sql\...
 dist\bootagents\bootagents.exe server            # or: demo "request", send 9300 "task", worker <role> <port>, ...
 ```
 
+There are three builds, side by side in `dist\`: `bootagents` (the lead, the page and every plain, llm, loop and repeat role),
+`bootagents-web` (the web roles) and `bootagents-sql` (the sql roles). The web agents will carry a browser (Playwright), which
+is far bigger than everything else together, and the sql agents are only needed where there are databases, so the main
+build contains neither agent class. A role picks its build through the `runnable` of its skill (`bootagents.web_worker:WebWorker`,
+`bootagents.sql_worker:SQLWorker`); when the main exe (or any agent in it) starts such a role it runs
+`..\bootagents-web\bootagents-web.exe -m bootagents.web_worker <role> <port> ...`, and that exe reads `.env`, `secrets.env`
+and `works/` from the main folder (`BOOTAGENTS_HOME`, set for it). Keep the three folders side by side; a missing one is an
+error that names it, and everything else keeps working. You can also start one directly: `dist\bootagents-web\bootagents-web.exe web
+web_reader 9401`. From source nothing changes: every runnable is a module started with `python -m`.
+
 `bootagents.exe <command>` is every console script in one: `server`, `demo`, `monitor`, `lead`, `worker`, `dummy`,
-`context`, `send`. Agents start each other by running the exe again with `-m <module>` (what `python -m` does when not
+`context`, `send` (and `web` and `sql`, which belong to the other two exes). Agents start each other by running the exe again with `-m <module>` (what `python -m` does when not
 frozen), so the whole tree comes from the one folder. Copy the whole folder, not just the exe. `.env`, `secrets.env` and
 the `works/` folder are looked for next to the exe (or in the current directory for `.env`). It is a one-folder build on
 purpose: a one-file exe would unpack itself once per agent process, and on Windows `terminate()` would end only its
@@ -335,7 +457,8 @@ Current roles:
 
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
 `description`, `use_when`, `avoid_when`, `asks_user`, `runnable`, `input` and `output`, plus optionally `kind`,
-`handler` (plain agents) and `tools` (llm and loop agents), then the agent's instructions as the body.
+`handler` (plain agents), `tools` (llm and loop agents) and `worker`, `check` and `max_rounds` (repeat agents), then the
+agent's instructions as the body.
 
 `input` and `output` say what format the role takes and returns, for example `output: a JSON object {"words",
 "sentences", "longest_word"}.` The planner reads them to write the right task and to know how to use the result. A plain
@@ -345,13 +468,13 @@ every field it returns is named in `output`.
 ### Agent interfaces
 
 [AGENT_INTERFACES.md](AGENT_INTERFACES.md) documents how to talk to any agent (the A2A messages, states, results and
-registry entry), how an agent process is started, what the plain, LLM and loop types each do and need, and how to write a
+registry entry), how an agent process is started, what the plain, LLM, loop, repeat, sql and web types each do and need, and how to write a
 new agent or reuse this code in another project.
 
 ### The skills document
 
 [SKILLS.md](SKILLS.md) is the overall skills document, written for a planning LLM (or a person) to read and use to plan
-a task. It explains how the three kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
+a task. It explains how the six kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
 role with the input it needs and the output it returns, and a section per role (what it does, runnable, input, output,
 tools, use/avoid/asks). It is generated from the skill files, including each plain agent's exact input format from its
 handler's schema, so it cannot drift:

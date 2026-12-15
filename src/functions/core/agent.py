@@ -4,11 +4,11 @@
               its role's skill plus the task text. The caller's task id, if any, arrives in the message metadata.
   2. RUN      It works on the task and sends log lines back to its caller as status updates. It may ask the human a
               question (the task pauses with INPUT_REQUIRED and resumes with the answer).
-  3. SPAWN    Loop agents may delegate: start sub-agents (new processes, bounded by functions.task limits), forward
+  3. SPAWN    Loop and repeat agents start sub-agents (new processes, bounded by functions.task limits), forward
               their logs and questions upward, and wait for all their results.
   4. FINISH   It sends one result back to its caller, then stops any sub-agents it started.
 
-This module holds the base class Agent and what all types share (Job, Done, Pause, Result). The three types are
+This module holds the base class Agent and what all types share (Job, Done, Pause, Result). The six types are
 base classes of their own, each in its own module, and differ only in how they RUN (the work() method):
 
   plain_agent.PlainAgent  no LLM: runs one Python function from the tools registry on the task text (read or update a
@@ -17,6 +17,12 @@ base classes of their own, each in its own module, and differ only in how they R
                           human), the agent runs them and feeds back the results, until the model answers.
   loop_agent.LoopAgent    an LLMAgent that can also call spawn_subagents. The children's results come back as the tool
                           result and the loop continues, so it may delegate again or answer.
+  repeat_agent.RepeatAgent  no LLM of its own: runs a worker role and then a checker role, round after round, until the
+                          checker says the task is done (or max_rounds is reached, which fails the task).
+  sql_agent.SQLAgent      an LLMAgent whose tools read and write the SQL tables its skill describes (generated, typed and
+                          parameterised: the model never writes SQL).
+  web_agent.WebAgent      an LLMAgent whose tools read web pages (and search the web, if its skill allows): read-only,
+                          public sites only, through the locked-down fetcher in functions.web.
 
 The process basics (context flags, log buffer, starting and stopping child processes, the parent watch) come from
 Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill names (`runnable:`).
@@ -80,6 +86,11 @@ class Job:
         self.events = asyncio.Queue()          # ("log"|"ask"|"done"|"fail", role, text) from the sub-agent coroutines
         self.waiting = []                      # sub-agent questions not yet relayed upward
         self.answers = {}                      # role -> Future resolved with the answer for that sub-agent
+        # repetition (repeat agents)
+        self.round = 0                         # rounds started so far
+        self.phase = None                      # None between rounds, "work" or "check" while that sub-agent runs
+        self.last, self.feedback = "", ""      # the worker's latest result, and what the checker said was missing
+        self.requests = 0                      # web requests made so far (web agents)
 
 
 class Agent(Runnable, AgentExecutor):
