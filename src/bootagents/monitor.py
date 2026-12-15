@@ -10,15 +10,17 @@ from starlette.responses import JSONResponse, HTMLResponse, PlainTextResponse
 from starlette.routing import Route
 
 import json
+from urllib.parse import quote
 import skills
 from functions.registry import REG
 from functions.core.runnable import Runnable
+from functions.document import Document, works_dir
 from functions.runs import Runs
 
 PORT = 9000
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 MAX_TASK_CHARS = 20_000
-RUNS = Runs()
+RUNS = Runs(Document(store=works_dir()))          # the page's document is saved by name in the work area
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     out = {}
@@ -112,13 +114,35 @@ async def answer_task(request):
 async def get_document(request):
     return JSONResponse(RUNS.document.snapshot())
 
-async def download_document(request):
-    return PlainTextResponse(RUNS.document.markdown(), media_type="text/markdown; charset=utf-8",
-                             headers={"Content-Disposition": 'attachment; filename="document.md"'})
+def attachment(text, media_type, extension):
+    filename = quote(f"{RUNS.document.name}.{extension}")        # the name may hold letters outside ASCII
+    return PlainTextResponse(text, media_type=f"{media_type}; charset=utf-8",
+                             headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"})
 
-async def clear_document(request):
-    RUNS.document.clear()
-    return JSONResponse({"ok": True})
+async def download_markdown(request):
+    return attachment(RUNS.document.markdown(), "text/markdown", "md")
+
+async def download_json(request):
+    return attachment(json.dumps(RUNS.document.to_json(), indent=2, ensure_ascii=False), "application/json", "json")
+
+async def rename_document(request):
+    body = await body_of(request)
+    if body is None or not isinstance(body.get("name"), str):
+        return error('send {"name": string}', 400)
+    try: RUNS.document.rename(body["name"])
+    except ValueError as e: return error(str(e), 400)
+    except FileExistsError: return error("a document with that name already exists", 409)
+    except OSError as e: return error(f"could not rename: {e}", 500)
+    return JSONResponse({"name": RUNS.document.name})
+
+async def new_document(request):
+    """Start an empty document (the saved one stays in the work area); an optional name, else one from the time."""
+    body = await body_of(request) or {}
+    name = body["name"].strip() if isinstance(body.get("name"), str) else ""
+    try: RUNS.document.new(name or None)
+    except ValueError as e: return error(str(e), 400)
+    except FileExistsError: return error("a document with that name already exists", 409)
+    return JSONResponse({"name": RUNS.document.name})
 
 PAGE = """<!doctype html><meta charset=utf-8><title>Agent monitor</title>
 <style>body{font:15px system-ui;margin:2rem;background:#fafafa;color:#222}h1{font-size:20px}
@@ -142,9 +166,13 @@ h1 small a,h1 small button{font-size:13px;font-weight:400}details{margin-top:6px
 <select id=who></select> <small id=hint></small>
 <textarea id=txt rows=3 placeholder="What should the agent do?"></textarea>
 <button>Send</button><span id=msg></span></form>
-<div class=g id=runs style="margin-top:14px"></div>
-<h1>Document <small><a href="api/document.md" download="document.md">download .md</a> · <button id=clr>clear</button></small></h1>
-<div id=doc class=c style="max-width:820px;box-sizing:border-box"></div>
+<h1>Document</h1>
+<div class=c style="max-width:820px;box-sizing:border-box;margin-bottom:14px">
+<input id=dname size=34 aria-label="document name"> <button id=dnew>new document</button>
+<small>download <a href="api/document.md">.md</a> · <a href="api/document.json">.json</a></small>
+<div><small id=dfile></small> <span id=dmsg class=e></span></div></div>
+<small id=dempty>Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
+<div class=g id=doc></div>
 <h1>Agent processes</h1><div class=g id=g></div>
 <script>const e=t=>String(t==null?'':t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
@@ -169,31 +197,40 @@ ${s.up?`<div style="margin-top:6px">active <b>${s.active}</b> · done <b>${s.com
 sendform.onsubmit=async ev=>{ev.preventDefault();const text=txt.value.trim();msg.textContent='';
 if(!text||!who.value){msg.textContent='pick a running agent and write a task';return}
 const r=await post('api/tasks',{port:+who.value,text});
-if(r.ok){txt.value='';q()}else msg.textContent=(await r.json()).error};
-const cards={};
-const card=r=>`<h3><span class="d ${r.state=='completed'?'up':r.state=='failed'?'down':'busy'}"></span>${e(r.role)}<small>${r.state} · ${r.secs}s</small></h3>
-<div>${e(r.text)}</div>${r.state=='completed'||r.state=='failed'
-?`<details><summary>log (${r.logs.length} lines) · the result is in the document below</summary><pre class=l>${e(r.logs.join('\\n'))}</pre></details>`
-:`<pre class=l>${e(r.logs.slice(-12).join('\\n'))}</pre>`}
-${r.state=='asking'?`<div class=ask><b>${e(r.question)}</b><br><input class=ans placeholder="your answer"> <button class=sendans data-id="${r.id}">Answer</button></div>`:''}`;
-async function q(){const rs=await (await fetch('api/tasks')).json();
-for(const r of rs.slice().reverse()){let c=cards[r.id];
-if(!c){c=cards[r.id]=document.createElement('div');c.className='c';runs.prepend(c)}
-const sig=JSON.stringify([r.state,r.logs.length,r.question,r.result]);if(c.dataset.sig===sig)continue;
+if(r.ok){txt.value='';d()}else msg.textContent=(await r.json()).error};
+const cards={},opened={};
+const state=(g,r)=>g.result?(g.result.ok?'completed':'failed'):(r?r.state:'running');
+const card=(g,r)=>{const i=g.input,lines=g.log?g.log.lines:[],st=state(g,r),res=g.result,
+open=i.task_id in opened?opened[i.task_id]:!res;
+return `<h3><span class="d ${st=='completed'?'up':st=='failed'?'down':'busy'}"></span>${e(i.role)}<small>${st}${res&&res.secs!=null?' · '+res.secs+'s':''}</small></h3>
+<div class=din><b>Input</b><pre>${e(i.text)}</pre></div>
+<details data-id="${i.task_id}"${open?' open':''}><summary>Log (${lines.length} lines)</summary><pre class=l>${lines.map(l=>(l.kind=='question'?'ask: ':l.kind=='answer'?'you: ':'')+e(l.text)).join('\\n')}</pre></details>
+${st=='asking'&&r?`<div class=ask><b>${e(r.question)}</b><br><input class=ans placeholder="your answer"> <button class=sendans data-id="${i.task_id}">Answer</button></div>`:''}
+${res?`<div class="${res.ok?'dout':'dout dfail'}"><b>${res.ok?'Result':'Failed'}</b><pre>${e(res.text)}</pre></div>`:''}`};
+async function d(force){const [dc,rs]=await Promise.all([fetch('api/document').then(r=>r.json()),fetch('api/tasks').then(r=>r.json())]);
+const byId={};for(const r of rs)byId[r.id]=r;
+if(force||document.activeElement!==dname)dname.value=dc.name;
+dfile.textContent=dc.file?'saved as '+dc.file:'saved when the first task is sent';
+if(dc.error)dmsg.textContent=dc.error;
+const groups={},order=[];
+for(const s of dc.steps){let g=groups[s.task_id];if(!g){g=groups[s.task_id]={};order.push(s.task_id)}g[s.type]=s}
+dempty.hidden=order.length>0;
+for(const id in cards)if(!groups[id]){cards[id].remove();delete cards[id]}
+for(const id of order){const g=groups[id],r=byId[id];let c=cards[id];
+if(!c){c=cards[id]=document.createElement('div');c.className='c';doc.prepend(c)}
+const last=g.log&&g.log.lines.length?g.log.lines[g.log.lines.length-1].at:0,
+sig=JSON.stringify([g.log?g.log.lines.length:0,last,!!g.result,r&&r.state,r&&r.question]);if(c.dataset.sig===sig)continue;
 const old=c.querySelector('.ans'),v=old?old.value:'',focus=old&&document.activeElement===old;
-c.innerHTML=card(r);c.dataset.sig=sig;const n=c.querySelector('.ans');if(n){n.value=v;if(focus)n.focus()}}
-for(const id in cards)if(!rs.some(r=>r.id===id)){cards[id].remove();delete cards[id]}}
+c.innerHTML=card(g,r);c.dataset.sig=sig;const n=c.querySelector('.ans');if(n){n.value=v;if(focus)n.focus()}}}
 async function answer(btn){const i=btn.parentElement.querySelector('.ans');
-await post(`api/tasks/${btn.dataset.id}/answer`,{text:i.value});i.value='';q()}
-let dsig='';
-async function d(){const es=await (await fetch('api/document')).json();
-const sig=JSON.stringify(es.map(x=>[x.n,x.kind,x.text.length]));if(sig===dsig)return;dsig=sig;
-doc.innerHTML=es.length?es.map(x=>`<div class="${x.kind=='input'?'din':x.kind=='failed'?'dout dfail':'dout'}"><b>${e(x.heading)}</b><pre>${e(x.text)}</pre></div>`).join('')
-:'<small>Empty. Each task you send is added here, and its result after it.</small>'}
-clr.onclick=async()=>{if(confirm('Clear the document?')){await post('api/document/clear',{});d()}};
-runs.onclick=ev=>{if(ev.target.classList.contains('sendans'))answer(ev.target)};
-runs.onkeydown=ev=>{if(ev.key==='Enter'&&ev.target.classList.contains('ans'))answer(ev.target.parentElement.querySelector('.sendans'))};
-p();q();d();setInterval(p,1000);setInterval(q,1000);setInterval(d,1000)</script>"""
+await post(`api/tasks/${btn.dataset.id}/answer`,{text:i.value});i.value='';d()}
+dname.onchange=async()=>{const r=await post('api/document/name',{name:dname.value});
+dmsg.textContent=r.ok?'':(await r.json()).error;d(true)};
+dnew.onclick=async()=>{const r=await post('api/document/new',{});dmsg.textContent=r.ok?'':(await r.json()).error;d(true)};
+doc.addEventListener('toggle',ev=>{if(ev.target.dataset&&ev.target.dataset.id)opened[ev.target.dataset.id]=ev.target.open},true);
+doc.onclick=ev=>{if(ev.target.classList.contains('sendans'))answer(ev.target)};
+doc.onkeydown=ev=>{if(ev.key==='Enter'&&ev.target.classList.contains('ans'))answer(ev.target.parentElement.querySelector('.sendans'))};
+p();d();setInterval(p,1000);setInterval(d,1000)</script>"""
 
 async def page(request):
     return HTMLResponse(PAGE)
@@ -205,8 +242,10 @@ app = Starlette(routes=[
     Route("/api/tasks", local_only(start_task, write=True), methods=["POST"]),
     Route("/api/tasks/{id}/answer", local_only(answer_task, write=True), methods=["POST"]),
     Route("/api/document", local_only(get_document)),
-    Route("/api/document.md", local_only(download_document)),
-    Route("/api/document/clear", local_only(clear_document, write=True), methods=["POST"]),
+    Route("/api/document.md", local_only(download_markdown)),
+    Route("/api/document.json", local_only(download_json)),
+    Route("/api/document/name", local_only(rename_document, write=True), methods=["POST"]),
+    Route("/api/document/new", local_only(new_document, write=True), methods=["POST"]),
 ])
 
 class Monitor(Runnable):

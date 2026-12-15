@@ -4,6 +4,7 @@ __pycache__/
 registry/
 .env
 /apikeys.txt
+/works/
 
 *.egg-info/
 .pytest_cache/

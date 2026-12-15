@@ -1,66 +1,256 @@
-"""Tests for functions.document: the document that tasks and their results are added to."""
-from functions.document import Document, quote
+"""Tests for functions.document: the JSON document of steps, saved by name in a work area."""
+import json
+import os
+
+import pytest
+
+from functions import document as document_module
+from functions.document import MAX_LINES, Document, clean_name, quote, works_dir
 
 
-def test_a_task_is_added_when_sent_and_its_result_after_it():
+def kinds(doc, task_id=None):
+    return [(s["type"], s["task_id"]) for s in doc.steps if task_id in (None, s["task_id"])]
+
+
+# ---------------------------------------------------------------- steps
+
+def test_a_task_adds_its_input_and_an_empty_log_when_sent_and_its_result_when_it_ends():
     doc = Document()
-    task = doc.add_input("lead", "Compare A and B")
-    assert [(e.n, e.kind, e.text) for e in doc.entries] == [(1, "input", "Compare A and B")]
-    doc.add_result(task, "A wins")
-    assert [(e.n, e.kind, e.role, e.text) for e in doc.entries] == [
-        (1, "input", "lead", "Compare A and B"), (1, "result", "lead", "A wins")]
+    doc.start("t1", "lead", "Compare A and B")
+    assert kinds(doc) == [("input", "t1"), ("log", "t1")]
+    assert doc.steps[0]["text"] == "Compare A and B" and doc.steps[0]["role"] == "lead" and doc.steps[1]["lines"] == []
+    doc.log("t1", "[lead] started"); doc.log("t1", "[lead] working")
+    doc.finish("t1", "A wins", secs=1.5, agent_task_id="agent-7")
+    assert kinds(doc) == [("input", "t1"), ("log", "t1"), ("result", "t1")]
+    assert [l["text"] for l in doc.steps[1]["lines"]] == ["[lead] started", "[lead] working"]
+    result = doc.steps[2]
+    assert (result["ok"], result["text"], result["secs"], result["role"], result["agent_task_id"]) == (True, "A wins", 1.5, "lead", "agent-7")
 
 
-def test_a_failure_is_added_as_a_failed_entry():
+def test_a_question_and_its_answer_are_lines_in_the_log_with_their_kind():
     doc = Document()
-    doc.add_result(doc.add_input("dummy", "x"), "dummy failed: boom", ok=False)
-    assert doc.entries[-1].kind == "failed" and doc.entries[-1].heading() == "Task 1 failed (dummy)"
+    doc.start("t1", "critic", "pick one")
+    doc.log("t1", "[critic] started"); doc.log("t1", "which one?", "question"); doc.log("t1", "the first", "answer")
+    assert [(l["kind"], l["text"]) for l in doc.steps[1]["lines"]] == [
+        ("log", "[critic] started"), ("question", "which one?"), ("answer", "the first")]
+    assert all(isinstance(l["at"], float) for l in doc.steps[1]["lines"])
 
 
-def test_results_of_overlapping_tasks_stay_matched_to_their_task_by_number():
+def test_a_question_the_agent_already_logged_is_marked_not_repeated():
     doc = Document()
-    first, second = doc.add_input("lead", "slow one"), doc.add_input("dummy", "quick one")
-    doc.add_result(second, "quick result")
-    doc.add_result(first, "slow result")
-    assert [(e.n, e.kind) for e in doc.entries] == [(1, "input"), (2, "input"), (2, "result"), (1, "result")]
-    assert [e.heading() for e in doc.entries][2:] == ["Result of task 2 (dummy)", "Result of task 1 (lead)"]
+    doc.start("t", "critic", "pick")
+    doc.log("t", "[critic] started"); doc.log("t", "which one?")                # the agent's status line carries the question
+    doc.log("t", "which one?", "question"); doc.log("t", "the first", "answer")
+    assert [(l["kind"], l["text"]) for l in doc.steps[1]["lines"]] == [
+        ("log", "[critic] started"), ("question", "which one?"), ("answer", "the first")]
+    doc.log("t", "the first", "answer")                                          # a second, genuinely new line is still added
+    assert [l["kind"] for l in doc.steps[1]["lines"]] == ["log", "question", "answer", "answer"]
 
 
-def test_clearing_starts_a_fresh_document_and_ignores_results_of_earlier_tasks():
+def test_a_failure_is_a_result_step_that_is_not_ok():
     doc = Document()
-    old = doc.add_input("lead", "before the clear")
-    doc.clear()
-    assert doc.entries == [] and doc.count == 0
-    doc.add_result(old, "late result")                                     # its run was still going when the page cleared
-    assert doc.entries == []
-    fresh = doc.add_input("lead", "after")
-    doc.add_result(fresh, "fine")
-    assert [(e.n, e.kind) for e in doc.entries] == [(1, "input"), (1, "result")]       # numbering starts again
+    doc.start("t1", "dummy", "x")
+    doc.finish("t1", "dummy failed: boom", ok=False)
+    assert doc.steps[-1]["type"] == "result" and doc.steps[-1]["ok"] is False and doc.steps[-1]["text"] == "dummy failed: boom"
 
 
-def test_snapshot_is_plain_data_with_headings():
+def test_overlapping_tasks_are_mixed_in_time_order_and_told_apart_by_task_id():
     doc = Document()
-    doc.add_result(doc.add_input("lead", "q"), "a")
-    assert doc.snapshot() == [dict(n=1, kind="input", role="lead", text="q", heading="Task 1 → lead"),
-                              dict(n=1, kind="result", role="lead", text="a", heading="Result of task 1 (lead)")]
+    doc.start("a", "lead", "slow"); doc.start("b", "dummy", "quick")
+    doc.log("a", "a1"); doc.log("b", "b1")
+    doc.finish("b", "quick result"); doc.log("a", "a2"); doc.finish("a", "slow result")
+    assert kinds(doc) == [("input", "a"), ("log", "a"), ("input", "b"), ("log", "b"), ("result", "b"), ("result", "a")]
+    assert [l["text"] for l in doc.find("a", "log")["lines"]] == ["a1", "a2"]
+    assert [l["text"] for l in doc.find("b", "log")["lines"]] == ["b1"]
+    assert doc.find("a", "result")["text"] == "slow result"
 
 
-def test_markdown_lists_the_entries_in_order():
+def test_a_task_has_one_result_and_a_late_log_line_is_not_added_after_it():
     doc = Document()
-    doc.add_result(doc.add_input("lead", "Compare A and B"), "A wins")
-    assert doc.markdown() == ("# Document\n\n## Task 1 → lead\n\n> Compare A and B\n\n"
-                              "## Result of task 1 (lead)\n\n> A wins\n")
+    doc.start("t", "lead", "x"); doc.finish("t", "first"); doc.finish("t", "second"); doc.log("t", "too late")
+    assert doc.find("t", "result")["text"] == "first" and doc.find("t", "log")["lines"] == []
+
+
+def test_events_for_a_task_that_is_not_in_the_document_are_ignored():
+    doc = Document()
+    doc.log("ghost", "x"); doc.finish("ghost", "y")
+    assert doc.steps == []
+
+
+def test_empty_log_lines_are_skipped_and_the_log_is_capped():
+    doc = Document()
+    doc.start("t", "lead", "x")
+    doc.log("t", "")
+    for i in range(MAX_LINES + 20): doc.log("t", f"line {i}")
+    lines = doc.find("t", "log")["lines"]
+    assert len(lines) == MAX_LINES and lines[0]["text"] == "line 20" and lines[-1]["text"] == f"line {MAX_LINES + 19}"
+
+
+def test_the_document_is_plain_json():
+    doc = Document(name="d")
+    doc.start("t", "lead", "q"); doc.log("t", "l"); doc.finish("t", "a")
+    assert json.loads(json.dumps(doc.to_json())) == doc.to_json()
+    assert list(doc.to_json()) == ["name", "steps"] and [s["type"] for s in doc.to_json()["steps"]] == ["input", "log", "result"]
+
+
+# ---------------------------------------------------------------- names
+
+def test_a_new_document_gets_a_name_from_the_time():
+    assert Document().name.startswith("document-20")
+
+
+@pytest.mark.parametrize("name", ["notes", "Design review 2", "plan_v1.2", "dokument for årsmøtet", "a"])
+def test_good_names_are_accepted(name):
+    assert clean_name(f"  {name}  ") == name
+
+
+@pytest.mark.parametrize("name", ["", "   ", "../escape", "a/b", "a\\b", "C:evil", ".hidden", "ends.", "name:x", "a*b", "con", "NUL.txt",
+                                  "x" * 81, "line\nbreak"])
+def test_bad_names_are_refused(name):
+    with pytest.raises(ValueError):
+        clean_name(name)
+
+
+def test_a_bad_name_cannot_be_given_to_a_document(tmp_path):
+    with pytest.raises(ValueError): Document(tmp_path, "../escape")
+    doc = Document(tmp_path, "ok")
+    with pytest.raises(ValueError): doc.rename("../escape")
+    with pytest.raises(ValueError): doc.new("a/b")
+    assert doc.name == "ok"
+
+
+# ---------------------------------------------------------------- the work area
+
+def test_the_work_area_comes_from_the_environment_or_defaults_to_works_in_the_project(monkeypatch, tmp_path):
+    monkeypatch.setenv(document_module.WORKS_VAR, str(tmp_path / "area"))
+    assert works_dir() == tmp_path / "area"
+    monkeypatch.setenv(document_module.WORKS_VAR, "my_works")
+    assert works_dir() == document_module.env.ROOT / "my_works"                       # relative: from the project root
+    monkeypatch.setenv(document_module.WORKS_VAR, "  ")
+    assert works_dir() == document_module.env.ROOT / "works"
+    monkeypatch.delenv(document_module.WORKS_VAR)
+    assert works_dir() == document_module.env.ROOT / "works"
+
+
+def test_nothing_is_written_until_the_first_task_and_then_the_file_follows_every_change(tmp_path):
+    area = tmp_path / "works"                                                          # does not exist yet
+    doc = Document(area, "plan")
+    assert not area.exists()
+    doc.start("t", "lead", "q")
+    saved = area / "plan.json"
+    assert json.loads(saved.read_text(encoding="utf-8")) == doc.to_json()
+    doc.log("t", "a line")
+    assert json.loads(saved.read_text(encoding="utf-8"))["steps"][1]["lines"][0]["text"] == "a line"
+    doc.finish("t", "the answer")
+    assert json.loads(saved.read_text(encoding="utf-8"))["steps"][-1]["text"] == "the answer"
+    assert [p.name for p in area.iterdir()] == ["plan.json"]                           # no temp file left behind
+
+
+def test_the_file_keeps_text_outside_ascii(tmp_path):
+    doc = Document(tmp_path, "norsk")
+    doc.start("t", "lead", "hei jeg heter Åse → 日本")
+    assert "Åse" in (tmp_path / "norsk.json").read_text(encoding="utf-8")
+
+
+def test_without_a_store_the_document_is_kept_in_memory_only(tmp_path):
+    doc = Document(None, "mem")
+    doc.start("t", "lead", "q"); doc.finish("t", "a")
+    assert doc.path() is None and doc.snapshot()["file"] is None and list(tmp_path.iterdir()) == []
+
+
+def test_a_new_document_leaves_the_saved_one_and_ignores_results_of_tasks_sent_before(tmp_path):
+    doc = Document(tmp_path, "first")
+    doc.start("old", "lead", "before")
+    doc.new("second")
+    assert doc.name == "second" and doc.steps == [] and (tmp_path / "first.json").exists() and not (tmp_path / "second.json").exists()
+    doc.log("old", "late line"); doc.finish("old", "late result")                      # its run was still going
+    assert doc.steps == [] and not (tmp_path / "second.json").exists()
+    assert [s["task_id"] for s in json.loads((tmp_path / "first.json").read_text())["steps"]] == ["old", "old"]
+    doc.start("new", "lead", "after")
+    assert [s["type"] for s in json.loads((tmp_path / "second.json").read_text())["steps"]] == ["input", "log"]
+
+
+def test_a_new_document_without_a_name_gets_one_from_the_time_and_never_replaces_a_saved_one(tmp_path):
+    doc = Document(tmp_path)
+    doc.start("t", "lead", "q")
+    first = doc.name
+    doc.new()
+    assert doc.name != first
+    doc.start("t2", "lead", "q2")
+    assert len(list(tmp_path.glob("*.json"))) == 2
+
+
+def test_a_name_that_is_already_saved_is_refused(tmp_path):
+    (tmp_path / "taken.json").write_text("{}")
+    doc = Document(tmp_path, "mine")
+    with pytest.raises(FileExistsError): doc.new("taken")
+    with pytest.raises(FileExistsError): doc.rename("taken")
+    assert doc.name == "mine" and (tmp_path / "taken.json").read_text() == "{}"        # untouched
+
+
+def test_renaming_moves_the_saved_file_and_later_changes_go_to_the_new_name(tmp_path):
+    doc = Document(tmp_path, "draft")
+    doc.start("t", "lead", "q")
+    doc.rename("final")
+    assert doc.name == "final" and not (tmp_path / "draft.json").exists() and (tmp_path / "final.json").exists()
+    doc.finish("t", "a")
+    assert json.loads((tmp_path / "final.json").read_text())["name"] == "final"
+    assert json.loads((tmp_path / "final.json").read_text())["steps"][-1]["text"] == "a"
+    doc.rename("final")                                                                # same name: nothing to do
+    assert doc.name == "final"
+
+
+def test_renaming_before_anything_is_saved_just_changes_the_name(tmp_path):
+    doc = Document(tmp_path, "draft")
+    doc.rename("chosen")
+    doc.start("t", "lead", "q")
+    assert [p.name for p in tmp_path.iterdir()] == ["chosen.json"]
+
+
+def test_a_failing_save_is_reported_but_does_not_stop_the_run(tmp_path):
+    blocker = tmp_path / "not-a-folder"; blocker.write_text("x")
+    doc = Document(blocker / "works", "d")                                             # a folder cannot be made inside a file
+    doc.start("t", "lead", "q"); doc.log("t", "still logged")
+    assert "could not save" in doc.error and doc.find("t", "log")["lines"][0]["text"] == "still logged"
+
+
+def test_the_snapshot_says_where_the_document_is_saved(tmp_path):
+    doc = Document(tmp_path, "s")
+    assert doc.snapshot() == {"name": "s", "steps": [], "file": None, "error": None}
+    doc.start("t", "lead", "q")
+    snap = doc.snapshot()
+    assert snap["file"] == str(tmp_path / "s.json") and snap["steps"] == doc.steps
+
+
+# ---------------------------------------------------------------- Markdown
+
+def test_markdown_groups_each_task_as_input_log_and_result_in_order():
+    doc = Document(name="Plan")
+    doc.start("t1", "critic", "pick one"); doc.start("t2", "dummy", "hello")
+    doc.log("t1", "[critic] started"); doc.log("t1", "which one?", "question"); doc.log("t1", "the first", "answer")
+    doc.finish("t2", "echo"); doc.finish("t1", "chose the first")
+    assert doc.markdown() == (
+        "# Plan\n\n"
+        "## Task t1 → critic\n\n### Input\n\n> pick one\n\n"
+        "### Log\n\n> [critic] started\n> question: which one?\n> answer: the first\n\n"
+        "### Result\n\n> chose the first\n\n"
+        "## Task t2 → dummy\n\n### Input\n\n> hello\n\n### Result\n\n> echo\n")
+
+
+def test_markdown_marks_a_failure_and_skips_an_empty_log():
+    doc = Document(name="d")
+    doc.start("t", "dummy", "x"); doc.finish("t", "boom", ok=False)
+    assert "### Failed\n\n> boom" in doc.markdown() and "### Log" not in doc.markdown()
 
 
 def test_markdown_quotes_text_so_an_agent_cannot_break_the_structure():
-    doc = Document()
-    doc.add_result(doc.add_input("lead", "q"), "# A heading\n\n```\ncode\n```\n## another")
+    doc = Document(name="d")
+    doc.start("t", "lead", "q"); doc.log("t", "# a heading\n```"); doc.finish("t", "# A heading\n\n```\ncode\n```\n## another")
     md = doc.markdown()
-    assert "\n# A heading" not in md and "\n## another" not in md           # only quoted lines, never real headings
-    assert md.count("\n## ") == 2                                            # just the document's own two headings
+    assert "\n# A heading" not in md and "\n## another" not in md and "\n# a heading" not in md
+    assert md.count("\n## ") == 1                                                      # only the document's own task heading
     assert "> # A heading\n>\n> ```" in md
 
 
 def test_an_empty_text_is_still_shown():
-    assert quote("  \n") == "> (empty)"
-    assert quote("a\n\nb") == "> a\n>\n> b"
+    assert quote("  \n") == "> (empty)" and quote("a\n\nb") == "> a\n>\n> b"

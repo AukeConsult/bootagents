@@ -1,23 +1,42 @@
-"""The document built up by the tasks sent from the web page: when a task is sent its text is added, and when its run
-finishes the result (or the reason it failed) is added after it. Entries are numbered by task, so results of tasks that
-overlap can still be matched to their task. Kept in memory by the process serving the page, like the runs."""
+"""The document built up by the tasks sent from the web page: JSON with an array of steps, saved by name in a work area.
+
+Every task adds steps that share its `task_id` (the id the page uses for the task):
+    {"type": "input",  "task_id", "role", "at", "text"}        the task as it was sent
+    {"type": "log",    "task_id", "role", "lines": [...]}      what happened during the run; each line is
+                                                               {"at", "kind": "log" | "question" | "answer", "text"}
+    {"type": "result", "task_id", "role", "at", "ok", "secs", "text", "agent_task_id"}   the result, or why it failed
+The input and the (still empty) log are added when the task is sent, lines are appended as the run goes on, and the result
+is added when it ends. The array is in time order, so steps of tasks that overlap are mixed; group by `task_id`.
+
+The document has a name and, when it has a store folder, is written to `<store>/<name>.json` after every change (the
+monitor's store is the work area, `works_dir()`: BOOTAGENTS_WORKS in the environment or .env, default `works` in the
+project). Without a store it lives in memory only. Events for a task that is not in the document (it was sent before
+`new()`) are ignored."""
+import json
+import os
+import re
 import time
-from dataclasses import dataclass, field
+from pathlib import Path
+
+from functions import env
+
+WORKS_VAR = "BOOTAGENTS_WORKS"
+MAX_LINES = 300                                       # log lines kept per task
+NAME = re.compile(r"^\w[\w .-]{0,79}$")               # letters (any language), digits, _ space . -
+RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
-@dataclass
-class Entry:
-    n: int                      # the task number
-    kind: str                   # "input" | "result" | "failed"
-    role: str                   # the agent the task went to
-    text: str
-    gen: int = 0                # which version of the document it was added to (see Document.clear)
-    at: float = field(default_factory=time.time)
+def works_dir() -> Path:
+    """The work area documents are saved in: BOOTAGENTS_WORKS (a relative path is from the project root), else `works`."""
+    return env.ROOT / (os.environ.get(WORKS_VAR, "").strip() or "works")
 
-    def heading(self) -> str:
-        return {"input": f"Task {self.n} → {self.role}",
-                "result": f"Result of task {self.n} ({self.role})",
-                "failed": f"Task {self.n} failed ({self.role})"}[self.kind]
+
+def clean_name(name) -> str:
+    """The name as it will be used for the file, or ValueError. Names cannot reach outside the work area."""
+    name = str(name).strip()
+    if not NAME.match(name) or name[-1] in ". " or name.split(".")[0].strip().lower() in RESERVED:
+        raise ValueError("a name is 1 to 80 letters, digits, spaces, dots, dashes or underscores, and cannot end with a dot")
+    return name
 
 
 def quote(text: str) -> str:
@@ -25,33 +44,116 @@ def quote(text: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in (text.strip() or "(empty)").splitlines())
 
 
+def line_text(line: dict) -> str:
+    return line["text"] if line["kind"] == "log" else f"{line['kind']}: {line['text']}"
+
+
 class Document:
-    def __init__(self):
-        self.entries: list[Entry] = []
-        self.count = 0          # tasks added so far in this version
-        self.gen = 0            # bumped by clear(), so results of tasks sent before it are not added to the new document
+    def __init__(self, store: Path | None = None, name: str | None = None):
+        self.store = Path(store) if store else None
+        self.name = clean_name(name) if name else self.fresh_name()
+        self.steps: list[dict] = []
+        self.error: str | None = None                 # why the last save failed, if it did
 
-    def add_input(self, role: str, text: str) -> Entry:
-        """Add a task as it is sent; the returned entry is what the result is added against."""
-        self.count += 1
-        entry = Entry(self.count, "input", role, text, self.gen)
-        self.entries.append(entry)
-        return entry
+    # --- where it is saved
+    def path(self, name: str | None = None) -> Path | None:
+        return self.store / f"{name or self.name}.json" if self.store else None
 
-    def add_result(self, task: Entry, text: str, ok: bool = True) -> None:
-        """Add the outcome of the task (a result, or the reason it failed). Ignored if the document was cleared since."""
-        if task.gen == self.gen:
-            self.entries.append(Entry(task.n, "result" if ok else "failed", task.role, text, task.gen))
+    def taken(self, name: str) -> bool:
+        p = self.path(name)
+        return bool(p and p.exists())
 
-    def clear(self) -> None:
-        self.entries, self.count = [], 0
-        self.gen += 1
+    def fresh_name(self) -> str:
+        """A name from the time (document-2026-12-15-153045), made unique if a saved one has it."""
+        base = "document-" + time.strftime("%Y-%m-%d-%H%M%S")
+        name, n = base, 1
+        while self.taken(name):
+            n += 1
+            name = f"{base}-{n}"
+        return name
 
-    def snapshot(self) -> list[dict]:
-        return [dict(n=e.n, kind=e.kind, role=e.role, text=e.text, heading=e.heading()) for e in self.entries]
+    def save(self) -> None:
+        path = self.path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + ".tmp")                  # write, then replace: never a half-written document
+            tmp.write_text(json.dumps(self.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+            self.error = None
+        except OSError as e:                                          # a full disk must not stop the runs
+            self.error = f"could not save: {e}"
+
+    # --- changing the document
+    def start(self, task_id: str, role: str, text: str) -> None:
+        """A task was sent: add its input and an empty log."""
+        self.steps += [dict(type="input", task_id=task_id, role=role, at=time.time(), text=text),
+                       dict(type="log", task_id=task_id, role=role, lines=[])]
+        self.save()
+
+    def find(self, task_id: str, type: str) -> dict | None:
+        return next((s for s in self.steps if s["task_id"] == task_id and s["type"] == type), None)
+
+    def log(self, task_id: str, text: str, kind: str = "log") -> None:
+        """Append a line to the task's log: a log line from an agent, or the question it asked or the answer it got."""
+        step = self.find(task_id, "log")
+        if step is None or not text or self.find(task_id, "result"):
+            return
+        last = step["lines"][-1] if step["lines"] else None
+        if kind != "log" and last and last["kind"] == "log" and last["text"] == text:
+            last["kind"] = kind                           # the agent's own log line already says it: mark it, do not repeat it
+        else:
+            step["lines"].append(dict(at=time.time(), kind=kind, text=text))
+            del step["lines"][:-MAX_LINES]
+        self.save()
+
+    def finish(self, task_id: str, text: str, ok: bool = True, secs: float | None = None, agent_task_id: str | None = None) -> None:
+        """The run ended: add the result, or the reason it failed (ok=False)."""
+        step = self.find(task_id, "log")
+        if step is None or self.find(task_id, "result"):
+            return
+        self.steps.append(dict(type="result", task_id=task_id, role=step["role"], at=time.time(), ok=ok, secs=secs,
+                               text=text, agent_task_id=agent_task_id))
+        self.save()
+
+    def new(self, name: str | None = None) -> None:
+        """Start an empty document under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
+        name = clean_name(name) if name else self.fresh_name()
+        if self.taken(name):
+            raise FileExistsError(name)
+        self.steps, self.name, self.error = [], name, None
+
+    def rename(self, name: str) -> None:
+        """Give the document another name, moving its saved file. ValueError for a bad name, FileExistsError if it is used."""
+        name = clean_name(name)
+        if name == self.name:
+            return
+        if self.taken(name):
+            raise FileExistsError(name)
+        old, new = self.path(), self.path(name)
+        if old is not None and old.exists():
+            os.replace(old, new)
+        self.name = name
+
+    # --- reading it
+    def to_json(self) -> dict:
+        return {"name": self.name, "steps": self.steps}
+
+    def snapshot(self) -> dict:
+        """What the page gets: the document plus where it is saved (None until something has been saved) and any save error."""
+        path = self.path()
+        return {**self.to_json(), "file": str(path) if path and path.exists() else None, "error": self.error}
 
     def markdown(self) -> str:
-        out = ["# Document", ""]
-        for e in self.entries:
-            out += [f"## {e.heading()}", "", quote(e.text), ""]
+        groups: dict[str, dict] = {}                                  # by task, in the order the tasks were sent
+        for s in self.steps:
+            groups.setdefault(s["task_id"], {})[s["type"]] = s
+        out = [f"# {self.name}", ""]
+        for task_id, g in groups.items():
+            out += [f"## Task {task_id} → {g['input']['role']}", "", "### Input", "", quote(g["input"]["text"]), ""]
+            if g["log"]["lines"]:
+                out += ["### Log", "", quote("\n".join(line_text(line) for line in g["log"]["lines"])), ""]
+            if "result" in g:
+                out += ["### Result" if g["result"]["ok"] else "### Failed", "", quote(g["result"]["text"]), ""]
         return "\n".join(out)

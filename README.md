@@ -31,7 +31,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
-    document.py     Document: the page's running document; each task is added when sent and its result after it
+    document.py     Document: the page's JSON document of input/log/result steps per task, saved by name in the work area
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
@@ -134,7 +134,8 @@ ANTHROPIC_MODEL=claude-sonnet-5-5
 
 Every runnable reads it when it starts, from the current directory or else the project root. A variable already set in
 the terminal wins over the file, and a blank value in the file is skipped. Without a key the agents use the offline
-stand-in. The file can also set `A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
+stand-in. The file can also set `BOOTAGENTS_WORKS` (where the page's document is saved, see [The document](#the-document)),
+`A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
 apply to agents started afterwards, so restart the server after editing it.
 
 ### From the web page
@@ -151,19 +152,49 @@ http://127.0.0.1:9000, then:
    `bootagents-worker <role> <port>`, appears there too). The line beside the list shows the input it takes and the
    output it returns.
 2. Write the task and press **Send**.
-3. The run appears under the form: the agent's log lines stream in as it works, sub-agents included. If an agent asks a
-   question, it appears with an answer box (press Enter or **Answer**). When the run finishes its log folds away.
-4. The **Document** section is built from your tasks: each task is added when you send it ("Task 3 → lead"), and when
-   its run finishes the result, or the reason it failed, is added after it ("Result of task 3 (lead)"). Tasks that run
-   at the same time keep their numbers, so each result stays matched to its task. **download .md** saves the document as
-   Markdown (every entry is a quoted block, so an agent's text cannot break its structure), and **clear** starts a new
-   one (a result that arrives after a clear is not added to it).
+3. The task appears in the **Document** section as one card, newest first: the input you sent, the log of the run (the
+   agent's log lines stream in as it works, sub-agents included) and, when it ends, the result or the reason it failed.
+   If an agent asks a question, it is in the log with an answer box (press Enter or **Answer**), and your answer is
+   logged too.
 
 A banner at the top of the page says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
 with canned text, because `ANTHROPIC_API_KEY` was not set when they started) or green "LIVE Claude" with the model.
 
-Below that is the agent tree, with each agent's status and recent log lines. The runs and the document live in memory in
-the monitor process, so they are gone when the server stops, and only the last 20 runs are kept.
+Below that is the agent tree, with each agent's status and recent log lines.
+
+#### The document
+
+The document is JSON with an array of steps. Every task adds up to three steps that share one `task_id`, so a task is
+always a group of input, log and result:
+
+```json
+{"name": "Weekly review", "steps": [
+  {"type": "input",  "task_id": "059b546b497a", "role": "critic", "at": 1765800000.1, "text": "suggest which database to pick"},
+  {"type": "log",    "task_id": "059b546b497a", "role": "critic", "lines": [
+      {"at": 1765800000.4, "kind": "log",      "text": "[critic] started task d16afed6: ..."},
+      {"at": 1765800001.0, "kind": "question", "text": "Any constraints or preferences ...?"},
+      {"at": 1765800009.2, "kind": "answer",   "text": "it must be free"}]},
+  {"type": "result", "task_id": "059b546b497a", "role": "critic", "at": 1765800011.5, "ok": true, "secs": 11.4,
+   "text": "...", "agent_task_id": "d16afed6..."}
+]}
+```
+
+The input and an empty log are added when you press Send, log lines, questions and answers are appended as the run goes
+on, and the result is added when it ends (a failure is a result with `"ok": false` and the reason as its text). The array
+is in time order, so tasks that run at the same time are mixed: group by `task_id`. `task_id` is the page's id for the
+task; `agent_task_id` is the id the agent gave it.
+
+The document has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
+folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), and it is created
+when the first task is saved. A new server starts a new document named from the time (`document-2026-12-15-153045`).
+Change the name in the box above the cards (the saved file is renamed; a name that is already saved is refused), and
+**new document** starts an empty one while the saved one stays in the work area (a task still running when you press it
+finishes into the old document). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
+**.json** download the document (the Markdown quotes every entry, so an agent's text cannot break its structure).
+The page shows where the file is saved. Saved documents are not loaded again, so after a restart they stay as files.
+
+The run state (the answer box, the agent tree) lives in memory in the monitor process and is gone when the server stops,
+and only the last 20 runs are kept; the saved document is what stays.
 
 The page can make agents do work, so it only serves itself: requests must be addressed to `127.0.0.1:9000` or
 `localhost:9000`, a request from another web site's page is refused, and a task can only be sent to a running

@@ -144,28 +144,74 @@ def test_an_agent_with_an_api_key_reports_that_it_is_live_and_which_model(client
 
 def test_the_page_has_the_document_section(client):
     page = client.get("/").text
-    assert "<h1>Document" in page and "api/document.md" in page and "api/document" in page and "id=clr" in page
+    assert "<h1>Document</h1>" in page and "api/document.md" in page and "api/document.json" in page
+    assert "id=dname" in page and "id=dnew" in page and "api/document/name" in page and "api/document/new" in page
 
 
-def test_the_document_starts_empty(client):
-    assert client.get("/api/document").json() == []
-    r = client.get("/api/document.md")
-    assert r.status_code == 200 and r.text == "# Document\n"
-    assert r.headers["content-type"].startswith("text/markdown")
-    assert 'filename="document.md"' in r.headers["content-disposition"]
+def test_the_document_starts_empty_and_unsaved(client):
+    doc = client.get("/api/document").json()
+    assert doc["steps"] == [] and doc["name"].startswith("document-20") and doc["file"] is None and doc["error"] is None
+    md = client.get("/api/document.md")
+    assert md.status_code == 200 and md.text == f"# {doc['name']}\n" and md.headers["content-type"].startswith("text/markdown")
+    js = client.get("/api/document.json")
+    assert js.status_code == 200 and js.headers["content-type"].startswith("application/json")
+    assert js.json() == {"name": doc["name"], "steps": []}
+    assert f"filename*=UTF-8''{doc['name']}.json" in js.headers["content-disposition"]
 
 
-def test_the_document_endpoints_are_local_only_and_clearing_must_be_json(registry):
+def test_the_document_endpoints_are_local_only_and_changes_must_be_json(registry):
     with TestClient(monitor.app, base_url="http://evil.example:9000") as c:
         assert c.get("/api/document").status_code == 403 and c.get("/api/document.md").status_code == 403
-        assert c.post("/api/document/clear", json={}).status_code == 403
+        assert c.get("/api/document.json").status_code == 403
+        assert c.post("/api/document/new", json={}).status_code == 403
+        assert c.post("/api/document/name", json={"name": "x"}).status_code == 403
     with TestClient(monitor.app, base_url=LOCAL) as c:
-        monitor.RUNS.document.add_input("lead", "keep me")
-        assert c.post("/api/document/clear", content="{}", headers={"Content-Type": "text/plain"}).status_code == 415
-        assert c.post("/api/document/clear", json={}, headers={"Origin": "http://evil.example"}).status_code == 403
-        assert len(c.get("/api/document").json()) == 1                       # none of the refused requests cleared it
-        assert c.post("/api/document/clear", json={}).status_code == 200
-        assert c.get("/api/document").json() == []
+        monitor.RUNS.document.start("keep", "lead", "keep me")
+        before = c.get("/api/document").json()["name"]
+        for path, body in (("/api/document/new", {}), ("/api/document/name", {"name": "changed"})):
+            assert c.post(path, content=json.dumps(body), headers={"Content-Type": "text/plain"}).status_code == 415
+            assert c.post(path, json=body, headers={"Origin": "http://evil.example"}).status_code == 403
+        doc = c.get("/api/document").json()
+        assert doc["name"] == before and len(doc["steps"]) == 2                  # none of the refused requests changed it
+
+
+def test_a_new_document_can_be_started_with_or_without_a_name(client, tmp_path):
+    monitor.RUNS.document.store = tmp_path / "area"                              # a saved name is never given out twice
+    monitor.RUNS.document.start("t", "lead", "q")
+    first = client.get("/api/document").json()["name"]
+    r = client.post("/api/document/new", json={})
+    assert r.status_code == 200 and r.json()["name"] != first
+    assert client.get("/api/document").json()["steps"] == []
+    assert client.post("/api/document/new", json={"name": "Weekly review"}).json() == {"name": "Weekly review"}
+    assert client.post("/api/document/new", json={"name": "   "}).json()["name"].startswith("document-20")   # blank: automatic
+    assert client.post("/api/document/new", content="not json", headers=JSON).status_code == 200         # no body is fine
+
+
+def test_the_document_can_be_renamed_and_bad_or_used_names_are_refused(client, tmp_path):
+    monitor.RUNS.document.store = tmp_path / "area"
+    monitor.RUNS.document.start("t", "lead", "q")
+    old = client.get("/api/document").json()
+    assert old["file"] is not None
+    assert client.post("/api/document/name", json={"name": "Final plan"}).json() == {"name": "Final plan"}
+    doc = client.get("/api/document").json()
+    assert doc["name"] == "Final plan" and doc["file"].endswith("Final plan.json")
+    assert [p.name for p in (tmp_path / "area").iterdir()] == ["Final plan.json"]
+    for bad in ("../escape", "a/b", "", "con", "x" * 81):
+        r = client.post("/api/document/name", json={"name": bad})
+        assert r.status_code == 400 and "error" in r.json()
+    assert client.post("/api/document/name", json={"nope": 1}).status_code == 400
+    assert client.post("/api/document/name", json={"name": 5}).status_code == 400
+    (tmp_path / "area" / "other.json").write_text("{}")
+    r = client.post("/api/document/name", json={"name": "other"})
+    assert r.status_code == 409 and "already exists" in r.json()["error"]
+    assert r.json() and client.get("/api/document").json()["name"] == "Final plan"
+    assert client.post("/api/document/new", json={"name": "other"}).status_code == 409
+
+
+def test_the_download_names_follow_the_document_name_even_outside_ascii(client):
+    client.post("/api/document/new", json={"name": "møte 日本"})
+    r = client.get("/api/document.md")
+    assert "filename*=UTF-8''m%C3%B8te%20%E6%97%A5%E6%9C%AC.md" in r.headers["content-disposition"]
 
 
 def test_a_task_sent_from_the_page_runs_on_a_real_agent(client, registry):
@@ -178,26 +224,68 @@ def test_a_task_sent_from_the_page_runs_on_a_real_agent(client, registry):
     assert any("[dummy] running handlers.dummy:dummy_echo" in line for line in run["logs"])
 
 
-def test_the_task_and_then_its_result_are_added_to_the_document(client, registry):
+def test_a_task_becomes_input_log_and_result_steps_with_its_id_and_is_saved(client, registry, tmp_path):
+    monitor.RUNS.document.store = tmp_path / "area"
     with agent(Dummy, "dummy", registry) as port:
         run_id = client.post("/api/tasks", json={"port": port, "text": "hello document"}).json()["id"]
         wait_for(client, run_id, "completed")
     doc = client.get("/api/document").json()
-    assert [(e["n"], e["kind"], e["role"]) for e in doc] == [(1, "input", "dummy"), (1, "result", "dummy")]
-    assert doc[0]["text"] == "hello document"
-    assert json.loads(doc[1]["text"]) == {"echo": "hello document", "length": 14}
+    assert [(s["type"], s["task_id"], s["role"]) for s in doc["steps"]] == [
+        ("input", run_id, "dummy"), ("log", run_id, "dummy"), ("result", run_id, "dummy")]
+    input_, log, result = doc["steps"]
+    assert input_["text"] == "hello document"
+    assert any(l["kind"] == "log" and "[dummy] running handlers.dummy:dummy_echo" in l["text"] for l in log["lines"])
+    assert result["ok"] is True and json.loads(result["text"]) == {"echo": "hello document", "length": 14}
+    assert result["agent_task_id"] and result["agent_task_id"] != run_id           # the agent's own id is kept beside ours
+    saved = json.loads(open(doc["file"], encoding="utf-8").read())                  # the same document is on disk, by name
+    assert doc["file"] == str(tmp_path / "area" / f"{doc['name']}.json") and saved == {"name": doc["name"], "steps": doc["steps"]}
     md = client.get("/api/document.md").text
-    assert "## Task 1 → dummy\n\n> hello document" in md and "## Result of task 1 (dummy)" in md
-    assert md.index("Task 1 →") < md.index("Result of task 1")             # the result comes after the task
+    assert f"## Task {run_id} → dummy\n\n### Input\n\n> hello document\n\n### Log" in md and "### Result" in md
+    assert md.index("### Input") < md.index("### Log") < md.index("### Result")
 
 
-def test_a_failed_task_adds_its_reason_and_a_second_task_continues_the_document(client, registry):
+def test_a_failed_task_is_a_result_that_is_not_ok_and_a_second_task_is_a_new_group(client, registry):
     with agent(Worker, "note_editor", registry) as bad, agent(Dummy, "dummy", registry) as good:
-        wait_for(client, client.post("/api/tasks", json={"port": bad, "text": "just words"}).json()["id"], "failed")
-        wait_for(client, client.post("/api/tasks", json={"port": good, "text": "second"}).json()["id"], "completed")
-    doc = client.get("/api/document").json()
-    assert [(e["n"], e["kind"]) for e in doc] == [(1, "input"), (1, "failed"), (2, "input"), (2, "result")]
-    assert "JSON object with the fields: id, text" in doc[1]["text"]
+        first = client.post("/api/tasks", json={"port": bad, "text": "just words"}).json()["id"]
+        wait_for(client, first, "failed")
+        second = client.post("/api/tasks", json={"port": good, "text": "second"}).json()["id"]
+        wait_for(client, second, "completed")
+    steps = client.get("/api/document").json()["steps"]
+    assert [(s["type"], s["task_id"]) for s in steps] == [("input", first), ("log", first), ("result", first),
+                                                          ("input", second), ("log", second), ("result", second)]
+    assert steps[2]["ok"] is False and "JSON object with the fields: id, text" in steps[2]["text"] and steps[5]["ok"] is True
+
+
+def test_a_question_and_the_human_answer_are_in_the_documents_log(client, registry):
+    with agent(Worker, "critic", registry) as port:
+        run_id = client.post("/api/tasks", json={"port": port, "text": "suggest which database to pick"}).json()["id"]
+        wait_for(client, run_id, "asking")
+        log = next(s for s in client.get("/api/document").json()["steps"] if s["type"] == "log")
+        assert log["lines"][-1]["kind"] == "question" and "constraints" in log["lines"][-1]["text"]
+        client.post(f"/api/tasks/{run_id}/answer", json={"text": "it must be free"})
+        wait_for(client, run_id, "completed")
+    steps = client.get("/api/document").json()["steps"]
+    lines = next(s for s in steps if s["type"] == "log")["lines"]
+    question = next(l["text"] for l in lines if l["kind"] == "question")
+    assert [l["text"] for l in lines].count(question) == 1                          # shown once, not as a log line and again as the question
+    feedback = [(l["kind"], l["text"]) for l in lines if l["kind"] != "log"]
+    assert [k for k, _ in feedback] == ["question", "answer"] and feedback[1][1] == "it must be free"
+    assert lines.index(next(l for l in lines if l["kind"] == "answer")) > lines.index(next(l for l in lines if l["kind"] == "question"))
+    assert "it must be free" in steps[-1]["text"]
+
+
+def test_a_new_document_while_a_task_runs_leaves_the_result_in_the_old_one(client, registry, tmp_path):
+    monitor.RUNS.document.store = tmp_path / "area"
+    with agent(Worker, "critic", registry) as port:
+        run_id = client.post("/api/tasks", json={"port": port, "text": "suggest which database to pick"}).json()["id"]
+        wait_for(client, run_id, "asking")
+        old_name = client.get("/api/document").json()["name"]
+        assert client.post("/api/document/new", json={"name": "next"}).status_code == 200
+        client.post(f"/api/tasks/{run_id}/answer", json={"text": "free"})
+        wait_for(client, run_id, "completed")
+    assert client.get("/api/document").json()["steps"] == []                        # the finished task is not in the new document
+    saved = json.loads((tmp_path / "area" / f"{old_name}.json").read_text(encoding="utf-8"))
+    assert [s["type"] for s in saved["steps"]] == ["input", "log"]                  # and the old file is as it was when we left it
 
 
 def test_a_question_from_the_agent_is_answered_on_the_page(client, registry):

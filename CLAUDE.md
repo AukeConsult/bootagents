@@ -11,9 +11,14 @@ with one result. See README.md for the full description.
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` and stays up; `monitor` is the web page (port 9000)
   with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
   page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.document`
-  (`functions.document.Document`) is the page's running document: `start()` adds the task, the end of `drive()` adds the
-  result or failure (matched by task number; `clear()` bumps a generation so late results of earlier tasks are dropped);
-  served at `/api/document`, `/api/document.md` and `POST /api/document/clear`. Every agent writes `live` and `model`
+  (`functions.document.Document`) is the page's document: JSON `{"name", "steps"}`, an array of `input`, `log` and
+  `result` steps that share the run id as `task_id`. `Runs.start()` adds the input and an empty log, `drive()` appends log
+  lines, the question and the human's answer (`kind` log/question/answer) and `finish()` adds the result (`ok` false for a
+  failure). Events for a task not in the document (sent before `new()`) are ignored, so there is no generation counter. It is
+  saved as `<name>.json` after every change in the work area `works_dir()` (`BOOTAGENTS_WORKS`, relative to the project
+  root, default `works/`, git-ignored; names are validated by `clean_name`, never a path); the monitor builds it with a
+  store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
+  Routes: `/api/document`, `.md`, `.json`, `POST /api/document/name` (rename) and `POST /api/document/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. Every monitor route goes
   through `local_only` (Host must be `127.0.0.1:9000`/`localhost:9000`, no foreign Origin, writes must be JSON); keep new
