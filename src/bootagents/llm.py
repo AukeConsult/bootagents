@@ -25,8 +25,9 @@ async def plan(request: str) -> list[dict]:
     """The AI decides how many sub-agents to spin up, with what roles and tasks."""
     if LIVE:
         r = await _client().messages.create(model=MODEL, max_tokens=1024, tools=[SPAWN_TOOL],
-            tool_choice={"type": "tool", "name": "spawn_subagents"},
-            system="You are a lead agent. Break the request into independent parallel subtasks for sub-agents.",
+            tool_choice={"type": "auto"},                # forced tool_choice is rejected by newer models
+            system="You are a lead agent. Break the request into independent parallel subtasks for sub-agents. "
+                   "Always respond by calling the spawn_subagents tool.",
             messages=[{"role": "user", "content": request}])
         for b in r.content:
             if b.type == "tool_use":
