@@ -106,6 +106,7 @@ message carry the context around it:</p>
   <tr><th>Metadata key</th><th>Meaning</th></tr>
   <tr><td><code data-fill="metadata.parent_task">parent_task</code></td><td>The caller's own task id, when the caller is an agent. It shows up in the first log line, so a log can be followed from parent to child.</td></tr>
   <tr><td><code data-fill="metadata.service_id">service_id</code></td><td>The service this task belongs to (set with <code data-fill="service_var">BOOTAGENTS_SERVICE_ID</code>, shown at the right of the menu). An agent stamps it on <em>every</em> message it sends about the task: log lines, questions, the result, a failure, and the tasks and answers it sends down to its sub-agents.</td></tr>
+  <tr><td><code data-fill="metadata.skillset">skillset</code></td><td>The rules the session's skillset sets: which roles, tools and credentials the task and the sub-agents below it may use, and some limits. Every agent that receives it applies it and passes it down with each sub-agent task; a skillset that does not parse fails the task.</td></tr>
   <tr><td><code data-fill="metadata.brief">brief</code></td><td>What came before: earlier tasks of the same session and their results, as one text. LLM and loop agents put it into their prompt, a plain agent ignores it. It is never passed down to sub-agents: the parent writes their tasks itself.</td></tr>
 </table>
 <p>How the agent was started (role, depth, budget, parent port) is not in the message. It is on the agent's command line.</p>

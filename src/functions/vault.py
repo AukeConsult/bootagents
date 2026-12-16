@@ -14,6 +14,13 @@ session and the registry only ever carry the name. How a value travels:
       v
   a tool's code          `get(name)`, allowed only inside a call to a tool that declared the name (scope)
 
+Besides secrets.env a top-level agent also takes, for one task, the secrets stored in the skillset that task runs under
+(`skillset.secrets_of`; the skillset file is the only place such a value is kept, and it never travels: the message carries the
+skillset's name and its credential names only). They are held in a per-task view (use_task_secrets), not in the process-wide
+dict, so two tasks never see each other's values and a value is gone when its task ends; get/grant/scrub/held read the view
+first. A value can also come from the environment (.env) as the last fallback: from_environment. Every value that is held, from
+whichever source, is scrubbed and is handed to sub-agents only through grant and their stdin.
+
 Defence in depth: scrub() replaces any held value in text with `[secret:name]`, and runs on tool results, errors, log
 lines, answers and failure messages, so a value a tool returned by mistake still never reaches the model, the caller or the
 session. It catches the value as is (and JSON-escaped), not a transformed copy, so a tool must not return a secret at all.
@@ -37,6 +44,7 @@ MIN_SCRUB = 4
 MAX_HANDOFF = 1 << 20                          # bytes of credentials handed to one child
 
 _held: dict[str, str] = {}
+_task: contextvars.ContextVar[dict] = contextvars.ContextVar("vault_task", default={})   # the values of the task this context runs (never mutated)
 _allowed: contextvars.ContextVar[frozenset] = contextvars.ContextVar("vault_allowed", default=frozenset())
 
 
@@ -75,6 +83,33 @@ def load_file(names) -> dict[str, str]:
     return {k.lower(): v for k, v in pairs.items() if k.lower() in wanted and v}
 
 
+def from_environment(names) -> dict[str, str]:
+    """The wanted credentials that the environment has under the name in capitals (BRAVE_API_KEY): where .env puts them. The lowest
+    priority of the sources, and the weakest: every child process inherits the environment, so secrets.env is better."""
+    return {n: os.environ[n.upper()] for n in names if valid_name(n) and os.environ.get(n.upper(), "").strip()}
+
+
+def sources(names) -> dict[str, dict[str, bool]]:
+    """Where each credential could come from, as yes/no only (never a value): the secrets file, the environment."""
+    in_file = load_file(names)
+    return {n: {"file": n in in_file, "environment": bool(from_environment([n]))} for n in names}
+
+
+def use_task_secrets(values: dict) -> contextvars.Token:
+    """From here on, in this context, `values` are held for the task (valid names, non-empty strings only). They shadow the
+    process-wide ones of the same name. Undo with reset_task_secrets(token), in the same context."""
+    return _task.set({n: v for n, v in values.items() if valid_name(n) and isinstance(v, str) and v})
+
+
+def reset_task_secrets(token: contextvars.Token) -> None:
+    _task.reset(token)
+
+
+def _view() -> dict[str, str]:
+    """What this context holds: the process-wide credentials, with the task's own on top."""
+    return {**_held, **_task.get()} if _task.get() else _held
+
+
 # ---- what this process holds
 def hold(values: dict, only=None) -> None:
     """Keep the credentials (only the names in `only`, when given) in this process."""
@@ -89,16 +124,17 @@ def clear() -> None:
 
 def held() -> list[str]:
     """The names (never the values) of the credentials this process holds."""
-    return sorted(_held)
+    return sorted(_view())
 
 
 def available(name: str) -> bool:
-    return name in _held
+    return name in _view()
 
 
 def grant(names) -> dict[str, str]:
     """The part of what this process holds that a child declared it needs: never more than the parent has."""
-    return {n: _held[n] for n in names if n in _held}
+    view = _view()
+    return {n: view[n] for n in names if n in view}
 
 
 # ---- use
@@ -117,17 +153,19 @@ def get(name: str) -> str:
     only while it runs."""
     if name not in _allowed.get():
         raise VaultError(f"credential {name!r} may not be read here: declare it with @tool(..., credentials=[{name!r}])")
-    if name not in _held:
-        raise VaultError(f"credential {name!r} is not available to this agent: put it in secrets.env, or the agent that "
-                         "starts this one must hold it and this role must declare it")
-    return _held[name]
+    view = _view()
+    if name not in view:
+        raise VaultError(f"credential {name!r} is not available to this agent: put it in secrets.env or in the skillset, or the "
+                         "agent that starts this one must hold it and this role must declare it")
+    return view[name]
 
 
 def scrub(text: str) -> str:
     """The text with every held value replaced by [secret:name]."""
-    if not _held or not text:
+    view = _view()
+    if not view or not text:
         return text
-    for name, value in sorted(_held.items(), key=lambda item: -len(item[1])):
+    for name, value in sorted(view.items(), key=lambda item: -len(item[1])):
         if len(value) >= MIN_SCRUB:
             for form in {value, json.dumps(value)[1:-1]}:
                 text = text.replace(form, f"[secret:{name}]")

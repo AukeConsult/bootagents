@@ -184,11 +184,11 @@ def test_a_failed_task_carries_the_service_id_too(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- the session
 
 def test_the_session_has_a_settings_tag_with_the_service_id(monkeypatch):
-    assert Session().to_json()["settings"] == {"service_id": None}                      # not set: null, the tag is still there
+    assert Session().to_json()["settings"]["service_id"] is None                        # not set: null, the tag is still there
     monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-7")
     doc = Session(name="d")
-    assert list(doc.to_json()) == ["name", "settings", "steps"] and doc.to_json()["settings"] == {"service_id": "shop-7"}
-    assert doc.snapshot()["settings"] == {"service_id": "shop-7"}
+    assert list(doc.to_json()) == ["name", "settings", "steps"] and doc.to_json()["settings"]["service_id"] == "shop-7"
+    assert doc.snapshot()["settings"]["service_id"] == "shop-7"
     assert "Service id: shop-7" in doc.markdown()
 
 
@@ -197,12 +197,12 @@ def test_the_settings_are_saved_in_the_file_and_follow_a_new_session(tmp_path, m
     doc = Session(tmp_path, "first")
     doc.start("t1", "lead", "x"); doc.finish("t1", "y")
     saved = json.loads((tmp_path / "first.json").read_text(encoding="utf-8"))
-    assert saved["settings"] == {"service_id": "shop-7"} and list(saved) == ["name", "settings", "steps"]
+    assert saved["settings"]["service_id"] == "shop-7" and list(saved) == ["name", "settings", "steps"]
     monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-8")
     doc.new("second")
-    assert doc.settings == {"service_id": "shop-8"} and doc.steps == []
+    assert doc.settings["service_id"] == "shop-8" and doc.steps == []
     doc.rename("renamed")
-    assert doc.settings == {"service_id": "shop-8"}
+    assert doc.settings["service_id"] == "shop-8"
 
 
 def test_the_markdown_names_the_service_only_when_there_is_one(monkeypatch):

@@ -44,9 +44,9 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | plain text naming the options to compare and the goal or constraints that matter, with the known facts included. | plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason. |
 | `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | plain text saying what to look up, change or record, with any note ids or wording needed. | plain text report of what was found or changed, citing note ids. |
 | `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | plain text describing what to write or review; include the language or framework and any code to review. | plain text with the code in fenced blocks, naming the language and any assumptions. |
-| `contact_book` | sql | Looks up, adds and updates people in the contact book, a SQL table of names, emails and phone numbers. Cannot delete. | plain text: who to look up, add or change in the contact book, with the details to store. | plain text: what was found, added or changed, naming the contact and its id. |
 | `credential_check` | plain | Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential. | any text (it is ignored). Format: any text (it is ignored). | a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}. |
 | `critic` | llm | Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or design. | plain text containing the plan, answer or design to examine, written out in full. | plain text: the top few issues ranked by importance, each with a one-line fix or mitigation. |
+| `delete_rows` | sql | Deletes rows of the contacts table (key id; fields name, email, phone, notes). Cannot add or change rows. | plain text: which row of the contacts table to delete, identified by its id or by values that match exactly one row. | plain text: the id of the row that was deleted, or why nothing was deleted. |
 | `done_check` | llm | Judges whether a result does what its task asked, and says what is missing. The checker of a repeat role whose condition is a judgement. | JSON text {"task": what was asked, "result": the latest attempt, "round": the attempt number}. | a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else. |
 | `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | any text. Format: plain text, passed to the function as `text`. | a JSON object {"echo": the text, "length": its number of characters}. |
 | `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | plain text listing the claims to check, one per line, with their source if known. | plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason. |
@@ -55,9 +55,11 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `note_editor` | plain | Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM. | the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string). | a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist. |
 | `note_finder` | plain | Reads the notes database and returns the notes containing a word or phrase. A plain Python function, no LLM. | the word or phrase to search for. Format: plain text, passed to the function as `query`. | a JSON list of the notes whose text contains it, oldest first, each {"id", "text", "created"}; [] if none match. |
 | `note_keeper` | plain | Stores a new note in the notes database and returns the stored row. A plain Python function, no LLM. | the text of the note to store. Format: plain text, passed to the function as `text`. | a JSON object with the stored note {"id", "text", "created"}. |
+| `read_rows` | sql | Reads rows of the contacts table (key id; fields name, email, phone, notes). Read only: it cannot add, change or delete anything. | plain text: which rows of the contacts table to read: a name, an email, a word to search for, or all of them. | plain text: the rows found, one per line with their id, or that none matched. |
 | `refine` | repeat | Writes something and improves it round by round until a checker judges it good enough, at most 3 times; fails if it never is. | plain text: what to write, and what makes it good enough (the checker judges the result against this). | plain text: the final version, which the checker accepted. |
 | `researcher` | llm | Gathers facts, background and the available options on a topic. | plain text naming the topic and what to find out about it. | plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation. |
 | `summarizer` | llm | Condenses supplied material into a short, faithful summary. | plain text that includes the material to condense in full, and who the summary is for. | plain text: a short summary of the key points in the order a reader needs them, with no new facts. |
+| `update_rows` | sql | Adds rows to the contacts table and changes existing ones (key id; fields name, email, phone, notes). Cannot delete. | plain text: which row of the contacts table to add or change, with the values to store. | plain text: the row that was added or changed, with its id. |
 | `web_reader` | web | Reads web pages at addresses it is given and answers questions about them or extracts data (text, links, tables). Cannot search; reads only public sites that allow it in robots.txt; cannot log in or run JavaScript. | plain text: the address(es) of the page(s) to read, and what to find out or extract from them. | plain text: the answer or the extracted data, naming the page each part came from. Says so when a page could not be read. |
 | `web_researcher` | web | Researches a question on the web: searches, reads the best pages and answers with sources. Needs the brave_api_key credential. Reads only public sites that allow it in robots.txt; cannot log in or run JavaScript. | plain text: the question to research, and what a good answer needs (how recent, how detailed). | plain text: the answer, then a list of the sources (address and what it supplied). Says what could not be found. |
 | `word_counter` | plain | Counts the words and sentences in a text and finds its longest word. A plain Python function, no LLM. | the text to analyse. Format: plain text, passed to the function as `text`. | a JSON object {"words", "sentences", "longest_word"}. |
@@ -75,7 +77,7 @@ Weighs options and trade-offs against the user's goals and reaches a reasoned re
 - **Output:** plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason.
 - **Use when:** there are several candidates to compare, or a decision must be made from known facts.
 - **Avoid when:** the facts still have to be found first, or only a summary or a piece of writing is needed.
-- **Asks the user:** when the right choice depends on a constraint or preference only the user knows, such as budget, scale or skills.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -94,7 +96,7 @@ Answers questions about the stored notes and records or corrects notes, using th
 - **Tools:** `note_add` (Store a new note in the database and return it); `note_update` (Change the text of an existing note and return the updated note); `note_search` (Find the notes whose text contains a word or phrase (case-insensitive)); `note_list` (List every stored note, oldest first)
 - **Use when:** the task needs judgement on top of the stored notes, such as finding the relevant ones, summarising them, or deciding what to record.
 - **Avoid when:** a single exact lookup or insert is enough (use note_finder or note_keeper, which cost no LLM call).
-- **Asks the user:** when it is unclear which note the user means.
+- **Asks the user:** only if it is unclear which item is meant
 
 Instructions:
 
@@ -111,43 +113,12 @@ Writes or reviews small pieces of code, queries and technical designs.
 - **Output:** plain text with the code in fenced blocks, naming the language and any assumptions.
 - **Use when:** the request needs a snippet, a query, a script outline, or a technical design or review.
 - **Avoid when:** the task is non-technical, or needs a large multi-file build.
-- **Asks the user:** when the language, framework or environment is not given and changes the answer.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
 > You are a coder sub-agent. Produce correct, minimal code or a concrete technical design for your task. Name the
 > language and any assumptions. Keep examples short and runnable; explain only what is not obvious from the code.
-
-### contact_book
-
-Looks up, adds and updates people in the contact book, a SQL table of names, emails and phone numbers. Cannot delete.
-
-- **Kind:** sql: reads and writes the database tables it describes
-- **Runnable:** `bootagents.sql_worker:SQLWorker`
-- **Input:** plain text: who to look up, add or change in the contact book, with the details to store.
-- **Output:** plain text: what was found, added or changed, naming the contact and its id.
-- **Database:** `contacts.db` (SQLite); the agent can only do what each table's `Allow` says
-- **Table `contacts`:** may find, add, update; columns `id` (integer, key), `name` (text, required), `email` (text), `phone` (text), `notes` (text)
-- **Use when:** a person's contact details must be found, stored or corrected.
-- **Avoid when:** the task needs anything other than contact details, or a contact must be deleted.
-- **Asks the user:** only if it is unclear which contact is meant.
-
-Instructions:
-
-> You keep the contact book. Use your tools to find, add and change contacts; never invent a contact or a detail. Look a
-> person up before adding them, so nobody is entered twice, and when several contacts match, list them instead of guessing
-> which one is meant. To change a contact you need its id: find it first. Say what you did, with the contact's id.
->
-> ## Tables
->
-> ### contacts
-> People we know. One row per person.
-> Allow: find, add, update
->
-> - name (text, required): the person's full name
-> - email (text): email address
-> - phone (text): phone number, in any format
-> - notes (text): anything else worth remembering about the person
 
 ### credential_check
 
@@ -161,7 +132,7 @@ Diagnostic that reports whether the demo_token credential reached this agent, wi
 - **Credentials:** `demo_token` (held by the agent and passed down by its parent; they never appear in a task or a model query)
 - **Use when:** you need to check that credentials are passed down the agent tree correctly.
 - **Avoid when:** any real work; it only reports on the demo_token credential.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -178,13 +149,45 @@ Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or 
 - **Output:** plain text: the top few issues ranked by importance, each with a one-line fix or mitigation.
 - **Use when:** a proposal or conclusion should be stress-tested, or the risks of an approach are worth spelling out.
 - **Avoid when:** there is nothing to critique yet, or the user wants options generated rather than judged.
-- **Asks the user:** rarely; only if you cannot tell what the thing under review is supposed to achieve.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
 > You are a critic sub-agent. Find what could go wrong with the subject of your task: flawed assumptions, risks, missing
 > cases, hidden costs. Rank the issues by importance and give the top few, each with a one-line fix or mitigation. Be
 > specific; do not pad with generic warnings.
+
+### delete_rows
+
+Deletes rows of the contacts table (key id; fields name, email, phone, notes). Cannot add or change rows.
+
+- **Kind:** sql: reads and writes the database tables it describes
+- **Runnable:** `bootagents.sql_worker:SQLWorker`
+- **Input:** plain text: which row of the contacts table to delete, identified by its id or by values that match exactly one row.
+- **Output:** plain text: the id of the row that was deleted, or why nothing was deleted.
+- **Database:** `contacts.db` (SQLite); the agent can only do what each table's `Allow` says
+- **Table `contacts`:** may find, delete; columns `id` (integer, key), `name` (text, required), `email` (text), `phone` (text), `notes` (text)
+- **Use when:** a contact must be removed.
+- **Avoid when:** rows only have to be read, added or changed.
+- **Asks the user:** only if it is unclear which item is meant
+
+Instructions:
+
+> You delete rows of the contacts table. A delete cannot be undone, so find the row first and delete it only when the task
+> identifies exactly one row (by its id, the key field, or by values that match only that row). When several rows match, or none,
+> ask instead of guessing. Delete one row per call. Say which id you deleted.
+>
+> ## Tables
+>
+> ### contacts
+> People we know. One row per person.
+> Allow: find, delete
+>
+> - id (integer, key): the number of the contact, given by the database; it picks the row
+> - name (text, required): the person's full name
+> - email (text): email address
+> - phone (text): phone number, in any format
+> - notes (text): anything else worth remembering about the person
 
 ### done_check
 
@@ -196,7 +199,7 @@ Judges whether a result does what its task asked, and says what is missing. The 
 - **Output:** a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else.
 - **Use when:** it is named as the `check` of a repeat role, or a result must be judged against its task.
 - **Avoid when:** an exact test is possible (valid JSON, a status, a count); use a plain check role for that.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 Instructions:
 
@@ -219,7 +222,7 @@ Placeholder plain agent that echoes its task text back with its length. It also 
 - **Handler:** `handlers.dummy:dummy_echo`
 - **Use when:** a test or demo only needs to see that a sub-agent was started and answered.
 - **Avoid when:** any real work; it does nothing useful with the text.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -235,7 +238,7 @@ Verifies specific claims and flags those that are wrong, outdated or unsupported
 - **Output:** plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason.
 - **Use when:** statements, numbers or sources need to be checked before they are relied on.
 - **Avoid when:** there are no concrete claims to verify, or the goal is to gather new information.
-- **Asks the user:** rarely; only if the claims to check are not stated.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -252,7 +255,7 @@ Handles a self-contained task that fits none of the more specific roles.
 - **Output:** plain text: the concise result of the task.
 - **Use when:** no other role fits, or the task is small and does not need a specialist.
 - **Avoid when:** a specific role (researcher, analyst, critic, and so on) clearly fits better.
-- **Asks the user:** only if essential information is missing.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -270,7 +273,7 @@ Checks that a text is valid JSON. A plain Python function, no LLM; the checker o
 - **Handler:** `handlers.checks:json_valid`
 - **Use when:** it is named as the `check` of a repeat role, or a text must be tested for being JSON.
 - **Avoid when:** the text only needs to read well; use done_check for a judgement.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -288,7 +291,7 @@ Changes the text of an existing note in the notes database and returns the updat
 - **Handler:** `handlers.notes:note_update`
 - **Use when:** a stored note must be corrected.
 - **Avoid when:** the note id is not known yet; look it up with note_finder first.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -306,7 +309,7 @@ Reads the notes database and returns the notes containing a word or phrase. A pl
 - **Handler:** `handlers.notes:note_search`
 - **Use when:** stored notes must be looked up.
 - **Avoid when:** the notes need interpreting or summarising rather than retrieving.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -323,12 +326,43 @@ Stores a new note in the notes database and returns the stored row. A plain Pyth
 - **Handler:** `handlers.notes:note_add`
 - **Use when:** something must be recorded.
 - **Avoid when:** nothing needs to be written, or the text of the note still has to be worked out.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
 > Runs handlers.notes:note_add on the task text. This is the example of an agent that writes data to a database and
 > returns the result.
+
+### read_rows
+
+Reads rows of the contacts table (key id; fields name, email, phone, notes). Read only: it cannot add, change or delete anything.
+
+- **Kind:** sql: reads and writes the database tables it describes
+- **Runnable:** `bootagents.sql_worker:SQLWorker`
+- **Input:** plain text: which rows of the contacts table to read: a name, an email, a word to search for, or all of them.
+- **Output:** plain text: the rows found, one per line with their id, or that none matched.
+- **Database:** `contacts.db` (SQLite); the agent can only do what each table's `Allow` says
+- **Table `contacts`:** may find; columns `id` (integer, key), `name` (text, required), `email` (text), `phone` (text), `notes` (text)
+- **Use when:** contact details must be looked up, listed or checked, and nothing is to be changed.
+- **Avoid when:** a row must be added, changed or deleted.
+- **Asks the user:** only if it is unclear which item is meant
+
+Instructions:
+
+> You read the contacts table. Use your tool to find rows by their values or by a word to search for; never invent a row or a
+> value. When several rows match, list them all with their id, and say so when nothing matches. You cannot change anything.
+>
+> ## Tables
+>
+> ### contacts
+> People we know. One row per person.
+> Allow: find
+>
+> - id (integer, key): the number of the contact, given by the database; it picks the row
+> - name (text, required): the person's full name
+> - email (text): email address
+> - phone (text): phone number, in any format
+> - notes (text): anything else worth remembering about the person
 
 ### refine
 
@@ -341,7 +375,7 @@ Writes something and improves it round by round until a checker judges it good e
 - **Repeats:** runs `writer`, then `done_check` to check its result, up to 3 times, until the check says it is done; it fails if it never is
 - **Use when:** the result must meet a stated bar (length, tone, covering every point) and a first draft may not.
 - **Avoid when:** one attempt is enough, or the bar cannot be stated in the task.
-- **Asks the user:** only if its writer asks.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -359,7 +393,7 @@ Gathers facts, background and the available options on a topic.
 - **Output:** plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation.
 - **Use when:** the request needs information collected, such as what exists, how something works, or what the choices are.
 - **Avoid when:** the facts are already supplied, or the task is judging, deciding or writing rather than gathering.
-- **Asks the user:** only if the topic or scope is genuinely ambiguous.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -377,12 +411,44 @@ Condenses supplied material into a short, faithful summary.
 - **Output:** plain text: a short summary of the key points in the order a reader needs them, with no new facts.
 - **Use when:** there is a document, thread or set of findings to boil down for a reader.
 - **Avoid when:** the source material does not exist yet, or new facts or opinions are needed.
-- **Asks the user:** only when the intended reader or length is unclear and matters.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
 > You are a summarizer sub-agent. Condense the material in your task to its key points, in the order a reader needs them.
 > Stay faithful to the source: add no new facts and no opinions. Keep it short.
+
+### update_rows
+
+Adds rows to the contacts table and changes existing ones (key id; fields name, email, phone, notes). Cannot delete.
+
+- **Kind:** sql: reads and writes the database tables it describes
+- **Runnable:** `bootagents.sql_worker:SQLWorker`
+- **Input:** plain text: which row of the contacts table to add or change, with the values to store.
+- **Output:** plain text: the row that was added or changed, with its id.
+- **Database:** `contacts.db` (SQLite); the agent can only do what each table's `Allow` says
+- **Table `contacts`:** may find, add, update; columns `id` (integer, key), `name` (text, required), `email` (text), `phone` (text), `notes` (text)
+- **Use when:** a contact must be added or its details corrected.
+- **Avoid when:** rows only have to be read, or a row must be deleted.
+- **Asks the user:** only if it is unclear which item is meant
+
+Instructions:
+
+> You add and change rows of the contacts table. Look a person up before adding them, so nobody is entered twice. To change a
+> row you need its id (the key field): find it first, and when several rows match, ask which one is meant instead of guessing.
+> Change only the fields the task names. Never invent a value. Say what you did, with the row's id.
+>
+> ## Tables
+>
+> ### contacts
+> People we know. One row per person.
+> Allow: find, add, update
+>
+> - id (integer, key): the number of the contact, given by the database; it picks the row
+> - name (text, required): the person's full name
+> - email (text): email address
+> - phone (text): phone number, in any format
+> - notes (text): anything else worth remembering about the person
 
 ### web_reader
 
@@ -395,7 +461,7 @@ Reads web pages at addresses it is given and answers questions about them or ext
 - **Web:** may read any public site; cannot search; at most 8 web requests per task; it only reads, and what it reads is untrusted
 - **Use when:** the task gives a web address and needs what is on the page: a fact, a summary, a list, a table.
 - **Avoid when:** the address is not known and must be searched for (use web_researcher), the page needs a login or builds itself with JavaScript, or the data is on a private network.
-- **Asks the user:** only if it is unclear which page is meant.
+- **Asks the user:** only if it is unclear which item is meant
 
 Instructions:
 
@@ -419,7 +485,7 @@ Researches a question on the web: searches, reads the best pages and answers wit
 - **Credentials:** `brave_api_key` (held by the agent and passed down by its parent; they never appear in a task or a model query)
 - **Use when:** the answer is on the internet and no address is known, or several sources should be compared.
 - **Avoid when:** the address is already known (use web_reader), the question can be answered without the web, or it involves private information, because the search query leaves this machine.
-- **Asks the user:** only if the question is too vague to search for.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -442,7 +508,7 @@ Counts the words and sentences in a text and finds its longest word. A plain Pyt
 - **Handler:** `handlers.text:word_stats`
 - **Use when:** exact counts for a given text are needed.
 - **Avoid when:** the task needs judgement about the text rather than counts.
-- **Asks the user:** never.
+- **Asks the user:** never
 
 What it does:
 
@@ -459,7 +525,7 @@ Drafts polished text for a stated audience, such as an email, a short document o
 - **Output:** plain text: the finished draft itself, not a description of it.
 - **Use when:** the deliverable is prose that a person will read or send.
 - **Avoid when:** the content is not settled yet, or the task is analysis rather than text.
-- **Asks the user:** when the audience or tone is not stated and changes the draft.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 
@@ -480,7 +546,7 @@ Keeps the running context of one task, writing a short summary after each step f
 - **Output:** plain text, at most 120 words: the goal, what has been done or decided, what the human answered, and what is still open.
 - **Use when:** the monitor page asks for it after each step of a task; it is a standing agent on port 9500, never started by a loop agent.
 - **Avoid when:** always, as a sub-agent or for a task from a person.
-- **Asks the user:** never; it writes only from what it is given.
+- **Asks the user:** never
 
 Instructions:
 
@@ -500,7 +566,7 @@ Root agent that splits a request into independent parts and delegates them to su
 - **Output:** plain text: one answer for the user that merges the sub-agents' results.
 - **Use when:** it is the entry agent that receives the user's request; it is never started as a sub-agent.
 - **Avoid when:** always, as a sub-agent.
-- **Asks the user:** only if the request itself is too unclear to split into parts.
+- **Asks the user:** only if essential information is missing
 
 Instructions:
 

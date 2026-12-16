@@ -14,8 +14,8 @@ is added when it ends; a task has any number of context steps, one for each step
 time order, so steps of tasks that overlap are mixed; group by `task_id`.
 
 The session has a name and, when it has a store folder, is written to `<store>/<name>.json` after every change (the
-monitor's store is the work area, `works_dir()`: BOOTAGENTS_WORKS in the environment or .env, default `works` in the
-project). Without a store it lives in memory only. Events for a task that is not in the session (it was sent before
+monitor's store is `sessions_dir()`, the `sessions` folder of the work area `works_dir()`: BOOTAGENTS_WORKS in the
+environment or .env, default `works` in the project, so `works/sessions/<name>.json`). Without a store it lives in memory only. Events for a task that is not in the session (it was sent before
 `new()`) are ignored."""
 import json
 import os
@@ -23,19 +23,19 @@ import re
 import time
 from pathlib import Path
 
-from functions import env
+from functions import env, skillset
 from functions import task as task_module
+from functions.env import WORKS_VAR, works_dir               # works_dir lives in env (skillsets and skills need it too)
 from functions import tokens as token_counts
 
-WORKS_VAR = "BOOTAGENTS_WORKS"
 MAX_LINES = 300                                       # log lines kept per task
 NAME = re.compile(r"^\w[\w .-]{0,79}$")               # letters (any language), digits, _ space . -
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
 
-def works_dir() -> Path:
-    """The work area sessions are saved in: BOOTAGENTS_WORKS (a relative path is from the project root), else `works`."""
-    return env.ROOT / (os.environ.get(WORKS_VAR, "").strip() or "works")
+def sessions_dir() -> Path:
+    """Where the page's sessions are saved: the `sessions` folder of the work area (works/sessions)."""
+    return works_dir() / "sessions"
 
 
 def clean_name(name) -> str:
@@ -56,17 +56,33 @@ def line_text(line: dict) -> str:
 
 
 class Session:
-    def __init__(self, store: Path | None = None, name: str | None = None):
+    def __init__(self, store: Path | None = None, name: str | None = None, skillset_name: str | None = None):
         self.store = Path(store) if store else None
         self.name = clean_name(name) if name else self.fresh_name()
-        self.settings = self.fresh_settings()
+        self.settings = self.fresh_settings(skillset_name)
         self.steps: list[dict] = []
         self.error: str | None = None                 # why the last save failed, if it did
 
     @staticmethod
-    def fresh_settings() -> dict:
-        """What the session was made under: the service id of this stack (BOOTAGENTS_SERVICE_ID), None if it has none."""
-        return {"service_id": task_module.service_id() or None}
+    def fresh_settings(skillset_name: str | None = None) -> dict:
+        """What the session was made under: the service id of this stack (BOOTAGENTS_SERVICE_ID), None if it has none, and
+        the skillset that rules it: the one named (else BOOTAGENTS_SKILLSET, else `default`), kept as a snapshot of its policy
+        (see functions.skillset.snapshot). LookupError/ValueError if the skillset is missing or bad: a session never starts
+        under rules other than the ones asked for."""
+        sk = skillset.get(skillset_name or os.environ.get(skillset.VAR, "").strip() or skillset.DEFAULT)
+        return {"service_id": task_module.service_id() or None, "skillset": skillset.snapshot(sk)}
+
+    def rules(self):
+        """The skillset of this session as an object (the snapshot's policy), the rules its tasks are sent under."""
+        return skillset.from_dict(self.settings["skillset"]["policy"])
+
+    def set_skillset(self, name: str) -> None:
+        """Change the skillset of a session that has no task yet (after the first task the rules stay, as the record of what
+        ran under them: start a new session for other rules). LookupError/ValueError for a missing or bad skillset."""
+        if self.steps:
+            raise PermissionError("this session already has tasks: start a new session to use another skillset")
+        self.settings = self.fresh_settings(name)
+        self.save()
 
     # --- where it is saved
     def path(self, name: str | None = None) -> Path | None:
@@ -149,14 +165,16 @@ class Session:
         results = {s["task_id"]: s for s in self.steps if s["type"] == "result" and s["ok"] and s["task_id"] != task_id}
         pairs = [(s["text"], results[s["task_id"]]["text"]) for s in self.steps if s["type"] == "input" and s["task_id"] in results]
         summary = next((s["text"] for s in reversed(self.steps) if s["type"] == "context" and s["task_id"] != task_id), None)
-        return pairs[-limit:], summary
+        return (pairs[-limit:] if limit > 0 else []), summary             # (pairs[-0:] would be all of them)
 
-    def new(self, name: str | None = None) -> None:
-        """Start an empty session under a new name (the saved one stays in the work area). FileExistsError if the name is used."""
+    def new(self, name: str | None = None, skillset_name: str | None = None) -> None:
+        """Start an empty session under a new name (the saved one stays in the work area), under the named skillset (else the
+        stack's default). FileExistsError if the name is used."""
         name = clean_name(name) if name else self.fresh_name()
         if self.taken(name):
             raise FileExistsError(name)
-        self.steps, self.name, self.error, self.settings = [], name, None, self.fresh_settings()
+        settings = self.fresh_settings(skillset_name)                  # before anything changes: a bad skillset leaves the session as it was
+        self.steps, self.name, self.error, self.settings = [], name, None, settings
 
     def rename(self, name: str) -> None:
         """Give the session another name, moving its saved file. ValueError for a bad name, FileExistsError if it is used."""
@@ -190,6 +208,9 @@ class Session:
         out = [f"# {self.name}", ""]
         if self.settings.get("service_id"):
             out += [f"Service id: {self.settings['service_id']}", ""]
+        ruled = (self.settings.get("skillset") or {}).get("name", skillset.DEFAULT)
+        if ruled != skillset.DEFAULT:
+            out += [f"Skillset: {ruled}", ""]
         for task_id, g in groups.items():
             out += [f"## Task {task_id} → {g['input']['role']}", "", "### Input", "", quote(g["input"]["text"]), ""]
             if g["log"]["lines"]:

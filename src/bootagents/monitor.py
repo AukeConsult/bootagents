@@ -7,8 +7,8 @@ rebinding), a cross-site Origin is refused, and writes must be JSON (a browser c
 CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent.
 
 The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
-all it uses. Routes: /, /agents, /skills and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/session(.md|.json),
-/api/session/name and /api/session/new."""
+all it uses. Routes: /, /agents, /roles, /skills, /workers and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/session(.md|.json),
+/api/session/name, /api/session/new and /api/session/skillset, and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
 import asyncio, httpx, time, uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, Response
@@ -19,14 +19,15 @@ from pathlib import Path
 from urllib.parse import quote
 from a2a.types import TaskState
 import inspect
+from dataclasses import replace
 from google.protobuf.json_format import MessageToDict
 import skills, webui
 from functions import agents as agent_list, context, tools
 from functions import task as task_contract, tokens
-from functions import ports, registry
+from functions import ports, registry, requirements, skillset, vault, web
 from functions.registry import REG
 from functions.core.runnable import Runnable, watch_parent
-from functions.session import Session, works_dir
+from functions.session import Session, sessions_dir
 from functions.runs import Runs
 from functions.serve import build_card, send_task
 
@@ -49,8 +50,8 @@ async def summarize(text):
         return None
     return ("\n".join(r["artifacts"]) or r["text"]).strip() or None
 
-# The page's session is saved by name in the work area, and gets a context summary after each step of a task.
-RUNS = Runs(Session(store=works_dir()), summarizer=summarize)
+# The page's session is saved by name in works/sessions, and gets a context summary after each step of a task.
+RUNS = Runs(Session(store=sessions_dir()), summarizer=summarize)
 
 def agents():                                   # agents register themselves; sub-agents appear and vanish live
     return registry.entries()                   # (entries of processes that no longer exist are dropped as they are read)
@@ -124,8 +125,110 @@ async def api(request):
     return JSONResponse([{**i, **formats(i.get("role") or i.get("name"))} for i in items])
 
 async def list_skills(request):
-    """Every role of the skill catalog with its definition (see skills.describe), for the Skills page."""
-    return JSONResponse([skills.describe(s) for s in skills.load().values()])
+    """Every role of the skill catalog with its definition (see skills.describe), for the Skills page. `user` marks the ones
+    added in works/skills."""
+    return JSONResponse([{**skills.describe(s), "user": skills.is_user(s.name)} for s in skills.load().values()])
+
+async def skill_errors(request):
+    """The files in works/skills that were skipped because they break a rule, by file name."""
+    return JSONResponse(skills.load_errors())
+
+async def skill_options(request):
+    """What the form that writes a skill offers: kinds, the runnables a user skill may name, the registered tools and handlers."""
+    tools.ensure_loaded()
+    return JSONResponse({
+        "kinds": [{"kind": k, "label": skills.KIND_LABEL[k]} for k in skills.KINDS],
+        "kind_runnable": skills.KIND_RUNNABLE,
+        "runnables": sorted({s.runnable for s in skills.builtin().values()}),
+        "tools": [{"name": n, "description": t.description, "handler": f"{t.fn.__module__}:{t.fn.__name__}"}
+                  for n, t in sorted(tools._REGISTRY.items())],
+        "roles": [s.name for s in skills.load().values() if s.kind != "repeat"],
+        "search": sorted(web.PROVIDERS), "max_rounds": task_contract.MAX_ROUNDS, "name_rule": skills.USER_NAME.pattern,
+        "requirements": requirements.table(), "asks_user": list(requirements.ASKS_USER),
+        "by_kind": {k: [s.name for s in skills.load().values() if s.kind == k] for k in skills.KINDS}})      # roles to copy from, per kind                      # what each kind must say: the form marks it
+
+async def skill_source(request):
+    try: return JSONResponse(skills.user_source(request.path_params["name"]))
+    except LookupError as e: return error(str(e), 404)
+
+async def skill_template(request):
+    try: return JSONResponse(skills.template(request.path_params["name"]))
+    except LookupError as e: return error(str(e), 404)
+
+async def save_skill(request):
+    body = await body_of(request)
+    if body is None or not isinstance(body.get("fields"), dict) or not isinstance(body.get("instructions"), str):
+        return error('send {"fields": {...}, "instructions": string}', 400)
+    try: s = skills.save_user(body["fields"], body["instructions"])
+    except ValueError as e: return error(str(e), 400)
+    except OSError as e: return error(f"could not save: {e}", 500)
+    return JSONResponse({"name": s.name})
+
+async def delete_skill(request):
+    try: skills.delete_user(request.path_params["name"])
+    except LookupError as e: return error(str(e), 404)
+    except ValueError as e: return error(str(e), 409)
+    return JSONResponse({"ok": True})
+
+async def list_skillsets(request):
+    return JSONResponse(skillset.listing())
+
+async def skillset_options(request):
+    """What the form that writes a skillset offers: the roles a sub-agent may be, the tools and credentials, the limits."""
+    roles = [{"name": s.name, "kind": s.kind, "description": s.description, "user": skills.is_user(s.name)}
+             for s in skills.load().values() if s.spawnable]
+    credentials = sorted({n for s in skills.load().values() for n in skills.credentials_of(s)})
+    return JSONResponse({"roles": roles, "tools": skillset.known_tools(), "credentials": credentials,
+                         "credential_info": skillset.credential_info(),          # who uses each, and whether a value exists (yes/no only)
+                         "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,
+                                    "max_children": task_contract.MAX_CHILDREN, "max_tokens": [1000, 10_000_000]},
+                         "text_chars": skillset.MAX_TEXT})
+
+async def get_skillset(request):
+    name = request.path_params["name"]
+    try: sk = skillset.get(name)
+    except LookupError as e: return error(str(e), 404)
+    except ValueError as e: return error(str(e), 400)
+    return JSONResponse({**sk.to_dict(), "builtin": name in skillset.builtin(), "file": skillset.dump(sk, mask=True),    # (the secrets' names, never their values)
+                         "warnings": skillset.warnings(sk), "status": skillset.credential_status(sk)})
+
+async def save_skillset(request):
+    """Create or replace a skillset: the body is its data form (functions.skillset.Skillset.to_dict), checked like a file, and
+    optionally `secrets`: {credential name: value, or null to remove it}. A credential not mentioned (or given a blank value) keeps
+    the value in the file; the values are written to the skillset file and nowhere else, and the answer never has one: it says what
+    was added, changed and removed, and where each credential the roles need now stands."""
+    body = await body_of(request)
+    try:
+        if not isinstance(body, dict):
+            raise ValueError("a skillset is a JSON object")
+        body = dict(body)
+        incoming = body.pop("secrets", None) or {}
+        if not (isinstance(incoming, dict) and all(vault.valid_name(k) and (v is None or isinstance(v, str)) for k, v in incoming.items())):
+            raise ValueError('secrets is {"credential name": "value", or null to remove it}')
+        sk = skillset.from_dict(body)
+        try: old = skillset.get(sk.name).secrets
+        except (LookupError, ValueError): old = {}                   # a new skillset, or a file that does not parse: nothing to keep
+        merged = dict(old)
+        for name, value in incoming.items():
+            if value is None: merged.pop(name, None)
+            elif value.strip(): merged[name] = value.strip()           # blank: keep what is there
+        sk = replace(sk, secrets=merged, secret_names=frozenset(merged))
+        skillset.save(sk)
+    except ValueError as e: return error(str(e), 400)
+    except OSError as e: return error(f"could not save: {e}", 500)
+    status = skillset.credential_status(sk)
+    used = {c["name"] for c in status if c["allowed"]}
+    return JSONResponse({"name": sk.name, "warnings": skillset.warnings(sk), "status": status,
+                         "secrets": {"added": sorted(n for n in merged if n not in old),
+                                     "changed": sorted(n for n in merged if n in old and old[n] != merged[n]),
+                                     "removed": sorted(n for n in old if n not in merged),
+                                     "unused": sorted(n for n in merged if n not in used)}})    # stored, but no role that may run uses it
+
+async def delete_skillset(request):
+    try: skillset.delete(request.path_params["name"])
+    except LookupError as e: return error(str(e), 404)
+    except ValueError as e: return error(str(e), 400)
+    return JSONResponse({"ok": True})
 
 async def list_workers(request):
     """The worker implementations (one per kind of agent), each with the text that explains it and the roles that run as it."""
@@ -140,7 +243,8 @@ async def get_interfaces(request):
         "limits": {"max_depth": task_contract.MAX_DEPTH, "max_children": task_contract.MAX_CHILDREN,
                    "max_agents": task_contract.MAX_AGENTS, "max_rounds": task_contract.MAX_ROUNDS,
                    "default_rounds": task_contract.DEFAULT_ROUNDS},
-        "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "brief": "brief", "tokens": tokens.KEY},
+        "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "skillset": task_contract.SKILLSET_KEY,
+                     "brief": "brief", "tokens": tokens.KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,
         "tool_timeout_s": tools.TIMEOUT})
@@ -158,10 +262,17 @@ async def start_task(request):
     except Exception: return error('send {"port": number, "text": string}', 400)
     if not text or len(text) > MAX_TASK_CHARS:
         return error(f"the task must be 1 to {MAX_TASK_CHARS} characters", 400)
+    with_context, history = body.get("context", True), body.get("history", context.EXCHANGES)
+    if not isinstance(with_context, bool) or isinstance(history, bool) or not isinstance(history, int) or not 0 <= history <= context.MAX_HISTORY:
+        return error(f'"context" is true or false and "history" a whole number from 0 to {context.MAX_HISTORY}', 400)
     target = agents().get(port)
     if target is None or target.get("parent_port"):
         return error("that is not a running top-level agent", 404)        # no sub-agents, no arbitrary ports
-    run = RUNS.start(f"http://127.0.0.1:{port}", target.get("role") or target.get("name", "agent"), text)
+    role = target.get("role") or target.get("name", "agent")
+    rules = RUNS.session.rules()
+    if skills.get(role).spawnable and not rules.allows_role(role):          # (entry-point roles such as lead are not governed by the lists)
+        return error(f"the session's skillset {rules.name!r} does not allow the {role} agent", 403)
+    run = RUNS.start(f"http://127.0.0.1:{port}", role, text, with_context, history)
     return JSONResponse({"id": run.id}, status_code=201)
 
 async def answer_task(request):
@@ -198,19 +309,33 @@ async def rename_session(request):
     return JSONResponse({"name": RUNS.session.name})
 
 async def new_session(request):
-    """Start an empty session (the saved one stays in the work area); an optional name, else one from the time."""
+    """Start an empty session (the saved one stays in works/sessions); an optional name, else one from the time, and an
+    optional skillset to rule it (else the stack's default)."""
     body = await body_of(request) or {}
     name = body["name"].strip() if isinstance(body.get("name"), str) else ""
-    try: RUNS.session.new(name or None)
+    rules = body["skillset"].strip() if isinstance(body.get("skillset"), str) else ""
+    try: RUNS.session.new(name or None, rules or None)
+    except LookupError as e: return error(str(e), 404)
     except ValueError as e: return error(str(e), 400)
     except FileExistsError: return error("a session with that name already exists", 409)
     return JSONResponse({"name": RUNS.session.name})
 
+async def set_session_skillset(request):
+    """Choose the skillset of a session that has no task yet."""
+    body = await body_of(request)
+    if body is None or not isinstance(body.get("name"), str):
+        return error('send {"name": string}', 400)
+    try: RUNS.session.set_skillset(body["name"].strip())
+    except LookupError as e: return error(str(e), 404)
+    except ValueError as e: return error(str(e), 400)
+    except PermissionError as e: return error(str(e), 409)
+    return JSONResponse(RUNS.session.settings)
+
 # The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
 # served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
 # the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/skills": "skills.html", "/interfaces": "interfaces.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "skills.js", "style.css")
+PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/skillsets": "skillsets.html", "/interfaces": "interfaces.html"}          # the pages (each has the menu, see webui/menu.js)
+STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roles.js", "sendoptions.js", "skills.js", "skillsets.js", "style.css", "workers.js")
 MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 WEBUI = Path(webui.__file__).parent
 PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
@@ -227,7 +352,18 @@ app = Starlette(routes=[
     *[Route(f"/static/{name}", local_only(asset(name))) for name in STATIC],
     Route("/api", local_only(api)),                      # the old name of /api/agents
     Route("/api/agents", local_only(api)),
-    Route("/api/skills", local_only(list_skills)),
+    Route("/api/skills", local_only(list_skills), methods=["GET"]),
+    Route("/api/skills", local_only(save_skill, write=True), methods=["POST"]),
+    Route("/api/skills/errors", local_only(skill_errors)),
+    Route("/api/skill-options", local_only(skill_options)),
+    Route("/api/skills/{name}/source", local_only(skill_source)),
+    Route("/api/skills/{name}/template", local_only(skill_template)),
+    Route("/api/skills/{name}/delete", local_only(delete_skill, write=True), methods=["POST"]),
+    Route("/api/skillsets", local_only(list_skillsets), methods=["GET"]),
+    Route("/api/skillsets", local_only(save_skillset, write=True), methods=["POST"]),
+    Route("/api/skillset-options", local_only(skillset_options)),
+    Route("/api/skillsets/{name}", local_only(get_skillset), methods=["GET"]),
+    Route("/api/skillsets/{name}/delete", local_only(delete_skillset, write=True), methods=["POST"]),
     Route("/api/settings", local_only(get_settings)),
     Route("/api/workers", local_only(list_workers)),
     Route("/api/interfaces", local_only(get_interfaces)),
@@ -239,6 +375,7 @@ app = Starlette(routes=[
     Route("/api/session.json", local_only(download_json)),
     Route("/api/session/name", local_only(rename_session, write=True), methods=["POST"]),
     Route("/api/session/new", local_only(new_session, write=True), methods=["POST"]),
+    Route("/api/session/skillset", local_only(set_session_skillset, write=True), methods=["POST"]),
 ])
 
 class Monitor(Runnable):

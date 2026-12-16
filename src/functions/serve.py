@@ -3,7 +3,7 @@ import os, time, json, atexit, contextlib, collections
 import uvicorn
 from functions import ports, tokens
 from functions.registry import REG
-from functions.task import SERVICE_KEY, service_id, with_brief, with_service
+from functions.task import SERVICE_KEY, service_id, with_brief, with_service, with_skillset
 from starlette.responses import JSONResponse, HTMLResponse
 from starlette.routing import Route
 from a2a.server.agent_execution import AgentExecutor
@@ -110,10 +110,12 @@ async def connect(url):
     return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None))))
 
 
-async def send_task(url, text, on_status=None, ask=None, brief="", service=None):
+async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
     `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
+    `skillset` (functions.skillset.Skillset) is the rules the task runs under: it travels with the task and every sub-agent task
+    below it (None, or one that restricts nothing, sends none).
     `service` is the service id to send it under (default: BOOTAGENTS_SERVICE_ID); it is stamped on the task and on the human's
     answers, and the summary's "service_id" is the one the agent's answer carried.
     The summary's "tokens" is what the task cost, sub-agents included (functions.tokens), or None. Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
@@ -122,7 +124,7 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None)
     client = await connect(url)
     try:
         sid = service_id() if service is None else service
-        msg = with_service(with_brief(new_text_message(text, role=1), brief), sid)
+        msg = with_skillset(with_service(with_brief(new_text_message(text, role=1), brief), sid), skillset)
         while True:
             r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
             if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED or ask is None:

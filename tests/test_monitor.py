@@ -8,6 +8,7 @@ from bootagents import monitor
 from bootagents.context import Context
 from bootagents.dummy import Dummy
 from bootagents.worker import Worker
+from functions import context
 from functions.core.agent import wait_for_card
 from functions.core.runnable import free_port
 from functions.runs import Runs
@@ -121,7 +122,7 @@ def test_the_skills_api_lists_every_role_with_its_definition(client):
         assert isinstance(s["credentials"], list) and all(isinstance(c, str) for c in s["credentials"])
     assert roles["lead"]["spawnable"] is False and roles["critic"]["spawnable"] is True
     assert roles["word_counter"]["handler"] and "`" in roles["word_counter"]["input"]            # a plain role: handler and its format
-    assert roles["contact_book"]["tables"][0]["columns"] and roles["contact_book"]["database"]   # a sql role: its tables
+    assert roles["update_rows"]["tables"][0]["columns"] and roles["update_rows"]["database"]   # a sql role: its tables
     assert roles["web_reader"]["sites"] and roles["web_reader"]["max_requests"] > 0              # a web role: its limits
     repeat = next(s for s in roles.values() if s["kind"] == "repeat")
     assert repeat["worker"] in roles and repeat["check"] in roles and repeat["max_rounds"] > 0
@@ -133,10 +134,10 @@ def test_the_skills_api_is_local_only(registry):
 
 
 def test_the_service_id_is_served_for_the_menu(client, monkeypatch):
-    assert client.get("/api/settings").json() == {"service_id": None}
+    assert client.get("/api/settings").json()["service_id"] is None
     monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-7")
     client.post("/api/session/new", json={})                    # a new session re-reads the setting
-    assert client.get("/api/settings").json() == {"service_id": "shop-7"}
+    assert client.get("/api/settings").json()["service_id"] == "shop-7"
     assert "api/settings" in client.get("/static/api.js").text and "service id" in client.get("/static/menu.js").text
 
 
@@ -349,7 +350,9 @@ def test_the_session_starts_empty_and_unsaved(client):
     assert md.status_code == 200 and md.text == f"# {doc['name']}\n" and md.headers["content-type"].startswith("text/markdown")
     js = client.get("/api/session.json")
     assert js.status_code == 200 and js.headers["content-type"].startswith("application/json")
-    assert js.json() == {"name": doc["name"], "settings": {"service_id": None}, "steps": []}
+    saved = js.json()
+    assert list(saved) == ["name", "settings", "steps"] and saved["name"] == doc["name"] and saved["steps"] == []
+    assert saved["settings"]["service_id"] is None and saved["settings"]["skillset"]["name"] == "default"
     assert f"filename*=UTF-8''{doc['name']}.json" in js.headers["content-disposition"]
 
 
@@ -429,7 +432,7 @@ def test_a_task_becomes_input_log_and_result_steps_with_its_id_and_is_saved(clie
     input_, log, result = doc["steps"]
     assert input_["text"] == "hello session"
     assert any(l["kind"] == "log" and "[dummy] running handlers.dummy:dummy_echo" in l["text"] for l in log["lines"])
-    assert result["ok"] is True and json.loads(result["text"]) == {"echo": "hello session", "length": 14}
+    assert result["ok"] is True and json.loads(result["text"]) == {"echo": "hello session", "length": 13}
     assert result["agent_task_id"] and result["agent_task_id"] != run_id           # the agent's own id is kept beside ours
     saved = json.loads(open(doc["file"], encoding="utf-8").read())                  # the same session is on disk, by name
     assert doc["file"] == str(tmp_path / "area" / f"{doc['name']}.json") and saved == {"name": doc["name"], "settings": doc["settings"], "steps": doc["steps"]}
@@ -531,7 +534,7 @@ def test_the_sessions_settings_hold_the_service_id_and_are_saved(client, tmp_pat
     monitor.RUNS.session.store = tmp_path / "area"
     assert client.post("/api/session/new", json={"name": "with-service"}).status_code == 200
     doc = client.get("/api/session").json()
-    assert doc["settings"] == {"service_id": "shop-7"} and client.get("/api/session.json").json()["settings"] == doc["settings"]
+    assert doc["settings"]["service_id"] == "shop-7" and client.get("/api/session.json").json()["settings"] == doc["settings"]
     assert "Service id: shop-7" in client.get("/api/session.md").text
     assert "settings" in client.get("/static/session.js").text                       # the page shows it beside the file name
 
@@ -548,3 +551,33 @@ def test_the_agent_card_on_the_interfaces_page_is_exactly_what_an_agent_serves(c
     assert shown["capabilities"]["streaming"] is True and shown["skills"][0]["id"] == "work"
     page = client.get("/interfaces").text
     assert 'data-json="agent_card"' in page and "How a parent gets a sub-agent" in page
+
+
+def test_a_task_can_say_whether_it_goes_with_context_and_how_much_history(client, registry, monkeypatch):
+    seen = []
+    monkeypatch.setattr(monitor.RUNS, "start", lambda url, role, text, with_context=True, history=5: seen.append((with_context, history)) or type("R", (), {"id": "x"})())
+    register(registry, 9400)
+    post = lambda **extra: client.post("/api/tasks", json={"port": 9400, "text": "hi", **extra})
+    assert post().status_code == 201 and post(context=False).status_code == 201 and post(history=0).status_code == 201
+    assert post(context=True, history=20).status_code == 201
+    assert seen == [(True, 5), (False, 5), (True, 0), (True, 20)]                         # the defaults are the old behaviour
+    for bad in ({"context": "yes"}, {"context": 1}, {"history": -1}, {"history": 21}, {"history": 2.5}, {"history": "3"}, {"history": True}):
+        r = post(**bad)
+        assert r.status_code == 400 and "history" in r.json()["error"], bad
+    assert len(seen) == 4                                                                  # nothing bad was sent
+
+
+def test_the_send_form_has_the_context_options_with_the_limits_of_the_server(client):
+    page = client.get("/").text
+    assert 'id="withctx" checked' in page and 'id="history"' in page
+    assert f'min="0" max="{context.MAX_HISTORY}" value="{context.EXCHANGES}"' in page         # the page and the server agree
+    assert "sendOptions" in client.get("/static/app.js").text and "history" in client.get("/static/api.js").text
+
+
+def test_roles_skills_and_workers_are_three_pages_that_link_to_each_other(client):
+    roles, mine, workers = (client.get(p).text for p in ("/roles", "/skills", "/workers"))
+    assert 'id="skills"' in roles and 'id="skfilter"' in roles and 'id="workers"' not in roles       # the catalog: cards and a filter
+    assert 'id="skform"' in mine and 'id="skmine"' in mine and 'id="skfilter"' not in mine          # the editor of the user's own roles
+    assert 'id="workers"' in workers and 'id="skform"' not in workers
+    assert 'href="roles"' in mine and 'href="roles"' in workers                                      # each points at where the rest is
+    assert "roles?kind=" in client.get("/static/workers.js").text and "skills?edit=" in client.get("/static/roles.js").text

@@ -6,7 +6,10 @@ import {getSettings} from './api.js';
 export const PAGES = [
   {href: './', label: 'Tasks'},        // the send form and the session
   {href: 'agents', label: 'Agents'},   // the agent processes
-  {href: 'skills', label: 'Skills'},   // every agent role and its skill definition, and the workers that run them
+  {href: 'roles', label: 'Roles'},     // every agent role and its skill definition
+  {href: 'skills', label: 'Skills'},   // the roles you write yourself: the editor
+  {href: 'workers', label: 'Workers'},   // the bare worker implementations, one class per kind of agent
+  {href: 'skillsets', label: 'Skillsets'},   // the documents that say which roles, tools and credentials a session may use
   {href: 'interfaces', label: 'Interfaces'},   // how agents talk to each other
 ];
 

@@ -5,7 +5,7 @@ import os
 import pytest
 
 from functions import session as session_module
-from functions.session import MAX_LINES, Session, clean_name, quote, works_dir
+from functions.session import MAX_LINES, Session, clean_name, quote, sessions_dir, works_dir
 
 
 def kinds(doc, task_id=None):
@@ -208,6 +208,14 @@ def test_the_work_area_comes_from_the_environment_or_defaults_to_works_in_the_pr
     assert works_dir() == session_module.env.ROOT / "works"
 
 
+def test_sessions_are_saved_in_the_sessions_folder_of_the_work_area(monkeypatch, tmp_path):
+    monkeypatch.setenv(session_module.WORKS_VAR, str(tmp_path / "area"))
+    assert sessions_dir() == tmp_path / "area" / "sessions"
+    s = Session(store=sessions_dir(), name="first")
+    s.start("t1", "lead", "x")
+    assert (tmp_path / "area" / "sessions" / "first.json").is_file() and not (tmp_path / "area" / "first.json").exists()
+
+
 def test_nothing_is_written_until_the_first_task_and_then_the_file_follows_every_change(tmp_path):
     area = tmp_path / "works"                                                          # does not exist yet
     doc = Session(area, "plan")
@@ -292,7 +300,8 @@ def test_a_failing_save_is_reported_but_does_not_stop_the_run(tmp_path):
 
 def test_the_snapshot_says_where_the_session_is_saved(tmp_path):
     doc = Session(tmp_path, "s")
-    assert doc.snapshot() == {"name": "s", "settings": {"service_id": None}, "steps": [], "file": None, "error": None}
+    assert doc.snapshot() == {"name": "s", "settings": doc.settings, "steps": [], "file": None, "error": None}
+    assert doc.settings["service_id"] is None
     doc.start("t", "lead", "q")
     snap = doc.snapshot()
     assert snap["file"] == str(tmp_path / "s.json") and snap["steps"] == doc.steps
@@ -330,3 +339,9 @@ def test_markdown_quotes_text_so_an_agent_cannot_break_the_structure():
 
 def test_an_empty_text_is_still_shown():
     assert quote("  \n") == "> (empty)" and quote("a\n\nb") == "> a\n>\n> b"
+
+
+def test_earlier_with_a_limit_of_zero_gives_no_tasks_but_still_the_summary():
+    doc = Session()
+    for i in range(3): done(doc, f"t{i}", f"task {i}", f"result {i}")
+    assert doc.earlier(limit=0)[0] == [] and len(doc.earlier(limit=2)[0]) == 2          # (not "all", which pairs[-0:] would give)

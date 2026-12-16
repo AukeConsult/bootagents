@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · Skillsets</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<h1>Skillsets</h1>
+<p class="note wide">A skillset is a document that follows a session and says which roles, tools and credentials its agents may use, and some
+limits. It only narrows what the <a href="skills">skill catalog</a> offers, and every agent applies it: a role, tool or credential it does not
+allow is refused, and each sub-agent is handed the same rules with its task. A session keeps a snapshot of its skillset, so editing one later
+never changes a session that already used it. They are files in <code>works/skillsets/</code>; the one called <code>default</code> is built in and allows everything.</p>
+<p class="note wide">A skillset can also hold the <b>secrets</b> (passwords, tokens, keys) its roles need. They are written to its file only: they are never
+sent with a task, never in a session, a log or this page again. The agent that runs a task under the skillset reads them from the file and hands
+each sub-agent only what its role declares, the same way it hands down the values of <code>secrets.env</code>.</p>
+<small id="sknow"></small>
+<div class="g" id="sklist"></div>
+
+<h1 id="skhead">New skillset</h1>
+<form id="skform" class="c wide f"></form>
+
+<div id="skillsets"></div>
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

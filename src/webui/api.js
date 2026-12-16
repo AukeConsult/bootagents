@@ -17,11 +17,23 @@ export const getAgents = () => get('api/agents');          // every agent proces
 export const getSkills = () => get('api/skills');          // every role of the skill catalog with its definition
 export const getWorkers = () => get('api/workers');          // the worker implementations, each with the text that explains it
 export const getInterfaces = () => get('api/interfaces');  // limits and metadata keys quoted on the Interfaces page
-export const getSettings = () => get('api/settings');        // {service_id}: what the stack runs for (BOOTAGENTS_SERVICE_ID), or null
+export const getSettings = () => get('api/settings');        // the current session's settings: {service_id, skillset: {name, policy, user_skills}}
+export const getSkillsets = () => get('api/skillsets');      // [{name, description, builtin, summary, error}]
+export const getSkillsetOptions = () => get('api/skillset-options');   // what the skillset form offers: roles, tools, credentials, limits
+export const getSkillset = name => get(`api/skillsets/${encodeURIComponent(name)}`);
+export const getSkillErrors = () => get('api/skills/errors');          // {file: reason} for the user skills that were skipped
+export const getSkillOptions = () => get('api/skill-options');         // what the skill form offers: kinds, runnables, tools
+export const getSkillTemplate = name => get(`api/skills/${encodeURIComponent(name)}/template`);   // {fields, instructions} of any role, to copy
+export const getSkillSource = name => get(`api/skills/${encodeURIComponent(name)}/source`);   // {fields, instructions} of a user skill
 export const getTasks = () => get('api/tasks');            // the runs: {id, state, question, ...}
 export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context ...]}
 
-export const sendTask = (port, text) => post('api/tasks', {port, text});
+export const sendTask = (port, text, options = {}) => post('api/tasks', {port, text, ...options});   // options: {context: bool, history: number}
 export const answerTask = (id, text) => post(`api/tasks/${encodeURIComponent(id)}/answer`, {text});
 export const renameSession = name => post('api/session/name', {name});
-export const newSession = name => post('api/session/new', name ? {name} : {});
+export const newSession = (name, skillset) => post('api/session/new', {...(name ? {name} : {}), ...(skillset ? {skillset} : {})});
+export const setSessionSkillset = name => post('api/session/skillset', {name});   // only while the session has no task
+export const saveSkillset = sk => post('api/skillsets', sk);
+export const deleteSkillset = name => post(`api/skillsets/${encodeURIComponent(name)}/delete`, {});
+export const saveSkill = (fields, instructions) => post('api/skills', {fields, instructions});
+export const deleteSkill = name => post(`api/skills/${encodeURIComponent(name)}/delete`, {});

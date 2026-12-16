@@ -52,6 +52,10 @@ function agentCard(a) {
     kids.push(h('small', {title: 'the names of the credentials this agent holds, never their values'},
                 'credentials: ' + a.credentials.join(', '), h('br')));
   }
+  if ((a.problems || []).length) {                      // what stops or limits this agent here (functions.requirements)
+    kids.push(h('div', {class: a.ready === false ? 'e' : 'note', title: 'the agent refuses tasks while it is not ready'},
+                a.ready === false ? 'not ready: ' : 'note: ', ...a.problems.flatMap(p => [p.replace(/^(error|warning): /, ''), h('br')])));
+  }
   if (a.about) {
     kids.push(h('details', {dataset: {port: a.port}, open: aboutOpen.has(String(a.port))},
                 h('summary', {}, 'About this agent'), h('p', {class: 'desc'}, a.about)));

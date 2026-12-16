@@ -26,7 +26,8 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from functions.session import works_dir
+from functions import vault
+from functions.env import works_dir
 from functions.tools import Tool
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")             # table and column names
@@ -74,6 +75,28 @@ def database_path(name: str) -> Path:
     if not FILE.fullmatch(name):
         raise ValueError(f"database {name!r} must be a file name: letters, digits, dots, dashes, underscores")
     return works_dir() / name
+
+
+CONNECTION = re.compile(r"sqlite:///(.+)")
+
+
+def connection_path(url: str, name: str) -> Path:
+    """The SQLite file a connection string names: `sqlite:///<file>` (a relative file is in the work area, an absolute one is
+    where it says). Other kinds of database are not supported yet. The error names the credential, never the value."""
+    m = CONNECTION.fullmatch(url.strip())
+    if not m:
+        raise ValueError(f"the credential {name} must be a connection string of the form sqlite:///<file> "
+                         "(only SQLite is supported for now)")
+    path = Path(m.group(1))
+    return path if path.is_absolute() else works_dir() / path
+
+
+def database_file(skill) -> Path:
+    """Where a sql skill's database is: its `database` file in the work area, or the file its `connection` credential names."""
+    if not skill.connection:
+        return database_path(skill.database)
+    with vault.scope([skill.connection]):
+        return connection_path(vault.get(skill.connection), skill.connection)
 
 
 def parse_tables(text: str) -> tuple[Table, ...]:

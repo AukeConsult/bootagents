@@ -111,7 +111,7 @@ class Runnable(ABC):
         runnable.announce_file = announce
         wanted = runnable.credential_names()
         if handed: vault.hold(vault.read_handoff(sys.stdin.buffer), only=wanted)
-        elif wanted and not runnable.parent_port: vault.hold(vault.load_file(wanted))
+        elif wanted and not runnable.parent_port: vault.hold({**vault.from_environment(wanted), **vault.load_file(wanted)})   # the file wins
         if runnable.parent_port: watch_parent(runnable.parent_port)
         runnable.run()
 

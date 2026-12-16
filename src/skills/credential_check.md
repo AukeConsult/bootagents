@@ -8,7 +8,7 @@ handler: handlers.credentials:credential_check
 description: Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential.
 use_when: you need to check that credentials are passed down the agent tree correctly.
 avoid_when: any real work; it only reports on the demo_token credential.
-asks_user: never.
+asks_user: never
 ---
 A plain agent: no LLM. It runs handlers.credentials:credential_check, which reads the demo_token credential inside the tool
 and reports whether it is there. The credential comes from secrets.env (top-level agent) or from the agent that started it.

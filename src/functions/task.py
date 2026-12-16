@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from google.protobuf.json_format import MessageToDict
 
+from functions import skillset as skillsets
+
 MAX_DEPTH = 2        # the root agent is depth 0; an agent at MAX_DEPTH cannot spawn
 MAX_CHILDREN = 4     # sub-agents one agent may start
 MAX_AGENTS = 12      # sub-agents a whole request may start, handed down the tree as each agent's budget
@@ -15,6 +17,7 @@ DEFAULT_ROUNDS = 3   # rounds a repeat role runs when its skill does not say
 
 SERVICE_VAR = "BOOTAGENTS_SERVICE_ID"     # names the service this stack runs for; set in .env or the environment
 SERVICE_KEY = "service_id"                # the metadata key it travels under, on every message between agents
+SKILLSET_KEY = "skillset"                 # the metadata key a session's skillset travels under, with each task sent down
 SERVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
 
 
@@ -36,6 +39,7 @@ class Task:
     parent_id: str | None = None    # the caller's task id, if the caller is an agent
     brief: str = ""                 # what the caller says came before (earlier tasks and results); "" if nothing
     service_id: str = ""            # the service this task belongs to; it follows the task into every message about it
+    skillset: "skillsets.Skillset | None" = None   # the rules in force for this task (None: the whole catalog); see functions.skillset
 
     @property
     def can_spawn(self) -> bool:
@@ -80,6 +84,19 @@ def service_of(message) -> str:
     """The service id a message carries, "" if none or not of the plain form."""
     found = str(MessageToDict(message.metadata).get(SERVICE_KEY) or "")
     return found if SERVICE_ID.fullmatch(found) else ""
+
+
+def with_skillset(message, sk):
+    """Stamp a skillset onto a task going down (nothing if there is none, or it restricts nothing and says nothing)."""
+    if sk is not None and not sk.is_open: message.metadata.update({SKILLSET_KEY: sk.to_wire()})
+    return message
+
+
+def skillset_of(message):
+    """The skillset a task message carries, None if it carries none. ValueError if it has one that is not valid: the
+    receiver must then refuse the task, never run it without the rules."""
+    found = MessageToDict(message.metadata).get(SKILLSET_KEY)
+    return None if found is None else skillsets.from_wire(found)
 
 
 def with_brief(message, brief: str):

@@ -21,18 +21,20 @@ with one result. See README.md for the full description.
   port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
   agent, or a failure: no step, and the run is unaffected. The history also goes forward: `Runs.start()` sends each task
   with a **brief** (`functions.context.brief(*session.earlier())`: the newest summary plus the last 5 completed
-  tasks and their results, capped) in the message metadata (`task.with_brief`/`brief_of`, `Task.brief`, `send_task(brief=)`).
+  tasks and their results, capped) in the message metadata (`task.with_brief`/`brief_of`, `Task.brief`, `send_task(brief=)`). A task may go without it or with another number of earlier
+  tasks: `Runs.start(with_context=, history=)` (default `context.EXCHANGES`; 0 = the summary alone, `Session.earlier(limit=0)` gives no
+  pairs), `POST /api/tasks` `{"context": bool, "history": 0..context.MAX_HISTORY}` (anything else is a 400) and the form's checkbox and number (`sendoptions.js`, kept in localStorage; the HTML's min/max/default must equal the constants, a test checks).
   `LLMAgent` passes `job.task.brief` to `llm.chat(..., brief)`, which puts it in the live system prompt; the task text
   stays the first message, so the offline stand-in, plain agents and the session's input are unchanged. Sub-agents are
   not given it (the lead writes their tasks); a new session is a new conversation. Events for a task not in the session (sent before `new()`)
   are ignored, so there is no generation counter. It is
-  saved as `<name>.json` after every change in the work area `works_dir()` (`BOOTAGENTS_WORKS`, relative to the project
-  root, default `works/`, git-ignored; names are validated by `clean_name`, never a path); the monitor builds it with a
+  saved as `<name>.json` after every change in `sessions_dir()` = `works/sessions` (`works_dir()` is `BOOTAGENTS_WORKS`, relative to the project
+  root, default `works/`, git-ignored, and also holds the sql databases; names are validated by `clean_name`, never a path); the monitor builds it with a
   store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
-  vanilla JS, no build step, DOM built with `textContent` never HTML strings), four pages (`monitor.PAGES`): Tasks at `/`, Agents at `/agents`, Skills at `/skills` (every role of the catalog with its definition, from `GET /api/skills` = `skills.describe`, and the worker implementations from `GET /api/workers` = `agents.implementations()`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Skillsets at `/skillsets` and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -93,11 +95,40 @@ with one result. See README.md for the full description.
   `functions.agents.IMPLEMENTATIONS` (one entry per kind: class, what it extends, build, text; nothing imported there, so the
   monitor can list the sql/web classes without importing them), every agent puts it in its registry entry and the monitor shows it.
   `tests/test_agents_list.py` checks each entry against the class it names. A new agent type adds its entry and `about = agents.about(kind)`.
+- **Skillsets** (`functions.skillset`; README "Skillsets"): a Markdown+frontmatter document in `works/skillsets/<name>.md`
+  (built-in read-only `default` = everything) that only narrows the catalog: allow/deny lists of roles, tools and credentials
+  plus `max_depth/max_agents/max_children/max_tokens` and a text for the planner. A `Session` has one (`settings["skillset"]` =
+  `skillset.snapshot`, the policy itself, so the session survives edits of the file; `set_skillset` only while it has no steps,
+  `new(name, skillset)`), `Runs.drive` passes `session.rules()` to `send_task(skillset=)`, and it travels in message metadata
+  (`task.with_skillset/skillset_of`, `Task.skillset`; an open skillset is not stamped; a value that does not parse must fail the task,
+  never run it open). It is enforced in layers and each must stay: `llm.spawn_tool(roles)`/`system_prompt`/`catalog_text(allowed)`
+  (planner view), `LoopAgent.refusal` (no `generalist` fallback for a name outside the list), `Agent.admit` at intake (every agent
+  checks, messages are unauthenticated; `spawnable: no` roles such as lead/context are exempt), `LLMAgent.tool_specs/refuse_tool/check_tokens`,
+  `LoopAgent.start_round` (credentials handed down, the skillset stamped on child tasks) and the monitor's 403 for a top-level target
+  the skillset does not allow. `BOOTAGENTS_SKILLSET` is a floor every agent combines with the task's (`skillset.combine`: both must
+  allow; an unusable name fails closed). A new agent type that adds tools or starts agents must go through those checks. The
+  Skillsets page and `/api/skillsets*`, `/api/skillset-options`, `/api/session/skillset` are the editor; names go through `clean_name`.
+- **Minimum requirements per kind** (`functions.requirements`): `KINDS` is the table of what a skill of each kind must have (a test
+  keeps it equal to `skills.KINDS`/`agents.IMPLEMENTATIONS`: a new agent type adds its entry). `static_problems(fields, instructions)`
+  returns *all* problems (used by `skills.save_user`, and `check(skill)` by `_check_user`; every built-in skill must pass `check`);
+  `skills.parse` keeps its own first-error messages. `runtime_problems(skill)` (errors block, warnings only inform) is what
+  `Agent.problems` shows in the registry entry (`ready`, `problems`) and `Agent.check_ready` enforces at intake. A loop/repeat agent
+  combines the task's skillset with `not_ready_rules` (denies roles with errors, or whose required credential the skillset refuses;
+  the reasons go into the skillset text the planner reads), so the planner view, the spawn refusal and the children all follow.
+  A sql skill has `database` XOR `connection` (the NAME of a credential holding `sqlite:///<file>`; `sql.database_file`; never put
+  the value or the string in a skill, a log or an error). `required_credentials` (the connection) blocks a role; other credentials
+  only warn. `skillset.warnings` tells what a skillset takes from roles; the monitor returns it with a skillset.
+- **User skills** (`skills.load()` = built-in + `works/skills/*.md`; `skills.builtin()` / `read_builtin()` are the built-in ones only and what
+  `SKILLS.md` and the `AGENTS` test use): a user file cannot shadow a built-in name, must use a `runnable` some built-in role uses, a
+  plain `handler` from `handlers.*` and `tools` that are registered (no code of its own), and a name that does not end in `_<digits>`
+  (it would read as a `role_N` copy). A bad file is skipped and shown by `skills.load_errors()`; the folder is re-read after a change (`skills.refresh()`).
+  Keep `load()` returning the cached built-in dict itself when there are no user skills (tests patch it). Routes `/api/skills` (GET/POST),
+  `/api/skills/{name}/source|delete`, `/api/skills/errors`, `/api/skill-options`.
 - `functions.agents.AGENTS` is the hardcoded list of every agent role by name with its executable (the runnable,
   `module:Class`); `agents.table()` prints it. `tests/test_agents_list.py` keeps it equal to the skill catalog, so a new
   role goes in both.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
-  avoid_when, asks_user, `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
+  avoid_when, asks_user (one of `requirements.ASKS_USER`, a fixed choice: never / only if essential information is missing / only if it is unclear which item is meant; the form is a select, `static_problems` refuses other text), `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
   to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
   `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql`, `database` (sql; the tables are described in the body), `handler` (plain), `tools`
   (llm/loop), `worker`/`check`/`max_rounds` (repeat; `skills.load` checks both roles exist and are not repeat roles), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
@@ -120,7 +151,18 @@ with one result. See README.md for the full description.
   (the answer goes into the conversation). Never read or print `secrets.env`, or create one holding a user's real values;
   `tests/conftest.py` points `BOOTAGENTS_SECRETS` at a missing file so tests never see it, and `tests/test_vault.py`
   checks with a canary value that nothing leaks (model messages, logs, results, registry, command line). The `credential_check`
-  role and `handlers/credentials.py` are the diagnostic and the template.
+  role and `handlers/credentials.py` are the diagnostic and the template. **Skillset secrets**: a skillset file may hold
+  `secret.<name>: <value>` lines (`Skillset.secrets`, `repr=False, compare=False`; `parse`/`dump` are the only code that reads or
+  writes one; `dump(mask=True)` for anything shown). They must never reach `to_dict`/`to_wire`/`snapshot`/`summary`, a message, the
+  session, the registry, a log or an API answer: only `secret_names` travels (and makes the skillset non-open so it is stamped on
+  tasks). A top-level agent (`Agent.task_secrets`, in `execute` at intake) reads them with `skillset.secrets_of(name)` from the file
+  (the name comes from a message: it goes through `clean_name`), keeps what its role declares and the task's rules allow, and holds
+  them for that task only in the vault's per-task view (`vault.use_task_secrets`, a ContextVar: `get/grant/scrub/held` read it
+  first, so concurrent tasks stay apart and `asyncio.to_thread` tools inherit it); a sub-agent never reads the file, it is handed
+  them by `grant` like any credential. Source order: skillset, secrets.env, environment (`vault.from_environment`, loaded at
+  start-up under the file). `monitor.save_skillset` takes `secrets: {name: value|null}` (blank keeps, null removes) and answers
+  with what changed, never a value; `skillset.credential_status` / `credential_info` feed the page (yes/no only). A new place that
+  serialises a skillset must not add `secrets`; `tests/test_skillset_secrets.py` checks with a canary.
 - **Standalone exe** (README "Standalone exe"): `pyinstaller bootagents.spec --noconfirm` builds three folders side by side in `dist/`: `bootagents/` (everything else), `bootagents-web/` and `bootagents-sql/` (the web
   and sql roles; the web one will hold Playwright, which is very large, hence its own build). A `Runnable` with
   `executable = "bootagents-web"` is started by `Runnable.popen` (when frozen) from `<dist>/bootagents-web/bootagents-web.exe`
@@ -139,7 +181,7 @@ with one result. See README.md for the full description.
   `sys.executable`'s own suffix (`.exe` or none), never a literal `.exe`. `.dockerignore` must keep `.env`, `secrets.env`, `apikeys.txt` and
   `works` out of the build context (a test checks it). A new top-level package needs a line in the spec as before, and the smoke test
   is where a missing module on Linux shows up.
-- `AGENT_INTERFACES.md` sessions the agent interfaces (wire protocol, start-up arguments, the plain/llm/loop types, writing a
+- `AGENT_INTERFACES.md` documents the agent interfaces (wire protocol, start-up arguments, the plain/llm/loop types, writing a
   new agent, reusing the code in another project). Written by hand: update it when you change `functions.core`, `serve`,
   the skill fields or the task/limits contract.
 - `tests/` holds the pytest suite.

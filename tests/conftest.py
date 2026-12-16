@@ -11,5 +11,6 @@ os.environ["BOOTAGENTS_NO_ENV_FILE"] = "1"
 for _name in ("MONITOR", "LEAD", "DUMMY", "CONTEXT", "WEB", "SQL"):
     os.environ.pop(f"BOOTAGENTS_{_name}_PORT", None)        # the standard ports are what the tests expect
 os.environ.pop("BOOTAGENTS_SERVICE_ID", None)          # a developer's service id must not leak into what the tests compare
+os.environ.pop("BOOTAGENTS_SKILLSET", None)            # the stack-wide skillset (the floor) must not leak in either
 os.environ["BOOTAGENTS_WORKS"] = tempfile.mkdtemp(prefix="bootagents-test-works-")
 os.environ["BOOTAGENTS_SECRETS"] = os.path.join(tempfile.gettempdir(), "bootagents-test-no-such-secrets.env")

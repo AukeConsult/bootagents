@@ -236,7 +236,7 @@ def test_a_sql_skill_names_its_database_and_describes_its_tables():
     s = skills.parse(skill("database: people.db\n"))
     assert (s.kind, s.database, [t.name for t in s.tables]) == ("sql", "people.db", ["people"])
     assert "## Tables" in s.instructions                       # the model reads the descriptions as its instructions
-    c = skills.get("contact_book")
+    c = skills.get("update_rows")
     assert (c.kind, c.database, c.tables[0].allow) == ("sql", "contacts.db", ("find", "add", "update"))
 
 
@@ -268,12 +268,12 @@ def contacts(monkeypatch, tmp_path):
 
 
 def test_the_worker_factory_builds_a_sql_agent():
-    assert type(SQLWorker.from_argv(["contact_book", "9400"])) is SQLAgent and issubclass(SQLAgent, LLMAgent)
+    assert type(SQLWorker.from_argv(["update_rows", "9400"])) is SQLAgent and issubclass(SQLAgent, LLMAgent)
 
 
 def test_the_model_is_offered_the_generated_tools_and_nothing_else_to_reach_the_database(contacts, monkeypatch):
     seen = script(monkeypatch, text("ok"))
-    work(SQLAgent("contact_book", 9400), job_for("contact_book", "who do we know?"))
+    work(SQLAgent("update_rows", 9400), job_for("update_rows", "who do we know?"))
     offered = [t["name"] for t in seen[0][1]]
     assert offered == ["ask_user", "contacts_find", "contacts_add", "contacts_update"]      # no delete: not allowed
 
@@ -281,7 +281,7 @@ def test_the_model_is_offered_the_generated_tools_and_nothing_else_to_reach_the_
 def test_the_model_reads_and_writes_through_the_tools(contacts, monkeypatch):
     script(monkeypatch, tc("contacts_add", name="Ann Lee", email="ann@example.com"),
            tc("contacts_find", search="ann"), tc("contacts_update", id=1, phone="555-0100"), text("done"))
-    agent, job = SQLAgent("contact_book", 9400), job_for("contact_book", "add Ann")
+    agent, job = SQLAgent("update_rows", 9400), job_for("update_rows", "add Ann")
     out = work(agent, job)
     assert out.text == "done"
     assert [json.loads(b["content"]) for b in tool_results(job)] == [
@@ -294,8 +294,8 @@ def test_the_model_reads_and_writes_through_the_tools(contacts, monkeypatch):
 def test_a_tool_the_skill_does_not_allow_cannot_be_called_and_bad_input_is_an_error_the_model_can_recover_from(contacts, monkeypatch):
     script(monkeypatch, tc("contacts_delete", id=1), tc("contacts_add", email="no name"),
            tc("contacts_find", where="1=1"), tc("contacts_add", name="Ann"), text("recovered"))
-    job = job_for("contact_book", "x")
-    assert work(SQLAgent("contact_book", 9400), job).text == "recovered"
+    job = job_for("update_rows", "x")
+    assert work(SQLAgent("update_rows", 9400), job).text == "recovered"
     bad = tool_results(job)
     assert [b.get("is_error") for b in bad] == [True, True, True, None]
     assert "unknown tool 'contacts_delete'" in bad[0]["content"]
@@ -307,11 +307,11 @@ def test_a_tool_the_skill_does_not_allow_cannot_be_called_and_bad_input_is_an_er
 
 def test_a_sql_agent_process_reads_and_writes_the_database(tmp_path, monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path / "works"))
-    r, lines = run_agent("contact_book", 'Add Ann [use: contacts_add {"name": "Ann Lee", "email": "ann@example.com"}]',
+    r, lines = run_agent("update_rows", 'Add Ann [use: contacts_add {"name": "Ann Lee", "email": "ann@example.com"}]',
                          tmp_path, monkeypatch, runnable=SQLWorker)
     assert r["state"] == TaskState.TASK_STATE_COMPLETED and "contacts_add returned" in "\n".join(r["artifacts"])
-    assert any(l.startswith("[contact_book] tool contacts_add") for l in lines)
-    r, _ = run_agent("contact_book", 'Find her [use: contacts_find {"search": "ANN"}]', tmp_path, monkeypatch, runnable=SQLWorker)
+    assert any(l.startswith("[update_rows] tool contacts_add") for l in lines)
+    r, _ = run_agent("update_rows", 'Find her [use: contacts_find {"search": "ANN"}]', tmp_path, monkeypatch, runnable=SQLWorker)
     assert r["state"] == TaskState.TASK_STATE_COMPLETED and "ann@example.com" in "\n".join(r["artifacts"])
     db = sqlite3.connect(tmp_path / "works" / "contacts.db")
     assert db.execute("SELECT name, email FROM contacts").fetchall() == [("Ann Lee", "ann@example.com")]

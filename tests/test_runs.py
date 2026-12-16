@@ -16,10 +16,11 @@ def outcome(state, text="", artifacts=()):
 def fake_send(monkeypatch, fn):
     """Replace send_task with fn(url, text, on_status, ask); the brief of each task sent is collected in the returned list."""
     briefs = []
-    async def send(url, text, on_status=None, ask=None, brief="", service=None):
-        briefs.append(brief); fake_send.services.append(service)
+    async def send(url, text, on_status=None, ask=None, brief="", service=None, skillset=None):
+        briefs.append(brief); fake_send.services.append(service); fake_send.skillsets.append(skillset)
         return await fn(url, text, on_status=on_status, ask=ask)
     fake_send.services = []                                  # the service id each task was sent under
+    fake_send.skillsets = []                                 # the skillset each task was sent under
     monkeypatch.setattr(runs_module, "send_task", send)
     return briefs
 
@@ -418,7 +419,26 @@ def test_a_task_is_sent_under_the_sessions_service_id(monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-7")
     runs = Runs()                                           # its session was made under shop-7
     asyncio.run(finish(runs))
-    assert runs.session.settings == {"service_id": "shop-7"} and fake_send.services == ["shop-7"]
+    assert runs.session.settings["service_id"] == "shop-7" and fake_send.services == ["shop-7"]
     monkeypatch.delenv("BOOTAGENTS_SERVICE_ID")
     asyncio.run(finish(Runs()))
     assert fake_send.services[-1] is None                   # no service id: nothing to stamp (send_task then looks at the environment)
+
+
+def test_a_task_can_be_sent_without_context_or_with_a_chosen_number_of_earlier_tasks(monkeypatch):
+    async def send(url, text, on_status=None, ask=None):
+        return outcome(DONE, artifacts=[f"answer to {text}"])
+    briefs = fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs()
+        for i in range(4): await finish(runs, "lead", f"task {i}")
+        for kw in ({}, {"with_context": False}, {"history": 2}, {"history": 0}):          # each of these is sent with 4 finished tasks before it
+            run = runs.start("http://127.0.0.1:1", "lead", "next", **kw)
+            await run.task
+            runs.session.steps[:] = [st for st in runs.session.steps if st["task_id"] != run.id]    # leave it out of what follows
+    asyncio.run(go())
+    default, without, two, none = briefs[4:]
+    assert default.count("Human:") == 4 and without == ""                                 # no context: nothing is sent at all
+    assert two.count("Human:") == 2 and "Human: task 3" in two and "Human: task 1" not in two     # the newest two
+    assert none.count("Human:") == 0                                                       # 0 earlier tasks: only the summary, if there is one

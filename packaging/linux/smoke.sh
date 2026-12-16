@@ -27,9 +27,11 @@ url="http://127.0.0.1:$port"
 echo "page on $url"
 
 echo "== the pages and the API answer"
-for page in / /agents /skills /interfaces; do curl -fsS "$url$page" | grep -q "Agent monitor"; echo "$page"; done
+for page in / /agents /roles /skills /workers /skillsets /interfaces; do curl -fsS "$url$page" | grep -q "Agent monitor"; echo "$page"; done
 curl -fsS "$url/static/app.js" | grep -q mountMenu
 curl -fsS "$url/api/skills" | grep -q word_counter
+# the catalog is read from the skill files inside the build: every built-in role must be there (the sql ones are the newest)
+for role in lead generalist word_counter read_rows update_rows delete_rows; do curl -fsS "$url/api/skills" | grep -q "\"name\":\"$role\""; done
 curl -fsS "$url/api/agents" | grep -q '"role":"lead"'
 
 echo "== a task goes through the lead and two sub-agents"

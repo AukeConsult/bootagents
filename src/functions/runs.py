@@ -58,12 +58,13 @@ class Runs:
         # Without one no context steps are added.
         self.summarizer = summarizer
 
-    def start(self, url: str, role: str, text: str) -> Run:
-        """Send `text` to the agent at `url` in the background; must be called from a running event loop."""
+    def start(self, url: str, role: str, text: str, with_context: bool = True, history: int = context.EXCHANGES) -> Run:
+        """Send `text` to the agent at `url` in the background; must be called from a running event loop.
+        Unless `with_context` is false the agent gets the session's earlier tasks and results with the task, so "make it a CSV"
+        means something: the running summary and the last `history` completed tasks (0: the summary alone). The session itself
+        shows only what was typed. A new session starts a new conversation."""
         self.drop_old()
-        # The agent gets the session's earlier tasks and results with the task, so "make it a CSV" means something; the
-        # session itself shows only what was typed. A new session starts a new conversation.
-        brief = context.brief(*self.session.earlier(limit=context.EXCHANGES))
+        brief = context.brief(*self.session.earlier(limit=history)) if with_context else ""
         run = Run(id=uuid.uuid4().hex[:12], url=url, role=role, text=text, brief=brief)
         self.session.start(run.id, role, text)
         self.runs[run.id] = run
@@ -134,7 +135,8 @@ class Runs:
 
         try:
             r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief,
-                                service=self.session.settings.get("service_id") or None)   # the session's service id goes with every message
+                                service=self.session.settings.get("service_id") or None,   # the session's service id goes with every message
+                                skillset=self.session.rules())                             # and the rules of its skillset with every task
             run.agent_task_id = r.get("task_id")
             run.tokens = r.get("tokens")
             if r["state"] == TaskState.TASK_STATE_COMPLETED:

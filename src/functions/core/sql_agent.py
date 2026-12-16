@@ -18,7 +18,7 @@ class SQLAgent(LLMAgent):
     @functools.cached_property
     def sql_tools(self) -> dict:
         s = skills.get(self.role)
-        return sql.make_tools(sql.database_path(s.database), s.tables)
+        return sql.make_tools(sql.database_file(s), s.tables)         # the file, or the one the connection credential names
 
     def extra_tools(self, job):
         return [t.spec() for t in self.sql_tools.values()]

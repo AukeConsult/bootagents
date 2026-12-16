@@ -1,7 +1,7 @@
 // The session side of the page: one card per task (input, context summaries, log, question, result), the session's name
 // and the "new session" button. A card is only rebuilt when something in it changed, so a half-typed answer stays put.
 import {$, h} from './dom.js';
-import {getSession, getTasks, answerTask, renameSession, newSession} from './api.js';
+import {getSession, getTasks, answerTask, renameSession, newSession, getSkillsets, setSessionSkillset} from './api.js';
 
 const cards = {};            // task id -> its card element
 const opened = {};           // task id -> whether the user left its log open
@@ -64,6 +64,21 @@ function groupSteps(steps) {
   return {groups, order};
 }
 
+// The skillset select: the skillsets there are, with the session's chosen. It can be changed until the session has its first
+// task (then the rules stay as the record of what ran under them; "new session" starts one under whichever is chosen).
+let skillsetNames = '';
+async function showSkillset(doc) {
+  const sel = $('dskill'), mine = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
+  if (document.activeElement !== sel) {
+    const list = (await getSkillsets()).filter(s => !s.error).map(s => s.name);
+    if (!list.includes(mine)) list.push(mine);               // a skillset deleted since: still shown, as what the session ran under
+    if (list.join('\n') !== skillsetNames) { skillsetNames = list.join('\n'); sel.replaceChildren(...list.map(n => h('option', {value: n}, n))); }
+    sel.value = mine;
+  }
+  const started = doc.steps.length > 0;
+  sel.title = started ? 'this session has tasks, so its skillset is fixed: choose one and press "new session" to use it' : 'the rules for this session';
+}
+
 export async function refreshSession(force) {
   const [doc, runs] = await Promise.all([getSession(), getTasks()]);
   const byId = Object.fromEntries(runs.map(r => [r.id, r]));
@@ -71,6 +86,7 @@ export async function refreshSession(force) {
   if (force || document.activeElement !== name) name.value = doc.name;      // do not overwrite a name being typed
   const service = doc.settings && doc.settings.service_id ? ' · service ' + doc.settings.service_id : '';
   $('dfile').textContent = (doc.file ? 'saved as ' + doc.file : 'saved when the first task is sent') + service;
+  await showSkillset(doc);
   if (doc.error) $('dmsg').textContent = doc.error;
 
   const {groups, order} = groupSteps(doc.steps);
@@ -106,8 +122,13 @@ export function initSession() {
     $('dmsg').textContent = r.ok ? '' : r.error;
     refreshSession(true);
   };
+  $('dskill').onchange = async () => {
+    const r = await setSessionSkillset($('dskill').value);        // refused (409) once the session has tasks
+    $('dmsg').textContent = r.ok ? '' : r.error;
+    refreshSession(true);
+  };
   $('dnew').onclick = async () => {
-    const r = await newSession();
+    const r = await newSession(null, $('dskill').value);
     $('dmsg').textContent = r.ok ? '' : r.error;
     refreshSession(true);
   };

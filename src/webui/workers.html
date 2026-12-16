@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · Workers</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<h1>Worker implementations</h1>
+<p class="note wide">A worker is one agent process. The <code>kind</code> in a role's skill picks the class that runs it, and each class
+explains itself: the same text is in the registry entry of every running agent of that kind. The kind label opens the roles of that kind
+on the <a href="roles">Roles</a> page.</p>
+<div class="g" id="workers"></div>
+
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

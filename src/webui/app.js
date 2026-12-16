@@ -4,8 +4,12 @@ import {$} from './dom.js';
 import {getAgents, sendTask} from './api.js';
 import {mountMenu} from './menu.js';
 import {initAgents, updateAgents} from './agents.js';
+import {initSendOptions, sendOptions} from './sendoptions.js';
 import {initSession, refreshSession} from './session.js';
-import {loadSkills, loadWorkers} from './skills.js';
+import {loadSkills} from './skills.js';
+import {loadRoles} from './roles.js';
+import {loadWorkers} from './workers.js';
+import {loadSkillsets} from './skillsets.js';
 import {loadInterfaces} from './interfaces.js';
 
 // Run fn now and then every `ms`, never two at once (a slow answer must not pile requests up); a failure is logged, not fatal.
@@ -25,17 +29,21 @@ initAgents();
 every(async () => updateAgents(await getAgents()), 1000);
 
 if ($('sendform')) {
+  initSendOptions();
   $('sendform').onsubmit = async ev => {
     ev.preventDefault();
     const text = $('txt').value.trim(), who = $('who').value, msg = $('msg');
     msg.textContent = '';
     if (!text || !who) { msg.textContent = 'pick a running agent and write a task'; return; }
-    const r = await sendTask(+who, text);
+    const r = await sendTask(+who, text, sendOptions());
     if (r.ok) { $('txt').value = ''; refreshSession(); } else msg.textContent = r.error;
   };
 }
 
-if ($('skills')) { loadWorkers(); loadSkills(); }
+if ($('skmine')) loadSkills();
+if ($('skills')) loadRoles();
+if ($('workers')) loadWorkers();                  // the classes come from the code, so they are read once, not polled
+if ($('skillsets')) every(loadSkillsets, 5000);       // the files can change on disk, so this page is read again now and then
 if ($('interfaces')) loadInterfaces();             // the definitions are files, so they are read once, not polled
 
 if ($('doc')) {

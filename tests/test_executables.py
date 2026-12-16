@@ -87,7 +87,7 @@ def test_a_worker_refuses_the_kinds_that_run_in_another_exe():
     with pytest.raises(SystemExit, match="runs plain/llm/loop/repeat roles, not a web role.*bootagents.web_worker:WebWorker"):
         Worker.from_argv(["web_reader", "9400"])
     with pytest.raises(SystemExit, match="not a sql role.*bootagents.sql_worker:SQLWorker"):
-        Worker.from_argv(["contact_book", "9400"])
+        Worker.from_argv(["update_rows", "9400"])
     with pytest.raises(SystemExit, match="runs web roles, not a plain role"):
         WebWorker.from_argv(["word_counter", "9400"])
     with pytest.raises(SystemExit, match="runs sql roles, not a web role"):

@@ -8,7 +8,7 @@ from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import Runnable, child_port, resolve_runnable
 from functions.serve import connect, consume
-from functions.task import MAX_CHILDREN, MAX_DEPTH, split_budget, spawn_cost, with_parent, with_service
+from functions.task import MAX_CHILDREN, MAX_DEPTH, split_budget, spawn_cost, with_parent, with_service, with_skillset
 
 
 class LoopAgent(LLMAgent):
@@ -24,16 +24,41 @@ class LoopAgent(LLMAgent):
         `python -m <module> <role> <port> --depth --budget --parent-port`."""
         return resolve_runnable(skills.get(role).runnable)
 
+    def max_depth(self, job: Job) -> int:
+        """How deep this task may nest: the standard limit, or the skillset's if that is lower."""
+        rules = job.task.skillset
+        return MAX_DEPTH if rules is None else rules.limit("max_depth", MAX_DEPTH)
+
+    def allowed_roles(self, job: Job):
+        """The roles this task may start (a set), or None if the skillset does not narrow them."""
+        rules = job.task.skillset
+        return None if rules is None else {n for n in skills.spawnable_names() if rules.allows_role(n)}
+
+    def refusal(self, job: Job, subtasks: list[dict]) -> str:
+        """Why these sub-agents may not start under the task's skillset, or "" if they may. A role that is not in the
+        catalog counts as the role it would fall back to, so it cannot be a way round the roles list."""
+        rules = job.task.skillset
+        if rules is None: return ""
+        bad = [s["role"] for s in subtasks if not (rules.allows_role(s["role"]) and rules.allows_role(skills.get(s["role"]).name))]
+        if not bad: return ""
+        allowed = sorted(self.allowed_roles(job))
+        return (f"the skillset {rules.name!r} does not allow the role(s) {', '.join(bad)}; "
+                f"allowed: {', '.join(allowed) or 'none, so do the work yourself'}")
+
     def extra_tools(self, job):
-        return [llm.spawn_tool()] if self.depth < MAX_DEPTH and job.left >= 1 else []
+        roles = self.allowed_roles(job)
+        return [llm.spawn_tool(roles)] if self.depth < self.max_depth(job) and job.left >= 1 and (roles is None or roles) else []
 
     async def run_call(self, job, up, call):
         if call.name != llm.SPAWN:
             return await super().run_call(job, up, call)
         if job.spawn_id != call.id:                                      # a new round
-            subtasks = llm.unique_roles(call.input.get("subagents", [])[:MAX_CHILDREN])
-            if not subtasks or self.depth >= MAX_DEPTH or job.left < 1:
+            rules = job.task.skillset
+            subtasks = llm.unique_roles(call.input.get("subagents", [])[:MAX_CHILDREN if rules is None else rules.limit("max_children", MAX_CHILDREN)])
+            if not subtasks or self.depth >= self.max_depth(job) or job.left < 1:
                 return Result("cannot start sub-agents: depth or budget exhausted", error=True)
+            if self.refusal(job, subtasks):
+                return Result("cannot start sub-agents: " + self.refusal(job, subtasks), error=True)
             await self.start_round(job, up, call.id, subtasks)
         results = await self.collect(job, up)
         if isinstance(results, Pause): return results
@@ -59,6 +84,9 @@ class LoopAgent(LLMAgent):
     async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict], leaf: bool = False):
         """Start the round's sub-agents. A `leaf` round starts children that may not start any of their own: each costs
         one agent of the budget, and gets none to hand on (a repeat agent's worker and checker)."""
+        why = self.refusal(job, subtasks)
+        if why:
+            raise RuntimeError("cannot start sub-agents: " + why)             # the repeat agent's worker and checker come this way
         n, child_budget = split_budget(job.left, len(subtasks))
         if leaf: child_budget, cost = 0, n
         else: cost = spawn_cost(n, child_budget, self.depth + 1)
@@ -67,6 +95,11 @@ class LoopAgent(LLMAgent):
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
         for s in job.subtasks:                                           # no port is picked here: each child takes one from the OS
             needs = skills.credentials_of(skills.get(s["role"]))         # names only; the values go down the child's stdin
+            rules = job.task.skillset
+            if rules is not None:                                        # a skillset hands down only the credentials it lists
+                held_back = [n for n in needs if not rules.allows_credential(n)]
+                needs = tuple(n for n in needs if rules.allows_credential(n))
+                if held_back: await self.say(up, f"withholding credentials from {s['role']}: {', '.join(held_back)} (skillset {rules.name!r})")
             given = [n for n in needs if n in vault.held()]
             if given: await self.say(up, f"passing credentials to {s['role']}: {', '.join(given)}")
             job.procs.append(self.spawn_child(self.runnable_for(s["role"]), s["role"], budget=child_budget, credentials=needs))
@@ -86,7 +119,8 @@ class LoopAgent(LLMAgent):
             if text and state == TaskState.TASK_STATE_WORKING: job.events.put_nowait(("log", role, text))
         try:
             client = await connect(f"http://127.0.0.1:{port}")
-            msg = with_service(with_parent(new_text_message(s["task"], role=1), job.task.id), job.task.service_id)
+            msg = with_skillset(with_service(with_parent(new_text_message(s["task"], role=1), job.task.id), job.task.service_id),
+                                job.task.skillset)                       # the rules go down with the task
             while True:
                 r = await consume(client.send_message(SendMessageRequest(message=msg)), on_status=on_status)
                 if r["state"] != TaskState.TASK_STATE_INPUT_REQUIRED:

@@ -47,4 +47,4 @@ def test_each_implementation_names_the_class_that_really_runs_and_that_class_car
 def test_the_implementations_list_the_roles_of_each_kind():
     by_kind = {i["kind"]: i["roles"] for i in agents.implementations()}
     assert sorted(r for roles in by_kind.values() for r in roles) == sorted(skills.names())
-    assert "word_counter" in by_kind["plain"] and "lead" in by_kind["loop"] and "contact_book" in by_kind["sql"]
+    assert "word_counter" in by_kind["plain"] and "lead" in by_kind["loop"] and "update_rows" in by_kind["sql"]

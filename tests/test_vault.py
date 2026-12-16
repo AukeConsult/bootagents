@@ -265,6 +265,7 @@ def test_a_plain_agents_failure_message_is_scrubbed(vaulted_role, monkeypatch):
         monkeypatch.setattr("functions.core.agent.parent_id_of", lambda m: None)
         monkeypatch.setattr("functions.core.agent.brief_of", lambda m: "")
         monkeypatch.setattr("functions.core.agent.service_of", lambda m: "")
+        monkeypatch.setattr("functions.core.agent.skillset_of", lambda m: None)
         await agent.execute(Ctx(), Events())
         return up
     up = asyncio.run(go())

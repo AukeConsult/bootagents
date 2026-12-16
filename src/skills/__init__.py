@@ -25,6 +25,9 @@ input, output. Optional:
   handler   module.path:function  the function a plain agent runs (must be registered with functions.tools.tool)
   tools     comma-separated tool names an llm/loop agent may call
   database  a sql role only: the SQLite file name, kept in the work area (works/); never a path
+  connection  a sql role only, instead of `database`: the NAME of a credential (secrets.env) that holds the connection string
+            (`sqlite:///<file>`). The value is never in the skill file, a task or a log; the role also needs the credential held
+            to work. Exactly one of `database` and `connection`
   sites, search, max_requests   a web role only: the domains it may read (a site and its subdomains, comma-separated) or `*`
             for any public site; optionally a search provider (brave: needs the credential brave_api_key); and the most
             web requests one task may make (1 to 50, default 10)
@@ -39,12 +42,21 @@ input, output. Optional:
             credential the roles it may start declare, and passes each sub-agent only what that role declares.
 
 To add a role, drop a new `<name>.md` file here, then refresh the checked-in planning document with
-`python -m skills --write SKILLS.md` (a test fails while it is stale). `python -m skills` prints that document."""
-import functools, re
+`python -m skills --write SKILLS.md` (a test fails while it is stale). `python -m skills` prints that document.
+
+The user can add roles too, without touching the code: a skill file in `works/skills/` (the work area, see functions.env.works_dir)
+joins the catalog (`load()` is the built-in skills plus those; `builtin()` is only the built-in ones, which is what SKILLS.md is
+generated from). A user skill is a file like the ones here, with these limits, because it must not bring code of its own: its name
+is lowercase letters, digits and `_` and no built-in role's, its `runnable` is one that a built-in role names, a plain role's
+`handler` and a role's `tools` are functions already registered with @tool, and sql and web roles keep their own executables.
+A user file that breaks a rule is skipped and listed by `load_errors()`, so it cannot stop an agent from starting; the folder is
+looked at again once a second, so a new skill is used without a restart. The Skills page writes these files (`save_user`)."""
+import functools, hashlib, os, re, time
 from dataclasses import dataclass
 from importlib import resources
+from pathlib import Path
 
-from functions import sql, vault, web
+from functions import env, sql, vault, web
 from functions.task import DEFAULT_ROUNDS, MAX_ROUNDS
 
 FALLBACK = "generalist"
@@ -78,15 +90,16 @@ class Skill:
     worker: str = ""                # repeat agents: the role that does the task each round
     check: str = ""                 # repeat agents: the role that says whether the task is done
     max_rounds: int = 0             # repeat agents: the most rounds to run
-    database: str = ""              # sql agents: the SQLite file, in the work area
+    database: str = ""              # sql agents: the SQLite file, in the work area (or "" when `connection` is used)
+    connection: str = ""            # sql agents: the credential that holds the connection string (or "" when `database` is used)
     tables: tuple = ()              # sql agents: the tables described in the body (functions.sql.Table)
     sites: tuple[str, ...] = ()     # web agents: the domains they may read, or ("*",)
     search: str = ""                # web agents: the search provider, if they may search
     max_requests: int = 0           # web agents: the most web requests one task may make
 
 
-def parse(text: str) -> Skill:
-    """Parse one skill file: '---' frontmatter ('key: value' lines), then the instructions body."""
+def _split(text: str) -> tuple[dict, str]:
+    """A skill file as its frontmatter ('key: value' lines) and its body."""
     text = text.replace("\r\n", "\n").lstrip("\ufeff")
     m = re.match(r"---\n(.*?)\n---\n(.*)", text, re.S)
     if not m:
@@ -95,6 +108,12 @@ def parse(text: str) -> Skill:
     for line in m.group(1).splitlines():
         if ":" in line:
             k, v = line.split(":", 1); meta[k.strip()] = v.strip()
+    return meta, m.group(2)
+
+
+def parse(text: str) -> Skill:
+    """Parse one skill file: '---' frontmatter ('key: value' lines), then the instructions body."""
+    meta, rest = _split(text)
     missing = [f for f in FIELDS if not meta.get(f)]
     if missing:
         raise ValueError(f"skill is missing fields: {', '.join(missing)}")
@@ -129,15 +148,20 @@ def parse(text: str) -> Skill:
         extra["max_rounds"] = int(rounds)
     elif any(meta.get(k) for k in ("worker", "check", "max_rounds")):
         raise ValueError("only a repeat skill has worker, check and max_rounds")
-    body, database = m.group(2).strip(), meta.get("database", "")
+    body, database, connection = rest.strip(), meta.get("database", ""), meta.get("connection", "")
     if kind == "sql":
-        sql.database_path(database)                                     # a plain file name, or ValueError
+        if database and connection:
+            raise ValueError("a sql skill has a database or a connection, not both")
+        if connection:
+            vault.check_names([connection])                             # the name of a credential, never its value
+        else:
+            sql.database_path(database)                                 # a plain file name, or ValueError
         tables = sql.parse_tables(body)
         if not tables:
             raise ValueError("a sql skill describes its tables under a '## Tables' heading in its body")
-        extra = {"database": database, "tables": tables}
-    elif database:
-        raise ValueError("only a sql skill has a database")
+        extra = {"database": database, "connection": connection, "tables": tables}
+    elif database or connection:
+        raise ValueError("only a sql skill has a database or a connection")
     if kind == "web":
         search = meta.get("search", "")
         if search and search not in web.PROVIDERS:
@@ -153,9 +177,15 @@ def parse(text: str) -> Skill:
                  credentials=credentials, **extra)
 
 
-@functools.lru_cache(maxsize=None)
-def load() -> dict[str, Skill]:
-    """All skills in this folder, keyed by name, sorted by name."""
+def _check_roles(s: Skill, catalog: dict) -> None:
+    """A repeat role's worker and checker must be roles of the catalog that are not repeat roles themselves."""
+    for role in (s.worker, s.check):
+        if role and (role not in catalog or catalog[role].kind == "repeat"):
+            raise ValueError(f"{s.name}: {role!r} must be a role of the catalog that is not a repeat role")
+
+
+def read_builtin() -> dict[str, Skill]:
+    """All the skills in this folder, keyed by name, sorted by name. Reads the files each time (builtin() keeps the result)."""
     skills = {}
     for f in sorted(resources.files(__package__).iterdir(), key=lambda p: p.name):
         if f.name.endswith(".md"):
@@ -164,21 +194,202 @@ def load() -> dict[str, Skill]:
                 raise ValueError(f"{f.name}: frontmatter name {s.name!r} must match the file name")
             skills[s.name] = s
     for s in skills.values():
-        for role in (s.worker, s.check):
-            if role and (role not in skills or skills[role].kind == "repeat"):
-                raise ValueError(f"{s.name}: {role!r} must be a role of the catalog that is not a repeat role")
+        _check_roles(s, skills)
     if FALLBACK not in skills:
         raise ValueError(f"the catalog must contain a '{FALLBACK}' skill")
     return skills
+
+
+builtin = functools.lru_cache(maxsize=None)(read_builtin)      # the built-in skills, read once
+
+
+# ---------------------------------------------------------------- skills added by the user (works/skills)
+
+USER_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+USER_KEYS = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output", "kind", "handler",
+             "tools", "credentials", "worker", "check", "max_rounds", "database", "connection", "sites", "search", "max_requests")
+RESCAN = 1.0                          # seconds between looks at the folder
+_user = {"dir": None, "at": -1e9, "sig": None, "skills": {}, "errors": {}}
+
+
+def user_dir() -> Path:
+    return env.works_dir() / "skills"
+
+
+def _check_user(s: Skill, filename: str, base: dict) -> None:
+    """The rules a user skill must keep so that it brings no code of its own, and the minimum its kind needs
+    (functions.requirements). ValueError says which one it breaks."""
+    from functions import requirements, tools
+    problems = requirements.check(s)
+    if problems:
+        raise ValueError("; ".join(problems))
+    if filename != f"{s.name}.md":
+        raise ValueError(f"the name inside ({s.name!r}) must match the file name")
+    if not USER_NAME.fullmatch(s.name) or re.search(r"_\d+$", s.name):
+        raise ValueError("a name is lowercase letters, digits and _ (at most 40, starting with a letter, not ending in _ and a number)")
+    if s.name in base:
+        raise ValueError(f"{s.name!r} is a built-in role and cannot be replaced")
+    runnables = {b.runnable for b in base.values()}
+    if s.runnable not in runnables:
+        raise ValueError("runnable must be one that a built-in role uses: " + ", ".join(sorted(runnables)))
+    if s.kind == "plain" and not re.fullmatch(r"handlers\.\w+:\w+", s.handler):
+        raise ValueError("a plain skill's handler must be a function of the handlers package")
+    if s.handler:
+        tools.resolve_handler(s.handler)                              # registered with @tool, or ValueError
+    for t in s.tools:
+        tools.get(t)                                                  # a registered tool, or ValueError
+
+
+def _scan() -> dict:
+    """The user skills now in the folder (cached; the folder is looked at again once a second, and re-read when a file changed)."""
+    d, now = user_dir(), time.monotonic()
+    if _user["dir"] == d and now - _user["at"] < RESCAN:
+        return _user
+    files = sorted(d.glob("*.md")) if d.is_dir() else []
+    sig = []
+    for f in files:
+        try:
+            st = f.stat(); sig.append((f.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+    sig, _user["at"] = tuple(sig), now
+    if _user["dir"] == d and _user["sig"] == sig:
+        return _user
+    base, found, errors = builtin(), {}, {}
+    for f in files:
+        try:
+            s = parse(f.read_text(encoding="utf-8"))
+            _check_user(s, f.name, base)
+            found[s.name] = s
+        except Exception as e:                                        # a bad user file is skipped, never raised
+            errors[f.name] = str(e)
+    for name, s in list(found.items()):
+        try:
+            _check_roles(s, {**base, **found})
+        except ValueError as e:
+            errors[f"{name}.md"] = str(e); del found[name]
+    _user.update(dir=d, sig=sig, skills=found, errors=errors)
+    return _user
+
+
+def refresh() -> None:
+    """Look at the user folder again at the next use."""
+    _user["sig"], _user["at"] = None, -1e9
+
+
+def user_names() -> list[str]:
+    return sorted(_scan()["skills"])
+
+
+def is_user(name: str) -> bool:
+    return name in _scan()["skills"]
+
+
+def load_errors() -> dict[str, str]:
+    """The user skill files that were skipped, by file name, with the reason."""
+    return dict(_scan()["errors"])
+
+
+def user_hashes(names=None) -> dict[str, str]:
+    """A short hash of each user skill file (all of them, or the named ones): changes when the skill is edited."""
+    out = {}
+    for n in (user_names() if names is None else names):
+        p = user_dir() / f"{n}.md"
+        if USER_NAME.fullmatch(n) and p.is_file():
+            out[n] = hashlib.sha256(p.read_bytes()).hexdigest()[:12]
+    return out
+
+
+def dump(fields: dict, instructions: str) -> str:
+    """The text of a skill file from its fields (see USER_KEYS; a list is written comma-separated) and its instructions.
+    Values are one line each: a newline in one is a ValueError, so a field can never become another field."""
+    lines = ["---"]
+    for k in USER_KEYS:
+        v = fields.get(k)
+        if v is None or v == "" or v == [] or v == ():
+            continue
+        v = ", ".join(str(i) for i in v) if isinstance(v, (list, tuple)) else str(v)
+        if "\n" in v or "\r" in v:
+            raise ValueError(f"{k} must be one line")
+        lines.append(f"{k}: {v.strip()}")
+    if fields.get("spawnable") in (False, "no"):
+        lines.append("spawnable: no")
+    return "\n".join([*lines, "---", instructions.strip(), ""])
+
+
+def save_user(fields: dict, instructions: str) -> Skill:
+    """Check and write a user skill to works/skills (replacing one of the same name). ValueError says what is wrong."""
+    from functions import requirements
+    problems = requirements.static_problems(fields, instructions)       # every missing piece at once, before the first format error
+    if problems:
+        raise ValueError("; ".join(problems))
+    s = parse(dump(fields, instructions))
+    base = builtin()
+    _check_user(s, f"{s.name}.md", base)                              # also proves the name is a plain file name
+    _check_roles(s, {**base, **_scan()["skills"]})
+    p = user_dir() / f"{s.name}.md"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")                                # write, then replace: never a half-written file
+    tmp.write_text(dump(fields, instructions), encoding="utf-8")
+    os.replace(tmp, p)
+    refresh()
+    return s
+
+
+def delete_user(name: str) -> None:
+    """Remove a user skill. LookupError if there is none; ValueError while a repeat role of the user's still uses it."""
+    if not USER_NAME.fullmatch(name or ""):
+        raise LookupError(f"no user skill {name!r}")
+    p = user_dir() / f"{name}.md"
+    if not p.is_file():
+        raise LookupError(f"no user skill {name!r}")
+    users = [o.name for o in _scan()["skills"].values() if name in (o.worker, o.check)]
+    if users:
+        raise ValueError(f"{', '.join(users)} uses it as its worker or checker")
+    p.unlink()
+    refresh()
+
+
+def user_source(name: str) -> dict:
+    """A user skill as the fields and instructions it was written from, for the page's form. LookupError if there is none."""
+    if not USER_NAME.fullmatch(name or "") or not (user_dir() / f"{name}.md").is_file():
+        raise LookupError(f"no user skill {name!r}")
+    meta, body = _split((user_dir() / f"{name}.md").read_text(encoding="utf-8"))
+    return {"fields": {**{k: meta.get(k, "") for k in USER_KEYS}, "spawnable": meta.get("spawnable", "yes").lower() != "no"},
+            "instructions": body.strip()}
+
+
+def template(name: str) -> dict:
+    """Any role, built-in or the user's, as the fields and instructions the form shows, to start a new skill from a copy of it
+    (what `user_source` gives for the user's own). LookupError if there is no such role. Credentials are names only, and
+    the form leaves them out, so a copy never takes a credential grant along unseen."""
+    if not USER_NAME.fullmatch(name or ""):
+        raise LookupError(f"no skill {name!r}")
+    if (user_dir() / f"{name}.md").is_file():
+        return user_source(name)
+    f = resources.files(__package__).joinpath(f"{name}.md")
+    if not f.is_file():
+        raise LookupError(f"no skill {name!r}")
+    meta, body = _split(f.read_text(encoding="utf-8"))
+    return {"fields": {**{k: meta.get(k, "") for k in USER_KEYS}, "spawnable": meta.get("spawnable", "yes").lower() != "no"},
+            "instructions": body.strip()}
+
+
+# ---------------------------------------------------------------- the catalog the agents use
+
+def load() -> dict[str, Skill]:
+    """Every skill an agent can be given: the built-in ones and those the user added, keyed by name, sorted by name."""
+    base, user = builtin(), _scan()["skills"]
+    return {**dict(sorted({**base, **user}.items()))} if user else base
 
 
 def names() -> list[str]:
     return list(load())
 
 
-def spawnable_names() -> list[str]:
-    """Roles an agent may start as sub-agents."""
-    return [s.name for s in load().values() if s.spawnable]
+def spawnable_names(allowed=None) -> list[str]:
+    """Roles an agent may start as sub-agents (only those in `allowed`, if given: a skillset's roles)."""
+    return [s.name for s in load().values() if s.spawnable and (allowed is None or s.name in allowed)]
 
 
 def get(role: str) -> Skill:
@@ -196,6 +407,7 @@ def credentials_of(s: Skill) -> tuple[str, ...]:
     for role in (s.worker, s.check):                                     # a repeat role hands these down to its sub-agents
         if role: names |= set(credentials_of(get(role)))
     if s.search: names.add(web.PROVIDERS[s.search])                      # the key of the search service a web role uses
+    if s.connection: names.add(s.connection)                             # the connection string of a sql role
     return tuple(sorted(names))
 
 
@@ -215,12 +427,12 @@ def _credential_note(s: Skill) -> str:
     return f" Credentials: {', '.join(names)} (passed to it automatically when you hold them; never put them in a task)." if names else ""
 
 
-def catalog_text() -> str:
-    """Compact catalog of the spawnable roles, for the prompt of an agent that may start sub-agents."""
+def catalog_text(allowed=None) -> str:
+    """Compact catalog of the spawnable roles (only those in `allowed`, if given), for the prompt of an agent that may start sub-agents."""
     return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}; starts {s.runnable}]: {s.description} "
                      f"Use when: {s.use_when} Avoid when: {s.avoid_when} Input: {input_hint(s)} Output: {s.output}"
                      f"{_credential_note(s)}"
-                     for s in load().values() if s.spawnable)
+                     for s in load().values() if s.spawnable and (allowed is None or s.name in allowed))
 
 
 def handler_format(s: Skill) -> str:
@@ -259,7 +471,7 @@ def describe(s: Skill) -> dict:
     if s.kind == "web":
         d.update(sites=list(s.sites), search=s.search, max_requests=s.max_requests)
     if s.kind == "sql":
-        d.update(database=s.database, tables=[
+        d.update(database=s.database, connection=s.connection, tables=[
             {"name": t.name, "description": t.description, "allow": list(t.allow),
              "columns": [{"name": c.name, "type": c.type, "key": c.key, "required": c.required} for c in t.columns]}
             for t in s.tables])
@@ -285,7 +497,7 @@ def _role_section(s: Skill) -> list[str]:
                    + (f"may search the web ({s.search}); " if s.search else "cannot search; ")
                    + f"at most {s.max_requests} web requests per task; it only reads, and what it reads is untrusted")
     if s.kind == "sql":
-        out.append(f"- **Database:** `{s.database}` (SQLite); the agent can only do what each table's `Allow` says")
+        out.append((f"- **Database:** the connection string held as the credential `{s.connection}` (SQLite)" if s.connection else f"- **Database:** `{s.database}` (SQLite)") + "; the agent can only do what each table's `Allow` says")
         out += [f"- **Table `{t.name}`:** may {', '.join(t.allow)}; columns " +
                 ", ".join(f"`{c.name}` ({c.type}{', key' if c.key else ''}{', required' if c.required else ''})"
                           for c in t.columns) for t in s.tables]
@@ -305,8 +517,8 @@ def catalog_markdown() -> str:
     for people to read. Generated from the skill files; `python -m skills --write SKILLS.md` refreshes the checked-in
     copy, and a test keeps it in sync."""
     from functions.task import MAX_AGENTS, MAX_CHILDREN, MAX_DEPTH
-    spawnable = [s for s in load().values() if s.spawnable]
-    root_only = [s for s in load().values() if not s.spawnable]
+    spawnable = [s for s in builtin().values() if s.spawnable]         # the built-in roles only: the checked-in copy must not depend on a user's folder
+    root_only = [s for s in builtin().values() if not s.spawnable]
     out = [
         "# Agent skills: planning guide", "",
         "Read this to plan a task. You are an agent that can split work into independent parts and hand each part to a "

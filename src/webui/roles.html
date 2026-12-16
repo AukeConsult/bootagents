@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · Roles</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<h1>Roles</h1>
+<p class="note wide">Every agent role: the files in <code>src/skills/</code> that ship with the code and the ones you wrote
+(<b>yours</b>, edited on the <a href="skills">Skills</a> page).</p>
+<div class="c wide docbox">
+  <input id="skfilter" type="search" size="34" placeholder="filter by name or text" aria-label="filter the roles">
+  <select id="skkind" aria-label="kind"><option value="">all kinds</option></select>
+  <small id="skcount"></small>
+</div>
+<div class="g" id="skills"></div>
+
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

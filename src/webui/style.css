@@ -70,6 +70,11 @@ svg.flow .label { font: 12px system-ui; fill: #0b5a49; }
 svg.flow .link { stroke: #1a9; stroke-width: 1.8; }
 svg.flow .headfill { fill: #1a9; }
 
+.sendrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
+.sendrow label { font-size: 14px; }
+.sendrow input[type=number] { width: 4.5rem; }
+#msg { margin-left: 0; }
+
 /* the Skills page: a role's name with its kind, and its definition as label / value rows */
 .tag { font-size: 12px; font-weight: 400; color: #0b5a49; background: #e6f6f1; border: 1px solid #1a9; border-radius: 10px; padding: 0 8px; }
 .tag.root { color: #6b5200; background: #fff3cd; border-color: #e6c200; }
@@ -89,5 +94,29 @@ code { font: 13px ui-monospace, monospace; }
 .dtok { display: block; color: #678; margin-top: 4px; }
 .dctx { border-left: 4px solid #96c; padding: 4px 12px; margin: 10px 0; background: #faf6ff; }
 .din pre, .dout pre, .dctx pre { margin: 4px 0 0; font: 13px ui-monospace, monospace; white-space: pre-wrap; }
+.tag.user { color: #3a2a7a; background: #efeaff; border-color: #96c; }
+form.f { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+form.f label.row { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 4px 12px; }
+form.f label.row > small { grid-column: 2; margin-top: -2px; }
+form.f textarea.one { width: 100%; box-sizing: border-box; margin: 0; padding: 3px 6px; font: inherit; line-height: 1.35; resize: vertical; overflow: hidden; min-height: 26px; }
+.withstd { display: flex; gap: 6px; align-items: flex-start; }
+.secretsbox { margin: 6px 0; }
+.secretsbox .srow { display: grid; grid-template-columns: 170px 1fr auto; align-items: center; gap: 2px 12px; padding: 6px 0; border-top: 1px solid #eee; }
+.secretsbox .srow small { grid-column: 2 / 4; }
+.secretsbox .srow input[type=password] { width: 100%; box-sizing: border-box; padding: 3px 6px; }
+.report { margin: 8px 0 0; padding: 8px 12px; border: 1px solid #cfe9df; background: #f3fbf8; border-radius: 6px; font-size: 14px; }
+.report ul { margin: 4px 0 0; padding-left: 20px; }
+.withstd input { flex: 1; min-width: 0; }
+form.f .withstd select { width: 9.5rem; flex: none; }
+form.f input[type=text], form.f input[type=number], form.f select { width: 100%; box-sizing: border-box; padding: 3px 6px; }
+form.f label.row > .chks { grid-column: 2; }
+.chks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 10px; margin: 2px 0 6px 162px; max-height: 190px; overflow: auto; }
+.chks.off { opacity: .45; }
+label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+form.f .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
+form.f .nums label.row { grid-template-columns: 110px 1fr; }
+.btns { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .ask { margin-top: 8px; padding: 8px; background: #fff7e6; border-radius: 6px; }
 .ask input { width: 60%; }
+form.f label.row > .chks { margin-left: 0; }
+[hidden] { display: none !important; }

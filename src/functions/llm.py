@@ -42,8 +42,9 @@ class Turn:
     usage: Tokens = field(default_factory=Tokens)     # what this model call cost (see functions.tokens); chat() fills it in
 
 
-def spawn_tool() -> dict:
-    """The tool an agent uses to delegate. Roles are limited to the spawnable skills (see the skills package)."""
+def spawn_tool(roles=None) -> dict:
+    """The tool an agent uses to delegate. Roles are limited to the spawnable skills (see the skills package), and to
+    `roles` when a skillset narrows them."""
     return {
         "name": SPAWN,
         "description": "Decide which independent sub-agents to start for this task. Each runs in its own process "
@@ -51,7 +52,7 @@ def spawn_tool() -> dict:
                        "are genuinely independent.",
         "input_schema": {"type": "object", "properties": {"subagents": {"type": "array", "minItems": 1, "maxItems": MAX_SUBAGENTS,
             "items": {"type": "object", "properties": {
-                "role": {"type": "string", "enum": skills.spawnable_names(), "description": "which catalog role runs this part"},
+                "role": {"type": "string", "enum": skills.spawnable_names(roles), "description": "which catalog role runs this part"},
                 "task": {"type": "string", "description": "self-contained instruction for that sub-agent"}},
                 "required": ["role", "task"]}}}, "required": ["subagents"]},
     }
@@ -60,18 +61,22 @@ ASK_TOOL = {"name": ASK, "description": "Ask the human ONE short clarifying ques
             "without it. Do not ask if a reasonable assumption would do.",
             "input_schema": {"type": "object", "properties": {"question": {"type": "string"}}, "required": ["question"]}}
 
-def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str = "") -> str:
+def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str = "", skillset=None) -> str:
     """The role's skill instructions, plus the catalog and delegation rules when the agent may start sub-agents, and what
-    came before the task (the earlier exchanges with the human) when the caller sent that."""
+    came before the task (the earlier exchanges with the human) when the caller sent that. A skillset narrows the catalog
+    to the roles it allows and adds its own text."""
     skill = skills.get(role)
     s = skill.instructions + f"\n\nThe result you return must be: {skill.output}"
+    if skillset is not None and skillset.text.strip():
+        s += f"\n\nRules for this session (skillset {skillset.name!r}), which you must follow:\n{skillset.text.strip()}"
     if can_spawn:
         s += ("\n\nYou may delegate by calling spawn_subagents: pick each sub-agent's role from this catalog, use a role "
               "at most once per call, and write a self-contained task for it. Delegate only when the parts are "
               "genuinely independent. Each role says which runnable (code) is started for it, the input its task must "
               "have and the format of the result it returns. Roles marked 'plain' run a fixed Python function with no "
               "LLM and fail on input in the wrong format, so give them exactly the input format shown."
-              "\n\nRoles:\n" + skills.catalog_text())
+              "\n\nRoles:\n" + skills.catalog_text(None if skillset is None else
+                                                     {n for n in skills.spawnable_names() if skillset.allows_role(n)}))
     if brief:
         s += ("\n\nThe human has already talked to you and other agents in this conversation. The task you are given is "
               "their NEW request: it may refer back to what is below (\"it\", \"the list\", \"that\"), so use the earlier "
@@ -112,14 +117,15 @@ def _call_turn(name: str, args: dict) -> Turn:
     return _turn([{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": name, "input": args}])
 
 
-async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = "") -> Turn:
+async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = "", skillset=None) -> Turn:
     """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers;
     brief is what the caller said came before the task (live Claude gets it in the system prompt; the offline stand-in
-    works from the task alone)."""
+    works from the task alone); skillset (functions.skillset), when the session has one, narrows the roles in the prompt
+    and adds its text (the tools and the spawn roles it allows are already in `tools`)."""
     if LIVE:
         can_spawn = any(t["name"] == SPAWN for t in tools)
         can_ask = any(t["name"] == ASK for t in tools)
-        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask, brief), messages=messages)
+        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask, brief, skillset), messages=messages)
         if tools: kw["tools"] = tools
         r = await (await _client()).messages.create(**kw)
         turn = _turn([{"type": "text", "text": b.text} if b.type == "text" else
@@ -140,8 +146,15 @@ def _usage_of(response) -> Tokens:
     return Tokens(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens"), 1)
 
 
-def _offline_plan(request: str) -> list[dict]:
+def _offline_plan(request: str, roles=None) -> list[dict]:
+    """The stand-in lead's split of a request. With `roles` (a skillset narrowed them) it only names roles from there."""
     parts = [p.strip(" .") for p in re.split(r",|\band\b|\d\)|;", request) if len(p.strip()) > 6]
+    if roles is not None:
+        if not roles: return []
+        if len(parts) >= 2:
+            return [{"role": roles[i % len(roles)], "task": p} for i, p in enumerate(parts[:MAX_SUBAGENTS])]
+        picked = [r for r in ("researcher", "analyst", "critic") if r in roles] or roles[:3]
+        return [{"role": r, "task": f"As the {r}: {request}"} for r in picked]
     if len(parts) >= 2:
         return [{"role": f"worker{i+1}", "task": p} for i, p in enumerate(parts[:MAX_SUBAGENTS])]
     return [{"role": r, "task": f"As the {r}: {request}"} for r in ("researcher", "analyst", "critic")]
@@ -161,15 +174,19 @@ async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> T
         extra = f" (user said: {content!r})" if call["name"] == ASK else f" (tool {call['name']} returned: {content[:80]})"
         return _text_turn(f"(offline stand-in) {role} finished: {task[:70]}{extra}")
     if SPAWN in names:
+        spawn = next(t for t in tools if t["name"] == SPAWN)                   # the roles it offers: a skillset may have narrowed them
+        try: offered = spawn["input_schema"]["properties"]["subagents"]["items"]["properties"]["role"]["enum"]
+        except (KeyError, TypeError): offered = skills.spawnable_names()
+        narrowed = set(offered) != set(skills.spawnable_names())
         if role == LEAD:
-            return _call_turn(SPAWN, {"subagents": _offline_plan(task)})
+            return _call_turn(SPAWN, {"subagents": _offline_plan(task, offered if narrowed else None)})
         m = re.search(r"\[delegate:([^\]]+)\]", task)
         parts = [p.strip() for p in m.group(1).split("|") if p.strip()] if m else []
         if parts:
             subagents = []
             for p in parts[:MAX_SUBAGENTS]:                           # a part may name its role:  role -> task
                 named = re.fullmatch(r"(\w+)\s*->\s*(.+)", p, re.S)
-                if named and named.group(1) in skills.spawnable_names():
+                if named and named.group(1) in offered:
                     subagents.append({"role": named.group(1), "task": named.group(2).strip()})
                 else:
                     subagents.append({"role": "generalist", "task": p})

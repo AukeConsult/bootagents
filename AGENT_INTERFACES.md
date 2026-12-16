@@ -57,6 +57,7 @@ A task is a text message from the user role. Optional metadata keys on the messa
 |---|---|
 | `parent_task` | the caller's own task id, when the caller is an agent (shown in the agent's first log line) |
 | `service_id` | the service this task belongs to (`BOOTAGENTS_SERVICE_ID`: 1 to 64 of letters, digits and `. _ : @ / -`, otherwise ignored). The agent keeps it as `job.task.service_id` (the message's, else its own environment's) and stamps it on **every** message it sends about the task: log lines, questions, the result artifact's metadata and the failure message, and on the tasks and answers it sends to sub-agents. `send_task(..., service=)` sets it; `r["service_id"]` is the one the answer carried. |
+| `skillset` | the rules the task runs under: a JSON text (at most 20,000 characters) with `roles`, `deny_roles`, `tools`, `deny_tools`, `credentials` (lists, or `null` for everything), `max_depth`, `max_agents`, `max_children`, `max_tokens`, `text` and `secret_names` (names only: a skillset can hold credential values in its file, but a value never travels, and a top-level agent reads them from the file for the task, see `Agent.task_secrets` and the README, "Secrets in a skillset"). Absent means the whole catalog; an open skillset is not sent. An agent combines it with its stack's (`BOOTAGENTS_SKILLSET`: what both allow), keeps it as `job.task.skillset`, refuses to run if it does not allow the agent's role (`Agent.admit`, except for roles that never run as sub-agents), hides and refuses the tools it does not allow (`LLMAgent.tool_specs`/`refuse_tool`), stops once it has used `max_tokens` (`check_tokens`), and a loop agent passes it down with each sub-agent's task after checking the roles, depth and children (`LoopAgent.refusal`, `max_depth`). A value that does not parse fails the task. `send_task(..., skillset=)` sets it. |
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
 
 The agent itself is started with the rest of the task's context (role, depth, budget); see section 3.
@@ -116,7 +117,7 @@ and removes it on exit. The monitor uses these to list agents; you can too.
 
 ```json
 {"name": "researcher", "port": 51234, "pid": 4321, "role": "researcher", "kind": "llm", "about": "Holds a conversation with the model. ...",
- "depth": 1, "parent_port": 9300, "live": false, "model": null, "credentials": []}
+ "depth": 1, "parent_port": 9300, "live": false, "model": null, "credentials": [], "ready": true, "problems": []}
 ```
 
 The `port` is the one the agent really got from the OS (there is no port table: two entries never share a port), and `pid` lets
@@ -391,18 +392,19 @@ of a tool, so the agent can do exactly what the description allows and nothing e
 
 ```markdown
 ---
-name: contact_book
-runnable: bootagents.worker:Worker
-input: plain text: who to look up, add or change, with the details to store.
-output: plain text: what was found, added or changed, naming the contact and its id.
+name: update_rows
+runnable: bootagents.sql_worker:SQLWorker
+input: plain text: which row of the contacts table to add or change, with the values to store.
+output: plain text: the row that was added or changed, with its id.
 kind: sql
 database: contacts.db            # a SQLite file name; the file is kept in the work area (works/) and created if missing
+                                 # (or `connection: <credential name>`, whose value in secrets.env is sqlite:///<file>; exactly one of the two)
 description: ...
 use_when: ...
 avoid_when: ...
-asks_user: only if it is unclear which contact is meant.
+asks_user: only if it is unclear which item is meant   # one of three fixed texts: never | only if essential information is missing | this one
 ---
-You keep the contact book. Use your tools; never invent a contact. (The instructions the model reads.)
+You add and change rows of the contacts table. Use your tools; never invent a value. (The instructions the model reads.)
 
 ## Tables
 
@@ -410,6 +412,7 @@ You keep the contact book. Use your tools; never invent a contact. (The instruct
 People we know. One row per person.
 Allow: find, add, update
 
+- id (integer, key): the number of the contact, given by the database
 - name (text, required): the person's full name
 - email (text): email address
 - phone (text): phone number, in any format
@@ -421,8 +424,9 @@ Allow: find, add, update
   `required` (NOT NULL; the tool requires it) and `key`.
 - Table and column names are lower case letters, digits and underscores, starting with a letter; `limit`, `search` and
   `rowid` are taken.
-- The **key** is how `update` and `delete` pick a row: the column flagged `key` (text or integer; one at most), or else an
-  integer `id` that the database numbers, added for you (so do not declare a column called `id` without flagging it).
+- The **key** is how `update` and `delete` pick a row: the column flagged `key` (text or integer; exactly one). A skill must name it:
+  the catalog refuses a table without one, so the instructions always give the table name, its fields and its key field. An
+  integer key left out of an `add` is numbered by the database. (`parse_tables` alone still adds an integer `id` when none is flagged.)
 - `Allow:` lists `find`, `add`, `update`, `delete`. **The default is `find`: writes are opt-in.**
 
 **The tools** for each table and allowed operation (an operation that is not allowed has no tool, so the model cannot name it):
@@ -489,10 +493,12 @@ or call `functions.web.make_tools(fetcher, search)` from your own code.
 ### 4.7 Credentials (all types)
 
 A secret must never reach a model, a task, a log or a result. Values live in `secrets.env` (git-ignored; template
-`secrets.env.example`), never in `.env` or `os.environ` (children inherit those).
+`secrets.env.example`) or in a skillset's file (`works/skillsets/`, git-ignored); the environment (`.env`) is accepted last but is
+the weakest place, because children inherit it.
 
 - A skill (`credentials: github_token`) or `@tool("name", ..., credentials=["github_token"])` **declares names**.
-- A top-level agent loads the names it needs from `secrets.env`. A loop or repeat agent hands each child only the names
+- A top-level agent loads the names it needs from the skillset its task runs under (the file; held for that task only), then
+  `secrets.env`, then the environment (weakest: children inherit it). A loop or repeat agent hands each child only the names
   that child's role declares, on the child's stdin (`--secrets-stdin`), never the command line or environment. A repeat
   role holds what its worker and checker roles declare, so it can pass them on.
 - A tool reads a value with `vault.get("github_token")`, which works only inside a tool that declared it.
@@ -528,7 +534,7 @@ from functions.core.agent import Agent, Done, Pause
 
 class MyAgent(Agent):
     async def work(self, job, up):
-        # job.task: Task(id, text, role, depth, budget, parent_id, brief, service_id)
+        # job.task: Task(id, text, role, depth, budget, parent_id, brief, service_id, skillset)
         # up: where status updates go; use `await self.say(up, "doing X")` to log a line to the caller
         ...
         return Done("the result")                        # finish
@@ -549,7 +555,9 @@ Rules for `work()`:
 - Every tool call a model makes must be answered with a tool result, or the next model call is rejected.
 
 Then wire it in: a subclass of `Worker` whose `agent_class` returns it for a `kind`, a `kind` value the skill parser
-accepts (`skills.KINDS`), and a skill file. Add a test next to the existing ones in `tests/`.
+accepts (`skills.KINDS`), an entry in `functions.requirements.KINDS` saying what a skill of that kind must contain (the
+required and optional fields, and what only that kind may have; `runtime_problems` adds what must exist where it runs, such as a
+credential or a file, as an error or a warning), and a skill file. Add a test next to the existing ones in `tests/`.
 
 ## 7. Reusing this in another project
 

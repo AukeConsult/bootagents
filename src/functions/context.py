@@ -16,7 +16,8 @@ MAX_LINES = 12                           # log lines since the last summary put 
 MAX_TASK = 500                           # characters of an earlier task / of its result in a brief
 MAX_RESULT = 3000
 MAX_BRIEF = 8000                         # characters of a whole brief (the oldest exchanges go first)
-EXCHANGES = 5                            # earlier tasks of the session that go into a brief
+EXCHANGES = 5                            # earlier tasks of the session that go into a brief, unless the sender asks for another number
+MAX_HISTORY = 20                         # the most a sender may ask for (the brief is cut at MAX_BRIEF characters anyway)
 
 
 def one_line(text: str, limit: int = MAX_FIELD) -> str:

@@ -26,6 +26,15 @@ def _root() -> Path:
 
 
 ROOT = _root()
+WORKS_VAR = "BOOTAGENTS_WORKS"
+
+
+def works_dir() -> Path:
+    """The work area: BOOTAGENTS_WORKS (a relative path is from the project root), else `works`. It holds the sessions
+    (`sessions/`), the skillsets (`skillsets/`), the skills added by the user (`skills/`) and the databases of the sql roles."""
+    return ROOT / (os.environ.get(WORKS_VAR, "").strip() or "works")
+
+
 NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

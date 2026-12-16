@@ -9,18 +9,16 @@
 <nav id="menu"></nav>
 <div id="mode"></div>
 
-<h1>Worker implementations</h1>
-<p class="note wide">A worker is one agent process. The <code>kind</code> in a role's skill picks the class that runs it, and each class
-explains itself: the same text is in the registry entry of every running agent of that kind.</p>
-<div class="g" id="workers"></div>
+<h1>Your skills</h1>
+<p class="note wide">Roles you add yourself are files in <code>works/skills/</code>, next to the ones that ship with the code, and agents
+can use them at once (no restart). A skill of yours cannot bring code: it names a function that is already registered, tools that already
+exist and a runnable a built-in role uses, and it cannot take the name of a built-in role. A file that breaks a rule is skipped and listed here.</p>
+<div id="skerrors"></div>
+<div class="c wide"><button id="sknew" type="button">New skill</button> <small>or press <b>edit</b> on one of yours below, or on its card on the <a href="roles">Roles</a> page</small>
+  <form id="skform" class="f" hidden></form></div>
 
-<h1>Roles</h1>
-<div class="c wide docbox">
-  <input id="skfilter" type="search" size="34" placeholder="filter by name or text" aria-label="filter the roles">
-  <select id="skkind" aria-label="kind"><option value="">all kinds</option></select>
-  <small id="skcount"></small>
-</div>
-<div class="g" id="skills"></div>
+<h1>Yours</h1>
+<div class="g" id="skmine"></div>
 
 <script type="module" src="static/app.js"></script>
 </body>

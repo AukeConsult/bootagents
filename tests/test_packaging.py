@@ -51,3 +51,29 @@ def test_the_build_scripts_export_to_dist_linux():
 def test_the_shell_scripts_have_unix_line_endings():
     for script in ("build.sh", "smoke.sh"):
         assert b"\r" not in (LINUX / script).read_bytes(), script
+
+
+def test_every_builtin_skill_and_page_file_is_packaged_in_every_kind_of_build():
+    """The skill catalog and the monitor page are files read at run time, so a build that leaves one out breaks only when it runs."""
+    import fnmatch, tomllib
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]
+    spec = (ROOT / "bootagents.spec").read_text(encoding="utf-8")
+    for package, spec_name in (("skills", "SKILLS"), ("webui", "WEBUI")):
+        files = [p for p in (ROOT / "src" / package).iterdir() if p.is_file() and p.suffix != ".py" and p.name != "__init__.py"]
+        assert files
+        for p in files:                                                                    # a wheel / pip install (package-data)
+            assert any(fnmatch.fnmatch(p.name, pattern) for pattern in data[package]), f"{p.name} is not in package-data"
+        patterns = re.search(rf'^{spec_name} = collect_data_files\("{package}", includes=\[([^\]]*)\]', spec, re.M)
+        assert patterns, f"the spec does not collect the {package} files"                   # the PyInstaller builds (and so the Linux one)
+        for p in files:
+            assert any(fnmatch.fnmatch(p.name, pat.strip().strip('"')) for pat in patterns.group(1).split(",")), f"{p.name} is not in the spec"
+    assert "datas=SKILLS + WEBUI" in spec                                                  # all three builds use the same data
+    assert all(p.suffix == ".md" for p in (ROOT / "src" / "skills").iterdir() if p.is_file() and p.suffix != ".py")
+    assert (ROOT / "src" / "skills" / "__init__.py").is_file() and (ROOT / "src" / "webui" / "__init__.py").is_file()   # they are packages
+
+
+def test_the_smoke_test_checks_that_the_roles_and_pages_are_in_the_build():
+    smoke = (LINUX / "smoke.sh").read_text(encoding="utf-8")
+    for page in ("/roles", "/skills", "/workers", "/interfaces"):
+        assert page in smoke
+    assert "read_rows update_rows delete_rows" in smoke

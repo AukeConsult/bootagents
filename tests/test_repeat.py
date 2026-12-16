@@ -194,7 +194,7 @@ def test_the_catalog_rejects_a_repeat_role_whose_worker_or_checker_is_missing_or
         for name, extra in {"generalist": "kind: loop\n", **roles}.items():
             (tmp_path / f"{name}.md").write_text(skill_file(name, extra))
         monkeypatch.setattr(skills.resources, "files", lambda package: tmp_path)
-        return skills.load.__wrapped__()
+        return skills.read_builtin()
     with pytest.raises(ValueError, match="'ghost' must be a role of the catalog"):
         catalog_of(r="kind: repeat\nworker: ghost\ncheck: generalist\n")
     (tmp_path / "r.md").unlink()

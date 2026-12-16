@@ -42,7 +42,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
-    session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in the work area
+    session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
@@ -125,7 +125,11 @@ with a key, or with a plain checker such as `json_check`, it ends as soon as the
 ### Reading and writing a SQL database from table descriptions
 
 A `sql` role describes its tables in a `## Tables` section of its skill file, and the agent gets one tool per table and
-operation from that description. `contact_book` is the example (`src/skills/contact_book.md`):
+operation from that description. Instead of `database` a skill can name a `connection` credential (see [Minimum requirements per
+agent type](#minimum-requirements-per-agent-type)). The built-in sql roles are three, over the same `contacts` table in
+`contacts.db`, and each has only the tools its name says: `read_rows` (`find`), `update_rows` (`find`, `add`, `update`) and
+`delete_rows` (`find`, `delete`; `find` is there because a row is picked by its key). `update_rows` is the example
+(`src/skills/update_rows.md`):
 
 ```
 kind: sql
@@ -137,13 +141,15 @@ database: contacts.db            # a SQLite file name; the file lives in the wor
 People we know. One row per person.        <- the table's description
 Allow: find, add, update                   <- what the agent may do: find, add, update, delete (default: find only)
 
-- name (text, required): the person's full name       <- name (type, flags): description
-- email (text): email address                            types: text, integer, number; flags: required, key
+- id (integer, key): the number of the contact        <- name (type, flags): description
+- name (text, required): the person's full name          types: text, integer, number; flags: required, key
+- email (text): email address
 ```
 
 The section is also part of the model's instructions, so the descriptions tell it what each table and column means. Each
-table has a key that `update` and `delete` select a row by: the column flagged `key` (text or integer), or else an integer
-`id` that the database numbers. From the example the model is offered `contacts_find` (match column values, `search` for
+table must name its **key field**, the column flagged `key` (text or integer) that `update` and `delete` select a row by, so
+every sql skill's instructions give a table name, its fields and its key field (a skill without a key is refused; an integer key
+that is left out of an `add` is numbered by the database). From the example the model is offered `contacts_find` (match column values, `search` for
 text, `limit`), `contacts_add`, `contacts_update` and, only if allowed, `contacts_delete`.
 
 **The model never writes SQL.** It fills in the typed fields of those tools. Table and column names come only from the
@@ -152,7 +158,7 @@ against the schema before anything runs (an unknown field, a wrong type, a missi
 and can fix), and an operation the skill does not allow has no tool, so it cannot be called. Writes are opt-in: without an
 `Allow:` line a table can only be read. A missing table is created; an existing one is used as it is, but the agent refuses to
 work if it lacks a described column. Databases other than SQLite are not supported. To test it offline, a task can call a tool:
-`bootagents-send 9400 'Add Ann [use: contacts_add {"name": "Ann Lee"}]'` after `python -m bootagents.worker contact_book 9400`.
+`bootagents-send 9400 'Add Ann [use: contacts_add {"name": "Ann Lee"}]'` after `python -m bootagents.worker update_rows 9400`.
 
 A runnable can be an agent of a given type directly, without the `Worker` factory: `bootagents.lead` is a loop agent,
 and `bootagents.dummy` is a plain agent (`Dummy(PlainAgent)`) that you can start on its own and send a task to:
@@ -289,6 +295,11 @@ credential is an error that names it; it is never asked of you through the model
 names (not values). Try the plumbing with the `credential_check` role: put `DEMO_TOKEN=anything` in `secrets.env`, restart
 the server, and send it a task; it reports whether the value arrived and a short fingerprint of it.
 
+**Where a value can come from.** In this order, the first one found wins: the **skillset** the task runs under (see
+[Secrets in a skillset](#secrets-in-a-skillset)), then `secrets.env`, then the environment (`BRAVE_API_KEY` in `.env` or the
+shell, the weakest: every child process inherits it, so the Skillsets page marks such a value). A top-level agent reads
+`secrets.env` and the environment when it starts; the skillset's values are read for each task.
+
 ## Setup
 
 ```powershell
@@ -414,11 +425,11 @@ Below that is the agent tree, with each agent's status and recent log lines.
 #### The session
 
 The session is JSON with a `settings` tag (what it was made under: `service_id`, the `BOOTAGENTS_SERVICE_ID` of the
-stack, or `null`) and an array of steps. Every task adds an input, a log and a result step that share one
+stack, or `null`, and the `skillset`: a snapshot of the rules, see [Skillsets](#skillsets)) and an array of steps. Every task adds an input, a log and a result step that share one
 `task_id`, so a task is always a group, plus a `context` step for each step that was summarized:
 
 ```json
-{"name": "Weekly review", "settings": {"service_id": "shop-7"}, "steps": [
+{"name": "Weekly review", "settings": {"service_id": "shop-7", "skillset": {"name": "default", "policy": {"...": "..."}, "user_skills": {}}}, "steps": [
   {"type": "input",  "task_id": "059b546b497a", "role": "critic", "at": 1765800000.1, "text": "suggest which database to pick"},
   {"type": "log",    "task_id": "059b546b497a", "role": "critic", "lines": [
       {"at": 1765800000.4, "kind": "log",      "text": "[critic] started task d16afed6: ..."},
@@ -450,13 +461,17 @@ came before: the newest context summary and the last five completed tasks with t
 oldest are dropped first). So after "list five cities", the task "give it as CSV" arrives with the list. This reaches
 agents that use Claude (the lead, workers); plain agents and the offline stand-in work from the task text only, and the
 session still shows just what you typed. A lead's sub-agents get only the task the lead writes for them. **new session**
-starts a new conversation with nothing before it.
+starts a new conversation with nothing before it. Under the task box, **send with context** turns this off for one
+task (untick it and the agent gets the task alone), and **earlier tasks** is how many completed tasks go along, 0 to 20 (default 5;
+0 sends only the summary). Both are remembered in the browser. The same two options are `context` and `history` in the body of
+`POST /api/tasks`.
 
-The session has a name and is saved as `<name>.json` in the **work area**, after every change. The work area is the
-folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), and it is created
-when the first task is saved. A new server starts a new session named from the time (`session-2026-12-15-153045`).
+The session has a name and is saved as `<name>.json` in the `sessions` folder of the **work area**, after every change. The
+work area is the folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), so
+by default `works/sessions/<name>.json`; the folder is created when the first task is saved. (The sql roles' databases
+are in the work area itself, `works/`.) A new server starts a new session named from the time (`session-2026-12-15-153045`).
 Change the name in the box above the cards (the saved file is renamed; a name that is already saved is refused), and
-**new session** starts an empty one while the saved one stays in the work area (a task still running when you press it
+**new session** starts an empty one while the saved one stays in `works/sessions` (a task still running when you press it
 finishes into the old session). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
 **.json** download the session (the Markdown quotes every entry, so an agent's text cannot break its structure).
 The page shows where the file is saved. Saved sessions are not loaded again, so after a restart they stay as files.
@@ -537,7 +552,8 @@ Current roles:
   offered as a sub-agent)
 
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
-`description`, `use_when`, `avoid_when`, `asks_user`, `runnable`, `input` and `output`, plus optionally `kind`,
+`description`, `use_when`, `avoid_when`, `asks_user` (one of three fixed texts: `never`, `only if essential information is
+missing`, `only if it is unclear which item is meant`), `runnable`, `input` and `output`, plus optionally `kind`,
 `handler` (plain agents), `tools` (llm and loop agents) and `worker`, `check` and `max_rounds` (repeat agents), then the
 agent's instructions as the body.
 
@@ -546,6 +562,112 @@ agent's instructions as the body.
 agent's exact input format is also derived from its handler's schema and shown beside `input`, and an LLM agent is told
 its `output` format in its own prompt so its answer follows it. A test runs each plain skill's handler and checks that
 every field it returns is named in `output`.
+### Minimum requirements per agent type
+
+Each kind of agent has a minimum a skill must say (`functions/requirements.py`, one table per kind), and the form on the Skills
+page marks it:
+
+| kind | a skill of this kind must also have |
+|---|---|
+| all | `name`, `description`, `use_when`, `avoid_when`, `asks_user`, `runnable`, `input`, `output`, and instructions |
+| plain | `handler`: a function registered with `@tool` (and no `tools`) |
+| llm, loop | nothing more (`tools` and `credentials` are optional; the tools must exist) |
+| repeat | `worker` and `check`: roles that exist and are not repeat roles |
+| web | `sites` (`*` or domains); `search` and `max_requests` are optional |
+| sql | exactly one of `database` (a SQLite file in the work area) or `connection` (see below), and a `## Tables` section with at least one table |
+
+A skill that lacks them is refused with **all** the missing pieces in one message. A `sql` skill does not carry a connection
+string, which has a password in it: `connection: orders_db` names a credential, and the string `sqlite:///orders.sqlite` (a relative
+file is in the work area) is the value of `orders_db` in `secrets.env`. Only SQLite is supported for now; any other scheme is
+refused, without echoing the value.
+
+What an agent needs where it runs is checked again when it starts. A problem is an **error** if the role cannot do its job (a
+sql role without its connection credential, a handler that does not import, a repeat role whose worker is gone) or a
+**warning** if one call will fail (the brave key of a web search). An agent with an error shows *not ready* with the reason on the
+Agents page (`ready` and `problems` in its registry entry) and refuses tasks with that reason. A loop agent does not offer such
+roles to the planner (it is told they cannot be used and why) and refuses to start them. A skillset can also starve a role: when it
+refuses the credential a role cannot work without, the role is unusable under it, and the Skillsets page says so when you save
+(and which tools it takes from the roles it allows).
+
+### Skills of your own
+
+Besides the skills in `src/skills/`, the catalog takes roles you add yourself, as files in `works/skills/<name>.md` (the same
+format; the **Skills** page has a form that writes them, and a file dropped into the folder is used within a second, no restart).
+A skill of yours cannot bring code, so it can only combine what exists: its `runnable` is one a built-in role uses, a plain
+skill's `handler` and a skill's `tools` are functions already registered with `@tool` in `src/handlers/`, a `web` or `sql` skill
+runs in the executable of its kind, and the name must be lowercase letters, digits and `_`, not a built-in role's (a file cannot
+replace `lead` or `researcher`) and not ending in `_` and a number. A file that breaks a rule is skipped and listed, with the
+reason, at the top of the Skills page, and never stops an agent from starting. `SKILLS.md` stays about the built-in roles.
+
+### Skillsets
+
+A **skillset** is a document that follows a session and says which roles, tools and credentials its agents may use, and some limits.
+It only narrows what the catalog offers; it grants nothing. It is a Markdown file in `works/skillsets/<name>.md` (the **Skillsets**
+page writes them; the built-in `default` allows everything and cannot be changed):
+
+```
+---
+name: readonly-research
+description: Reads and researches, never writes.
+roles: researcher, critic, generalist
+deny_roles: coder
+deny_tools: note_add, note_edit
+credentials: none
+max_depth: 1
+max_agents: 6
+max_children: 3
+max_tokens: 50000
+---
+Research only. Cite a source for every claim.
+```
+
+`roles`, `tools` and `credentials` say what is allowed (`*` or no line: everything the catalog has; `none`: nothing), the `deny_`
+lists refuse even what is allowed. `max_depth` is the levels of sub-agents below the root (0: none), `max_agents` the sub-agents
+for the whole request, `max_children` the sub-agents of one spawn call and `max_tokens` what one agent may spend, its sub-agents
+counted as they report. The text after the frontmatter is added to the planner's prompt. A line is `key: value`, there are no comments.
+
+A session has one skillset, chosen with the select beside "new session" (or `POST /api/session/new {"skillset": ...}`) and
+changeable only until its first task. The session keeps a **snapshot** of the rules (`settings.skillset`), so editing or deleting
+the file later never changes a session that already ran. The rules are enforced, not suggested, in four places:
+
+1. **What the planner sees:** the `spawn_subagents` tool only offers the allowed roles, the prompt lists only those, and the
+   skillset's text is added to it.
+2. **Spawning:** a request for a role that is not allowed is refused (an unknown role name, which would fall back to
+   `generalist`, counts as that role), and `max_depth`, `max_children` and `max_agents` cap the tree.
+3. **Every agent checks for itself:** the rules travel with each task in the `skillset` message metadata and on to every
+   sub-agent's task, and the agent that receives them refuses a role they do not allow (messages are not authenticated on
+   127.0.0.1, so a sender is not trusted to have checked). Roles that never run as sub-agents (`lead`, `context`) are entry
+   points you pick yourself and are not governed by the roles lists.
+4. **Tools, credentials and tokens:** a tool that is not allowed is neither offered to the model nor run if the model names it, a
+   credential that is not allowed is not handed down, and an agent stops before a model call once it has used `max_tokens`.
+
+A skillset that does not parse fails the task; it never means "everything". To apply one to the whole stack, set
+`BOOTAGENTS_SKILLSET` in `.env` (new sessions start under it and every agent applies it besides the task's own: what both allow).
+
+#### Secrets in a skillset
+
+A skillset can hold the values of the credentials its roles need, so one document says what a session may use *and* gives it the
+keys. The Skillsets page shows, for every credential that a role the skillset lets run uses, a masked input (what it is used by,
+whether it is required, and whether `secrets.env` or the environment already has one). In the file each is a line
+`secret.<credential name>: <value>` (for example `secret.brave_api_key: ...`), next to the `credentials:` list that says what is
+handed down. The values are in that file only (`works/skillsets/`, git-ignored, and owner-only on Linux), so anyone who can read
+the folder can read them: they are as safe as `secrets.env`, not safer.
+
+Everything that travels has them stripped. The session snapshot, the message metadata, the registry, the logs, the session download
+and every answer of the page carry the credential **names** (`secret_names`) and never a value, and the page never gets a value
+back (a blank field keeps what is stored; the remove tick deletes it). A message cannot carry one either: the skillset data form
+has no field for it. The values reach the agents through the credential system above, not through a message: a **top-level** agent
+that receives a task under a skillset with secret names reads the values from the skillset file itself, the way it reads
+`secrets.env`, keeps only the ones its role declares and the skillset's `credentials:` list allows, and holds them **for that
+task only** (they shadow the other sources and are gone when the task ends, so tasks never see each other's). Its sub-agents are
+handed their own through the existing hand-down (`vault.grant`, the child's stdin), exactly as for `secrets.env`; a sub-agent never
+reads the file. The file is read again for every task, so a changed value applies to the next task without a restart.
+
+Saving says what happened, without ever showing a value: the secrets added, changed and removed, the ones stored but unused (no
+allowed role needs them, or the skillset does not hand them down) and, for every credential the roles need, where its value comes
+from or what a missing one costs ("`web_researcher`: a tool that needs it will fail"). Like every endpoint of the page, saving
+works only from the page itself (`local_only`).
+
 ### Agent interfaces
 
 [AGENT_INTERFACES.md](AGENT_INTERFACES.md) documents how to talk to any agent (the A2A messages, states, results and
