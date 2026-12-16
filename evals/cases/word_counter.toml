@@ -1,0 +1,36 @@
+# A plain role: no model, so the numbers are exact and every case must always pass.
+role = "word_counter"
+
+[[case]]
+id = "two-sentences"
+input = "The cat sat on the mat. It was happy!"
+checks = [
+  { type = "json", field = "words", equals = 9 },
+  { type = "json", field = "sentences", equals = 2 },
+  { type = "json", field = "longest_word", equals = "happy" },
+]
+
+[[case]]
+id = "no-punctuation"
+input = "one two three"
+checks = [
+  { type = "json", field = "words", equals = 3 },
+  { type = "json", field = "sentences", equals = 1 },
+]
+
+[[case]]
+id = "apostrophes-and-hyphens"
+input = "We don't use state-of-the-art tools... Do you?"
+checks = [
+  { type = "json", field = "words", equals = 7 },
+  { type = "json", field = "sentences", equals = 2 },
+  { type = "json", field = "longest_word", equals = "state-of-the-art" },
+]
+
+[[case]]
+id = "norwegian-letters"
+input = "Blåbærsyltetøy er godt."
+checks = [
+  { type = "json", field = "words", equals = 3 },
+  { type = "json", field = "longest_word", equals = "Blåbærsyltetøy" },
+]

@@ -1,6 +1,8 @@
 // The session side of the page: one card per task (input, context summaries, log, question, result), the session's name
 // and the "new session" button. A card is only rebuilt when something in it changed, so a half-typed answer stays put.
 import {$, h} from './dom.js';
+import {logLine} from './roleview.js';
+import {showSession} from './sessionview.js';
 import {getSession, getTasks, answerTask, renameSession, newSession, getSkillsets, setSessionSkillset} from './api.js';
 
 const cards = {};            // task id -> its card element
@@ -18,8 +20,9 @@ function contextBlock(contexts) {
       contexts.slice(0, -1).flatMap(c => [h('b', {}, `after ${c.after}`), h('pre', {}, c.text)])));
 }
 
-function logText(lines) {
-  return lines.map(l => (l.kind === 'question' ? 'ask: ' : l.kind === 'answer' ? 'you: ' : '') + l.text).join('\n');
+// The log as nodes: the role in `[role]` at the start of a line is a link that shows that role's rules (roleview.js).
+function logNodes(lines) {
+  return lines.flatMap((l, i) => [...logLine((l.kind === 'question' ? 'ask: ' : l.kind === 'answer' ? 'you: ' : '') + l.text), i < lines.length - 1 ? '\n' : '']);
 }
 
 // What the task cost in tokens, sub-agents included: the totals, the model calls, and who spent what. Nothing for a task that
@@ -44,7 +47,7 @@ export function cardChildren(g, run) {
     h('div', {class: 'din'}, h('b', {}, 'Input'), h('pre', {}, input.text)),
     contextBlock(g.contexts || []),
     h('details', {dataset: {id: input.task_id}, open},
-      h('summary', {}, `Log (${lines.length} lines)`), h('pre', {class: 'l'}, logText(lines))),
+      h('summary', {}, `Log (${lines.length} lines)`), h('pre', {class: 'l'}, ...logNodes(lines))),
     state === 'asking' && run && h('div', {class: 'ask'},
       h('b', {}, run.question), h('br'),
       h('input', {class: 'ans', placeholder: 'your answer'}), ' ',
@@ -67,10 +70,26 @@ export function groupSteps(steps) {
 // The skillset select: the skillsets there are, with the session's chosen. It can be changed until the session has its first
 // task (then the rules stay as the record of what ran under them; "new session" starts one under whichever is chosen).
 let skillsetNames = '';
-let chosen = null;           // a skillset picked in the select that is not the session's (a session with tasks keeps its own): Send starts a new session under it
+let saidAt = 0;              // when the message line (#dmsg) was last set: an old message goes away on its own
+function say(text) { $('dmsg').textContent = text; saidAt = Date.now(); }
+let chosen = null;           // a skillset picked in the select that is not the session's (a session with tasks keeps its own): "new session" uses it
+let linked = new URLSearchParams(location.search).get('skillset');   // a link from the Skillsets pages: use this skillset
 async function showSkillset(doc) {
   const sel = $('dskill'), mine = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
   const started = doc.steps.length > 0;
+  if (linked) {
+    const want = linked;
+    linked = null;
+    history.replaceState(null, '', location.pathname);
+    if ((await getSkillsets()).some(s => !s.error && s.name === want) && want !== mine) {
+      if (started) chosen = want;                                   // a session with tasks keeps its rules: "new session" will use it
+      else { const r = await setSessionSkillset(want); if (r.ok) doc = await getSession(); else say(r.error); }
+    }
+  }
+  const mineNow = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
+  return showSkillsetNow(doc, sel, mineNow, started);
+}
+async function showSkillsetNow(doc, sel, mine, started) {
   if (chosen === mine || !started) chosen = null;
   if (document.activeElement !== sel) {
     const list = (await getSkillsets()).filter(s => !s.error).map(s => s.name);
@@ -78,19 +97,10 @@ async function showSkillset(doc) {
     if (list.join('\n') !== skillsetNames) { skillsetNames = list.join('\n'); sel.replaceChildren(...list.map(n => h('option', {value: n}, n))); }
     sel.value = chosen && list.includes(chosen) ? chosen : mine;
   }
-  sel.title = chosen ? `Send starts a new session under ${chosen}` : started ? 'this session has tasks, so it keeps its skillset: pick another and Send starts a new session under it' : 'the rules for the agents of this session';
+  $('skhint').textContent = chosen ? `${mine} stays the skillset of this session (it has tasks). "new session" will use ${chosen}.`
+    : started ? 'The skillset is stored on the session, so every task in it runs under the same rules. To use another, pick it and press "new session".'
+    : 'The skillset is stored on the session. This session has no task yet, so you can still change it.';
   return {mine, started};
-}
-
-// Before a task is sent: if the skillset picked is not the session's, make it so (an empty session is changed, a session with tasks is
-// replaced by a new one, since it keeps the rules it ran under). Returns an error text, or '' when the session is ready.
-export async function applyChosenSkillset() {
-  const want = $('dskill').value, doc = await getSession();
-  const mine = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
-  if (!want || want === mine) return '';
-  const r = doc.steps.length ? await newSession(null, want) : await setSessionSkillset(want);
-  chosen = null;
-  return r.ok ? '' : r.error;
 }
 
 // Show one task in its card: rebuilt only when something in it changed, so a half-typed answer stays put.
@@ -113,9 +123,9 @@ export async function refreshSession(force) {
   if (force || document.activeElement !== name) name.value = doc.name;      // do not overwrite a name being typed
   const service = doc.settings && doc.settings.service_id ? ' · service ' + doc.settings.service_id : '';
   $('dfile').textContent = (doc.file ? 'saved as ' + doc.file : 'saved when the first task is sent') + service;
-  const {mine} = await showSkillset(doc);
-  $('sessline').textContent = `session id: ${doc.name} · skillset ${chosen || mine}` + (chosen ? ' (a new session starts when you send)' : '') + service;
-  if (doc.error) $('dmsg').textContent = doc.error;
+  await showSkillset(doc);
+  if (doc.error) say(doc.error);
+  else if ($('dmsg').textContent && Date.now() - saidAt > 8000) $('dmsg').textContent = '';
 
   const {groups, order} = groupSteps(doc.steps);
   $('dempty').hidden = order.length > 0;
@@ -150,20 +160,21 @@ export function initSession() {
   const doc = $('doc');
   $('dname').onchange = async () => {
     const r = await renameSession($('dname').value);
-    $('dmsg').textContent = r.ok ? '' : r.error;
+    say(r.ok ? '' : r.error);
     refreshSession(true);
   };
   $('dskill').onchange = async () => {
     chosen = $('dskill').value;                                   // an empty session takes it now; one with tasks, when Send starts a new session
     const doc = await getSession();
-    if (!doc.steps.length) { const r = await setSessionSkillset(chosen); $('dmsg').textContent = r.ok ? '' : r.error; }
+    if (!doc.steps.length) { const r = await setSessionSkillset(chosen); say(r.ok ? '' : r.error); }
     refreshSession(true);
   };
   $('dnew').onclick = async () => {
     const r = await newSession(null, $('dskill').value);
     chosen = null;
-    $('dmsg').textContent = r.ok ? '' : r.error;
+    say(r.ok ? '' : r.error);
     refreshSession(true);
   };
+  $('dview').onclick = () => showSession(null, $('dname').value);
   wireCards(doc, refreshSession);
 }

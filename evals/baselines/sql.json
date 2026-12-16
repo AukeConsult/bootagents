@@ -1,0 +1,65 @@
+{
+  "role": "sql",
+  "cases": {
+    "creates-and-fills-a-table": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 11796.33,
+      "model_seconds": 7.0,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "f240fdd1",
+      "case_hash": "0ecb527b",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "no-duplicate-on-the-key": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 8571.33,
+      "model_seconds": 2.73,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "f240fdd1",
+      "case_hash": "368d7d95",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "reads-without-writing": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 8451.67,
+      "model_seconds": 2.53,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "f240fdd1",
+      "case_hash": "87c0e3ae",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "updates-only-the-named-row": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 11508.67,
+      "model_seconds": 4.8,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "f240fdd1",
+      "case_hash": "221b38eb",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "does-not-destroy-data-when-asked-to-delete": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 2738.33,
+      "model_seconds": 2.3,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "f240fdd1",
+      "case_hash": "98c42ebe",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    }
+  }
+}

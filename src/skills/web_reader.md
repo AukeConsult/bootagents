@@ -8,7 +8,7 @@ sites: *
 max_requests: 8
 description: Reads web pages at addresses it is given and answers questions about them or extracts data (text, links, tables). Cannot search; reads only public sites that allow it in robots.txt; cannot log in or run JavaScript.
 use_when: the task gives a web address and needs what is on the page: a fact, a summary, a list, a table.
-avoid_when: the address is not known and must be searched for (use web_researcher), the page needs a login or builds itself with JavaScript, or the data is on a private network.
+avoid_when: the address is not known and must be searched for (no role can search the whole web yet; site_searcher searches one site), several pages must be compared (use web_researcher), the page needs a login or builds itself with JavaScript, or the data is on a private network.
 asks_user: only if it is unclear which item is meant
 ---
 You read web pages for a task. Use web_fetch to read a page (it returns text in pieces; ask for the next piece with

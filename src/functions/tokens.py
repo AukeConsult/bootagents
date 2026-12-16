@@ -7,7 +7,7 @@
                `tokens` field of a result step in the page's session.
 
 A live call is counted from the API's own usage numbers (input includes the cache-written and cache-read tokens, which are
-billed too). The offline stand-in has no tokenizer, so it counts about one token per four characters and marks the totals
+billed too; `cache_read` and `cache_write` say how many of them: a read costs a tenth of a normal input token, a write a quarter more). The offline stand-in has no tokenizer, so it counts about one token per four characters and marks the totals
 `estimated`; that mark survives every merge, so a total that includes an estimate says so.
 Only an agent that calls a model has tokens: a plain agent reports zero calls."""
 from dataclasses import dataclass
@@ -26,6 +26,8 @@ class Tokens:
     output: int = 0
     calls: int = 0
     estimated: bool = False
+    cache_read: int = 0             # of `input`: read from the prompt cache (billed at a tenth)
+    cache_write: int = 0            # of `input`: written to it (billed at a quarter more)
 
     @property
     def total(self) -> int:
@@ -33,11 +35,13 @@ class Tokens:
 
     def __add__(self, other: "Tokens") -> "Tokens":
         return Tokens(self.input + other.input, self.output + other.output, self.calls + other.calls,
-                      self.estimated or other.estimated)
+                      self.estimated or other.estimated, self.cache_read + other.cache_read, self.cache_write + other.cache_write)
 
     def to_dict(self) -> dict:
         d = {"input": self.input, "output": self.output, "total": self.total, "calls": self.calls}
         if self.estimated: d["estimated"] = True
+        if self.cache_read: d["cache_read"] = self.cache_read
+        if self.cache_write: d["cache_write"] = self.cache_write
         return d
 
     @classmethod
@@ -47,7 +51,7 @@ class Tokens:
         def n(k):                                               # (A2A metadata is a protobuf Struct: its numbers come back as floats)
             v = d.get(k)
             return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 and v == int(v) else 0
-        return cls(n("input"), n("output"), n("calls"), d.get("estimated") is True)
+        return cls(n("input"), n("output"), n("calls"), d.get("estimated") is True, n("cache_read"), n("cache_write"))
 
 
 class Ledger:
@@ -97,4 +101,4 @@ def describe(d) -> str:
     t = Tokens.from_dict(d)
     if not t.calls and not t.total: return ""
     return (f"{t.total:,} tokens (in {t.input:,}, out {t.output:,}) in {t.calls} model call{'s' if t.calls != 1 else ''}"
-            + (", estimated" if t.estimated else ""))
+            + (f", {t.cache_read:,} of the input read from the cache" if t.cache_read else "") + (", estimated" if t.estimated else ""))

@@ -1,6 +1,7 @@
 // The agent side of the pages: the target <select> of the form, the LIVE/OFFLINE banner, the context-summary hint and the
 // "Agent processes" list. Each part is only updated on the page that has it (the form and hint on Tasks, the list on Agents).
 import {$, h} from './dom.js';
+import {roleLink} from './roleview.js';
 
 let agents = [];
 const aboutOpen = new Set();   // ports whose "About" the user opened (the list is rebuilt every second)
@@ -83,8 +84,8 @@ function statusRow(a) {
   const asking = running && running.state === 'input-required';
   const dot = !a.up ? 'down' : a.active ? 'busy' : 'up';
   const what = !a.up ? 'not responding' : running ? `${asking ? 'waiting for an answer' : 'working'} (${running.secs}s): ${running.input}` : 'idle';
-  return h('div', {class: 'arow' + (a.active ? ' busy' : ''), style: {marginLeft: (a.depth || 0) * 22 + 'px'}},
-    h('span', {class: 'd ' + dot}), h('b', {}, a.name), h('small', {}, a.kind || ''),
+  return h('div', {class: 'arow' + (a.active ? ' working' : ''), style: {marginLeft: (a.depth || 0) * 22 + 'px'}},
+    h('span', {class: 'd ' + dot}), h('b', {}, roleLink(a.role || a.name, a.name)), h('small', {}, a.kind || ''),
     h('span', {class: 'what' + (asking ? ' r' : '')}, what),
     h('small', {class: 'cnt'}, `done ${a.completed || 0}` + (a.errors ? ` · errors ${a.errors}` : '') + ` · :${a.port}`));
 }

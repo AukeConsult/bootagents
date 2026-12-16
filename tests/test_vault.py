@@ -171,7 +171,7 @@ def test_a_role_needs_what_its_skill_handler_and_tools_declare():
     assert skills.credentials_of(skills.get("critic")) == () and skills.credentials_of(skills.get("dummy")) == ()
 
 
-def test_only_the_root_loop_agent_holds_what_every_role_it_may_start_needs():
+def test_only_the_root_loop_agent_holds_what_every_role_it_may_start_needs(brave_role):
     assert skills.credentials_needed("lead", root=True) == ("brave_api_key", "demo_token")
     assert skills.credentials_needed("generalist", root=True) == ("brave_api_key", "demo_token")
     assert skills.credentials_needed("generalist", root=False) == ()          # a loop agent below the root holds only its own
@@ -179,11 +179,12 @@ def test_only_the_root_loop_agent_holds_what_every_role_it_may_start_needs():
     assert skills.credentials_needed("credential_check", root=False) == ("demo_token",)
 
 
-def test_the_planning_documents_show_the_names_and_never_a_value():
+def test_the_planning_documents_show_the_names_and_never_a_value(brave_role):
     catalog = skills.catalog_text()
     assert "Credentials: demo_token" in catalog and "Credentials: brave_api_key" in catalog and catalog.count("Credentials:") == 2
     doc = skills.catalog_markdown()
-    assert "**Credentials:** `demo_token`" in doc and "**Credentials:** `brave_api_key`" in doc and "Never write a secret into a task" in doc
+    assert "**Credentials:** `demo_token`" in doc and "Never write a secret into a task" in doc               # (the document lists the built-in roles only)
+    assert "**Credentials:** `brave_api_key`" in "\n".join(skills._role_section(skills.get(brave_role)))
 
 
 # ---------------------------------------------------------------- an agent never lets a value out

@@ -21,8 +21,7 @@ Same idea as the sql roles: the model never writes a query.
   string or a skill field; the collections are the only ones the skill lists.
 - [ ] Limits in code: `max_results` per find (default 50), `max_time_ms` on every call, string length caps, `_id` handling
   (key field is explicit, as for sql), no `$`-prefixed keys or dots in field names from the model.
-- [ ] Roles: `read_documents` (find), `update_documents` (find, add, update), `delete_documents` (find, delete), like
-  `read_rows` / `update_rows` / `delete_rows`.
+- [ ] Roles: a general `documents` role over a `DocumentInterface`, like the `sql` role over `SqlInterface`.
 - [ ] Tests with `mongomock` (or a fake client) offline; a test that an operator injection such as `{"$ne": null}` as a value
   is stored or matched as a plain string, never interpreted; canary test that the connection string never leaks.
 - [ ] Docs: README, AGENT_INTERFACES (new type), CLAUDE.md, `.dockerignore`/spec/`pyproject` extra (`[project.optional-dependencies] mongo`).
@@ -63,8 +62,21 @@ model only picks a described operation.
 - [ ] `search: brave, tavily` (several providers): the role may use them in order or the model picks one by a `provider` field.
   A fallback when one is out of quota (429) or its key is missing, reported to the model, not hidden.
 - [ ] Skill form: the Search select is built from `web.SEARCHES`; the credentials show up on the Skillsets page automatically.
-- [ ] A `search_compare` option for `web_researcher`: run the same query on two engines and merge/dedupe by URL.
+- [ ] **A role per engine.** `web_researcher` no longer searches (its `search: brave` and the `brave_api_key` credential were removed from it; it reads
+  the pages it is pointed to). Add specific search roles instead: a `brave_searcher` (`search: brave`, `brave_api_key`) first, then one for each engine
+  above (`tavily_searcher`, `serper_searcher`, ...), each a `web` role with its own credential, instructions and `use_when`, so a skillset can allow one
+  engine and refuse another. Then let `web_researcher` be started after a search role (the planner chains them), or give it a search role as a helper.
+- [ ] A `search_compare` option for the search roles: run the same query on two engines and merge/dedupe by URL.
 - [ ] Tests with mock transports per provider; one test that every provider's key stays out of results, logs and the registry.
+
+## 4. A cheaper model where it is enough (token plan, step 7)
+
+Planning and research need the large model; a summary, a check or a simple extraction do not. Each model call of a cheap role would cost a fraction.
+
+- [ ] Optional skill field `model:` (a model id from a short list in `llm.py`, empty = the default `ANTHROPIC_MODEL`); `llm.chat(model=)`, the skill form's select, `requirements` (all kinds that call a model), `SKILLS.md` and the Roles page show it.
+- [ ] Use it for the roles where quality does not suffer: the `context` summariser (called after every milestone), `critic`, `fact_checker`, `word_counter`-style helpers. Keep the planner (`lead`, `generalist`) and the researchers on the default.
+- [ ] A skillset limit or switch (`cheap_models: yes/no`) so one session can force the default model everywhere, and the token ledger records the model per role so the page can show a cost, not only a count.
+- [ ] Tests offline: the field is parsed and validated (unknown model refused), `chat` is called with the role's model, an empty field uses the default.
 
 ## Other suggestions
 

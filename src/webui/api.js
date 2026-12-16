@@ -27,6 +27,7 @@ export const getSkillTemplate = name => get(`api/skills/${encodeURIComponent(nam
 export const getSkillSource = name => get(`api/skills/${encodeURIComponent(name)}/source`);   // {fields, instructions} of a user skill
 export const getTasks = () => get('api/tasks');            // the runs: {id, state, question, ...}
 export const getSessions = () => get('api/sessions');      // the saved sessions, newest first: {name, current, tasks, first, last, at, skillset, ...}
+export const sessionFileUrl = (name, kind) => name ? `api/sessions/${encodeURIComponent(name)}/${kind}` : `api/session.${kind}`;   // kind: md | json; null = the current session
 export const openSession = name => post('api/session/open', {name});   // make a saved session the current one (409 while a task runs)
 export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context ...]}
 

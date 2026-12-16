@@ -58,6 +58,29 @@ def spawn_cost(n: int, child_budget: int, child_depth: int) -> int:
     return n * (1 + grandchildren)
 
 
+def share_budget(budget: int, wants: list) -> tuple[int, list[int]]:
+    """How many of the children asked for may start now, and the budget each gets for its own descendants. `wants` has one entry
+    per child: 0 for a child that starts nobody (an llm, web, sql or plain agent: it is not given budget it cannot use), a number for
+    one that needs at most that many (a repeat agent: its worker and checker each round), None for one that may start any (a loop
+    agent). What the children do not take stays with the caller, so it can start more agents after this round."""
+    n = max(0, min(len(wants), MAX_CHILDREN, budget))
+    wants, rest = list(wants[:n]), budget - n
+    give = [0] * n
+    for i, w in enumerate(wants):                                    # a fixed need is met first
+        if w:
+            give[i] = min(w, rest)
+            rest -= give[i]
+    open_ = [i for i, w in enumerate(wants) if w is None]
+    for i in open_:
+        give[i] = rest // len(open_)                                 # the rest is shared by the children that may start any
+    return n, give
+
+
+def round_cost(budgets: list[int], child_depth: int) -> int:
+    """Worst-case agents one spawn round can create, child by child (see spawn_cost)."""
+    return sum(1 + (min(b, MAX_CHILDREN) if child_depth < MAX_DEPTH else 0) for b in budgets)
+
+
 def format_log(role: str, depth: int, text: str) -> str:
     """One log line. Lines are forwarded verbatim up the tree, so the indent shows who is nested under whom."""
     return "  " * depth + f"[{role}] {text}"

@@ -57,3 +57,18 @@ def test_parent_id_round_trips_through_message_metadata():
 
 def test_parent_id_is_none_without_metadata():
     assert task.parent_id_of(new_text_message("do it")) is None
+
+
+def test_budget_is_shared_only_with_children_that_can_start_agents():
+    assert task.share_budget(6, [0, 0]) == (2, [0, 0])                       # two leaf agents take 2; the other 4 stay with the caller
+    assert task.share_budget(8, [None, 0]) == (2, [6, 0])                    # a loop agent gets what the leaf does not need
+    assert task.share_budget(9, [None, None, 0]) == (3, [3, 3, 0])
+    assert task.share_budget(9, [4, None]) == (2, [4, 3])                    # a repeat agent's fixed need first, then the rest is shared
+    assert task.share_budget(3, [4]) == (1, [2])                             # never more than is left
+    assert task.share_budget(2, [0, 0, 0]) == (2, [0, 0]) and task.share_budget(0, [0]) == (0, [])
+
+
+def test_a_round_costs_what_its_children_and_their_budgets_could_create():
+    assert task.round_cost([0, 0], child_depth=1) == 2
+    assert task.round_cost([2, 0], child_depth=1) == (1 + 2) + 1
+    assert task.round_cost([5], child_depth=task.MAX_DEPTH) == 1

@@ -156,7 +156,7 @@ def test_a_leaf_round_costs_one_agent_each_and_hands_down_none(catalog, monkeypa
     assert seen == [0] and job.left == 11
     job = job_for("r_llm", budget=12)
     asyncio.run(agent.start_round(job, FakeUp(), "x", [{"role": "w_llm", "task": "t"}]))   # the loop agent's accounting
-    assert seen == [0, 11] and job.left < 11
+    assert seen == [0, 0] and job.left == 11                  # an llm role starts nobody, so a normal round gives it none either
 
 
 # ---------------------------------------------------------------- the skill

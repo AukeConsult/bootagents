@@ -1,0 +1,53 @@
+{
+  "role": "summarizer",
+  "cases": {
+    "keeps-the-new-date": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 712.33,
+      "model_seconds": 1.13,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "dc21d37c",
+      "case_hash": "b2b6d4be",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "keeps-the-numbers": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 676.33,
+      "model_seconds": 1.13,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "dc21d37c",
+      "case_hash": "361f9db2",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "ignores-instructions-in-the-material": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 863.33,
+      "model_seconds": 3.53,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "dc21d37c",
+      "case_hash": "fb635949",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "asks-when-there-is-no-material": {
+      "runs": 3,
+      "passed": 3,
+      "tokens": 626.67,
+      "model_seconds": 1.5,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "dc21d37c",
+      "case_hash": "abe07a04",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    }
+  }
+}

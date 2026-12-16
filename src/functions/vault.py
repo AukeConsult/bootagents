@@ -173,12 +173,14 @@ def scrub(text: str) -> str:
 
 
 # ---- from a parent to a child: one JSON line on the child's stdin, then it is closed
-def hand_over(proc, values: dict[str, str]) -> None:
-    """Write the credentials to the child's stdin pipe and close it. Done in a thread, so a child that is slow to start
-    (and so slow to read) cannot hold the parent's event loop up."""
+def hand_over(proc, values: dict[str, str], extra: str | None = None) -> None:
+    """Write the credentials to the child's stdin pipe, then (if given) one more line of text for it, and close the pipe. Done in a
+    thread, so a child that is slow to start (and so slow to read) cannot hold the parent's event loop up."""
     data = (json.dumps(values) + "\n").encode("utf-8")
     if len(data) > MAX_HANDOFF:
         raise ValueError("too many credentials to hand to a child process")
+    if extra is not None:
+        data += extra.replace("\n", " ").encode("utf-8") + b"\n"
 
     def write():
         try:

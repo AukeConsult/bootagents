@@ -176,6 +176,7 @@ class Session:
             raise FileExistsError(name)
         settings = self.fresh_settings(skillset_name)                  # before anything changes: a bad skillset leaves the session as it was
         self.steps, self.name, self.error, self.settings = [], name, None, settings
+        self.save()                                                    # even empty: it holds the skillset it was made under, so a restart keeps it
 
     def rename(self, name: str) -> None:
         """Give the session another name, moving its saved file. ValueError for a bad name, FileExistsError if it is used."""
@@ -214,7 +215,7 @@ class Session:
                 try:
                     if path.stat().st_size > MAX_FILE:
                         raise ValueError("the file is too large")
-                    doc = self.to_json() if name == self.name else json.loads(path.read_text(encoding="utf-8"))
+                    doc = self.to_json() if name == self.name else json.loads(path.read_text(encoding="utf-8-sig"))
                     if not isinstance(doc, dict) or not isinstance(doc.get("steps"), list):
                         raise ValueError("not a session file")
                     out.append(self.summary(name, doc, path.stat().st_mtime, name == self.name))
@@ -222,12 +223,12 @@ class Session:
                     out.append({"name": name, "current": name == self.name, "error": f"cannot be read: {e}", "at": path.stat().st_mtime})
         if self.name not in seen:
             out.append(self.summary(self.name, self.to_json(), time.time(), True))
+        out = [s for s in out if s["current"] or s.get("error") or s.get("tasks")]       # an empty session (one started and never used) is not worth listing
         return sorted(out, key=lambda s: (not s["current"], -s.get("at", 0)))
 
-    def open(self, name: str) -> None:
-        """Make a saved session the current one, to send more tasks in it. The tasks that never finished (the monitor was stopped
-        while they ran) are marked as failed, since nothing is running them. LookupError if there is no such session, ValueError if
-        the file is not a usable session (or its skillset snapshot is not). The session as it was stays as it is on disk."""
+    def read(self, name: str) -> tuple[str, dict, list]:
+        """A saved session as (name, settings, steps), checked: LookupError if there is no such session, ValueError if the file is not a
+        usable session (or its skillset snapshot is not). Changes nothing."""
         name = clean_name(name)
         path = self.path(name)
         if path is None or not path.is_file():
@@ -235,7 +236,7 @@ class Session:
         if path.stat().st_size > MAX_FILE:
             raise ValueError("the session file is too large to open")
         try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError) as e:
             raise ValueError(f"the session file cannot be read: {e}") from None
         steps = doc.get("steps") if isinstance(doc, dict) else None
@@ -251,10 +252,37 @@ class Session:
                 skillset.from_dict(policy)                              # checked now, so a task is never sent under rules that do not parse
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise ValueError(f"the session's skillset is not usable: {e}") from None
+        return name, settings, steps
+
+    def view(self, name: str) -> "Session":
+        """A saved session as a Session of its own, for showing or downloading it (not the current one, and not saved anywhere)."""
+        name, settings, steps = self.read(name)
+        other = Session(None, name)
+        other.settings, other.steps = settings, steps
+        return other
+
+    def open(self, name: str) -> None:
+        """Make a saved session the current one, to send more tasks in it. The tasks that never finished (the monitor was stopped
+        while they ran) are marked as failed, since nothing is running them. LookupError if there is no such session, ValueError if
+        the file is not a usable session (or its skillset snapshot is not). The session as it was stays as it is on disk."""
+        name, settings, steps = self.read(name)
         self.steps, self.name, self.error, self.settings = steps, name, None, settings
         for step in [s for s in steps if s["type"] == "log" and not self.find(s["task_id"], "result")]:
             self.finish(step["task_id"], "interrupted: this run was not finished when the session was last open", ok=False)
         self.save()
+
+    def restore_latest(self) -> str | None:
+        """At start-up: go on in the session that was last written (the page goes on where it was, with its skillset, after a restart).
+        Files that cannot be opened are passed over. The name of the session opened, or None (the fresh session stays)."""
+        if not (self.store and self.store.is_dir()):
+            return None
+        for path in sorted(self.store.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                self.open(path.stem)
+                return self.name
+            except (LookupError, ValueError, OSError):
+                continue
+        return None
 
     # --- reading it
     def to_json(self) -> dict:

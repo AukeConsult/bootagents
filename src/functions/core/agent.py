@@ -32,6 +32,7 @@ is top-level or handed down by its parent; a top-level agent also takes, for one
 (`task_secrets`). They are used only inside tool code. Everything an agent sends out (log lines,
 the result, a failure, a question) is scrubbed of the values it holds."""
 import asyncio, sys, traceback
+from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
 from a2a.server.agent_execution import AgentExecutor
@@ -39,7 +40,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import TaskState
 import skills
-from functions import llm, requirements, skillset, vault
+from functions import llm, requirements, skillset, trace, vault
 from functions import tokens
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
@@ -74,6 +75,7 @@ class Job:
     def __init__(self, task: Task):
         self.task = task
         self.secrets = {}                      # the credentials this task took from its skillset (held per task, see Agent.execute)
+        self.roles = ()                        # the roles its skillset defines (definitions read from the skillset's file at intake)
         self.asking = None                     # ("self", None) or ("child", role): whose answer we are waiting for
         self.pending_answer = None             # the human's answer to this agent's own question, until it is used
         # the LLM conversation (llm and loop agents)
@@ -194,12 +196,14 @@ class Agent(Runnable, AgentExecutor):
     async def execute(self, context, event_queue):
         tid = context.task_id
         up = TaskUpdater(event_queue, tid, context.context_id)
-        held = None                                                      # the task's own credentials in this context, undone at the end
+        held = own = None                                                # the task's own credentials and roles in this context, undone at the end
         try:
             job = self.jobs.get(tid)
             if job is None:                                              # 1. INTAKE: a new task
                 await event_queue.enqueue_event(new_task_from_user_message(context.message))
                 named = skillset_of(context.message)
+                roles = () if self.parent_port or named is None else tuple(skillset.embedded_defs(named))   # a top-level agent reads them
+                own = skills.use_embedded(roles) if roles else None      # (a sub-agent was handed them by its parent at start-up)
                 rules = skillset.combine(named, skillset.floor())        # the task's, and this stack's: both apply
                 self.admit(rules)
                 self.check_ready()
@@ -213,23 +217,31 @@ class Agent(Runnable, AgentExecutor):
                             service_of(context.message) or service_id(),          # the caller's, else this stack's
                             rules)
                 job = self.jobs[tid] = Job(task)
-                job.secrets = secrets
+                job.secrets, job.roles = secrets, roles
+                trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
                 await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
             else:                                                        # resumed: the human answered
                 held = vault.use_task_secrets(job.secrets)
+                own = skills.use_embedded(job.roles) if job.roles else None
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
             print(vault.scrub(traceback.format_exc()), file=sys.stderr)
+            trace.write(self.role, tid, "failed", text=repr(e))
             job = self.jobs.get(tid)
             self.cleanup(tid)
-            failure = with_service(new_text_message(vault.scrub(f"{self.role} failed: {e!r}")),
+            where = ""
+            if isinstance(e, (TypeError, KeyError, IndexError, AttributeError)) and e.__traceback__:      # a bug, not a refusal: say where
+                last = traceback.extract_tb(e.__traceback__)[-1]
+                where = f" (at {Path(last.filename).name}:{last.lineno} in {last.name})"
+            failure = with_service(new_text_message(vault.scrub(f"{self.role} failed: {e!r}{where}")),
                                    job.task.service_id if job else service_of(context.message) or service_id())
             if job: failure.metadata.update({tokens.KEY: job.ledger.to_dict()})     # a failed task cost tokens too
             await up.failed(failure)
         finally:
             if held is not None: vault.reset_task_secrets(held)
+            if own is not None: skills.reset_embedded(own)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
@@ -249,6 +261,7 @@ class Agent(Runnable, AgentExecutor):
 
     async def finish(self, job: Job, up, text: str):
         await self.say(up, "finished")
+        trace.write(self.role, job.task.id, "result", text=text)
         await up.add_artifact([new_text_part(vault.scrub(text))], name=f"{self.role} result",
                               metadata={tokens.KEY: job.ledger.to_dict(),        # every answer says what it cost, sub-agents included
                                         **({SERVICE_KEY: job.task.service_id} if job.task.service_id else {})})

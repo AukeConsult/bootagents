@@ -16,9 +16,7 @@ AGENTS: dict[str, str] = {
     "archivist":        "bootagents.worker:Worker",
     "coder":            "bootagents.worker:Worker",
     "credential_check": "bootagents.worker:Worker",
-    "read_rows":        "bootagents.sql_worker:SQLWorker",
-    "update_rows":      "bootagents.sql_worker:SQLWorker",
-    "delete_rows":      "bootagents.sql_worker:SQLWorker",
+    "sql":              "bootagents.sql_worker:SQLWorker",
     "critic":           "bootagents.worker:Worker",
     "done_check":       "bootagents.worker:Worker",
     "fact_checker":    "bootagents.worker:Worker",
@@ -66,9 +64,10 @@ IMPLEMENTATIONS: dict[str, dict] = {
               "done and fails after `max_rounds` rounds. Use it to keep trying until a condition holds."),
     "sql": dict(
         cls="functions.core.sql_agent:SQLAgent", base="LLMAgent", build="bootagents-sql",
-        about="An llm worker whose tools are generated from the tables its skill describes: one typed, parameterised tool for each "
-              "table and each operation the skill allows (find, add, update, delete). The model never writes SQL, values are bound "
-              "parameters, and an operation the skill does not allow has no tool at all. Runs in its own executable."),
+        about="An llm worker that is a general SQL interface to the database its skill names. It turns an instruction in words into "
+              "calls of five typed tools: sql_describe, sql_ensure_table (checks first, creates only a missing table), sql_select, "
+              "sql_insert (looks a row up by its key first, so it is not entered twice) and sql_update. The model never writes SQL, "
+              "names are checked, values are bound parameters, and there is no delete or drop. Runs in its own executable."),
     "web": dict(
         cls="functions.core.web_agent:WebAgent", base="LLMAgent", build="bootagents-web",
         about="An llm worker whose tools only read the web: web_fetch, web_tables and, if its skill names a search provider, "

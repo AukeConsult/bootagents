@@ -13,7 +13,7 @@ Offline stand-in rules (it is scripted, not intelligent):
   - a task that asks to pick/choose/suggest makes the agent ask the user once (if it may ask at all);
   - the context agent answers with the goal and the latest event read from its input (functions.context.offline_summary);
   - otherwise it answers with a line saying what it was asked."""
-import json, os, re, random, asyncio, uuid
+import json, os, re, random, asyncio, time, uuid
 from dataclasses import dataclass, field
 import skills
 from functions.context import CONTEXT, offline_summary
@@ -22,6 +22,7 @@ from functions.task import MAX_CHILDREN
 
 MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 LIVE = bool(os.environ.get("ANTHROPIC_API_KEY"))
+CACHE = os.environ.get("BOOTAGENTS_PROMPT_CACHE", "1") != "0"          # mark the prompt for the API's prompt cache (a repeat read costs a tenth)
 MAX_SUBAGENTS = MAX_CHILDREN
 LEAD = "lead"
 SPAWN = "spawn_subagents"
@@ -41,6 +42,8 @@ class Turn:
     calls: list[Call]       # tools it wants run
     blocks: list[dict]      # the same turn as message content blocks, to append to the history
     usage: Tokens = field(default_factory=Tokens)     # what this model call cost (see functions.tokens); chat() fills it in
+    parts: dict = field(default_factory=dict)         # about how many input tokens went to the system prompt, tools, history and tool results
+    seconds: float = 0.0    # how long the API took to answer (live calls; loading the client library is not counted)
 
 
 def spawn_tool(roles=None) -> dict:
@@ -75,15 +78,35 @@ def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str =
               "at most once per call, and write a self-contained task for it. Delegate only when the parts are "
               "genuinely independent. Each role says which runnable (code) is started for it, the input its task must "
               "have and the format of the result it returns. Roles marked 'plain' run a fixed Python function with no "
-              "LLM and fail on input in the wrong format, so give them exactly the input format shown."
+              "LLM and fail on input in the wrong format, so give them exactly the input format shown. What can be done "
+              "is decided only by the roles below, as they are now: never tell the human that something cannot be done "
+              "(for example storing data in a database table) before you have checked this list for a role that does it, "
+              "and if one fits, delegate to it instead of describing the steps. A sub-agent is given only its task, nothing else of this "
+              "conversation: write into each task just the facts, names and figures that sub-agent needs (not the earlier "
+              "conversation, not another sub-agent's whole result), and say what result to return."
               "\n\nRoles:\n" + skills.catalog_text(None if skillset is None else
                                                      {n for n in skills.spawnable_names() if skillset.allows_role(n)}))
     if brief:
         s += ("\n\nThe human has already talked to you and other agents in this conversation. The task you are given is "
               "their NEW request: it may refer back to what is below (\"it\", \"the list\", \"that\"), so use the earlier "
-              "results instead of asking for them again.\n\n" + brief)
+              "results instead of asking for them again. Earlier answers may say that something could not be done: the roles "
+              "and tools change between requests, so do not take that as true now; decide from the current role list.\n\n" + brief)
     s += "\n\nWhen you answer directly, be concise (under 120 words)."
     return s + (" If essential information is missing, call ask_user." if can_ask else "")
+
+def subagent_list(value) -> list[dict]:
+    """The `subagents` argument of a spawn call as a list of {"role", "task"}. A model sometimes sends the array as JSON text, or an
+    item without a field; ValueError says what is wrong (the model gets it back as the tool's error and tries again)."""
+    if isinstance(value, str):
+        try: value = json.loads(value)
+        except ValueError: raise ValueError("subagents must be an array of {role, task} objects, not text") from None
+    if not isinstance(value, list) or not value:
+        raise ValueError("subagents must be a non-empty array of {role, task} objects")
+    for s in value:
+        if not isinstance(s, dict) or not isinstance(s.get("role"), str) or not isinstance(s.get("task"), str):
+            raise ValueError("every item of subagents must be an object with a text role and a text task")
+    return value
+
 
 def unique_roles(subtasks: list[dict]) -> list[dict]:
     """Roles key an agent's bookkeeping, so a repeated role becomes role_2, role_3 (still resolves to its skill)."""
@@ -126,13 +149,20 @@ async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = 
     if LIVE:
         can_spawn = any(t["name"] == SPAWN for t in tools)
         can_ask = any(t["name"] == ASK for t in tools)
-        kw = dict(model=MODEL, max_tokens=max_tokens, system=system_prompt(role, can_spawn, can_ask, brief, skillset), messages=messages)
+        system = system_prompt(role, can_spawn, can_ask, brief, skillset)
+        kw = dict(model=MODEL, max_tokens=max_tokens, system=system, messages=messages)
+        if CACHE: kw.update(system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}], messages=cached_view(messages))
         if tools: kw["tools"] = tools
-        r = await (await _client()).messages.create(**kw)
+        create = (await _client()).messages.create        # made before the clock starts: the first use of the library is slow
+        started = time.monotonic()
+        r = await create(**kw)
+        seconds = time.monotonic() - started
         turn = _turn([{"type": "text", "text": b.text} if b.type == "text" else
                       {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
                       for b in r.content if b.type in ("text", "tool_use")])
         turn.usage = _usage_of(r)
+        turn.parts = input_parts(system, tools, messages)
+        turn.seconds = seconds
         return turn
     turn = await _offline_chat(role, messages, tools)
     turn.usage = Tokens(estimate(json.dumps([messages, tools], default=str)), estimate(json.dumps(turn.blocks, default=str)),
@@ -140,11 +170,34 @@ async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = 
     return turn
 
 
+def cached_view(messages: list[dict]) -> list[dict]:
+    """The history as sent when the prompt cache is used: the same, with a cache mark on the last block of the last message, so
+    the next call (which starts with this whole history) pays a tenth for it and full price only for what was added. The system
+    prompt carries the other mark. The agent's own history is not changed."""
+    if not messages: return messages
+    last = messages[-1]
+    blocks = [{"type": "text", "text": last["content"]}] if isinstance(last["content"], str) else [dict(b) for b in last["content"]]
+    if not blocks: return messages
+    blocks[-1]["cache_control"] = {"type": "ephemeral"}
+    return [*messages[:-1], {**last, "content": blocks}]
+
+
+def input_parts(system: str, tools: list[dict], messages: list[dict]) -> dict:
+    """About how many tokens of one call's input went where (by characters, a quarter of a token each): the system prompt, the tool
+    specs, the tool results in the history and the rest of the history. For the log line that shows where the tokens go."""
+    results = sum(len(str(b.get("content", ""))) for m in messages if isinstance(m["content"], list)
+                  for b in m["content"] if isinstance(b, dict) and b.get("type") == "tool_result")
+    history = len(json.dumps(messages, default=str)) - results
+    return {"system": estimate(system), "tools": estimate(json.dumps(tools, default=str)), "history": estimate("x" * max(history, 0)),
+            "tool results": estimate("x" * results)}
+
+
 def _usage_of(response) -> Tokens:
     """The API's own count of one call. Input includes the tokens written to and read from the prompt cache (both are billed)."""
     u = getattr(response, "usage", None)
     n = lambda name: v if isinstance(v := getattr(u, name, 0), int) else 0
-    return Tokens(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens"), 1)
+    return Tokens(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"), n("output_tokens"), 1,
+                  cache_read=n("cache_read_input_tokens"), cache_write=n("cache_creation_input_tokens"))
 
 
 def _offline_plan(request: str, roles=None) -> list[dict]:

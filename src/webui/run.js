@@ -4,6 +4,7 @@
 import {$, h} from './dom.js';
 import {getSession, getTasks} from './api.js';
 import {groupSteps, fillCard, wireCards} from './session.js';
+import {showSession} from './sessionview.js';
 
 let card = null;
 let wired = false;
@@ -30,7 +31,7 @@ export async function refreshRun() {
     h('span', {}, ' · session ', h('b', {}, doc.name)),
     h('span', {}, ' · skillset ', h('a', {href: `skillsets?name=${encodeURIComponent(rules)}`}, rules)),
     h('span', {class: 'grow'}),
-    h('small', {}, 'session ', h('a', {href: 'api/session.md'}, '.md'), ' · ', h('a', {href: 'api/session.json'}, '.json')));
+    h('button', {type: 'button', onclick: () => showSession(null, doc.name), title: 'read the session as Markdown or JSON, copy it or download it'}, 'view session'));
   document.title = `Agent monitor · Run · ${state}`;
   if (!card) { card = h('div', {class: 'c'}); view.prepend(card); }
   fillCard(card, g, run);

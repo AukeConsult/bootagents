@@ -1,6 +1,6 @@
 """Type 1, PlainAgent: no LLM. A standard Python function wrapped in the agent lifecycle."""
 import skills
-from functions import agents, tools
+from functions import agents, tools, trace
 from functions.core.agent import Agent, Done
 
 
@@ -15,4 +15,7 @@ class PlainAgent(Agent):
         s = skills.get(self.role)
         t = tools.resolve_handler(s.handler)
         await self.say(up, f"running {s.handler}")
-        return Done(await tools.run(t, tools.args_from_task(t, job.task.text)))
+        args = tools.args_from_task(t, job.task.text)
+        out = await tools.run(t, args)
+        trace.write(self.role, job.task.id, "tool", name=t.name, input=args, output=out, error=False)
+        return Done(out)

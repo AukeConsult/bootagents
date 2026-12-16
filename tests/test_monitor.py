@@ -8,7 +8,7 @@ from bootagents import monitor
 from bootagents.context import Context
 from bootagents.dummy import Dummy
 from bootagents.worker import Worker
-from functions import context
+from functions import context, sql
 from functions.core.agent import wait_for_card
 from functions.core.runnable import free_port
 from functions.runs import Runs
@@ -122,7 +122,7 @@ def test_the_skills_api_lists_every_role_with_its_definition(client):
         assert isinstance(s["credentials"], list) and all(isinstance(c, str) for c in s["credentials"])
     assert roles["lead"]["spawnable"] is False and roles["critic"]["spawnable"] is True
     assert roles["word_counter"]["handler"] and "`" in roles["word_counter"]["input"]            # a plain role: handler and its format
-    assert roles["update_rows"]["tables"][0]["columns"] and roles["update_rows"]["database"]   # a sql role: its tables
+    assert roles["sql"]["sql_tools"] == list(sql.TOOL_NAMES) and roles["sql"]["database"]   # a sql role: its tools
     assert roles["web_reader"]["sites"] and roles["web_reader"]["max_requests"] > 0              # a web role: its limits
     repeat = next(s for s in roles.values() if s["kind"] == "repeat")
     assert repeat["worker"] in roles and repeat["check"] in roles and repeat["max_rounds"] > 0
@@ -339,7 +339,7 @@ def test_an_agent_with_an_api_key_reports_that_it_is_live_and_which_model(client
 
 def test_the_page_has_the_session_section(client):
     page, api = client.get("/").text, client.get("/static/api.js").text
-    assert "<h1>Session</h1>" in page and "api/session.md" in page and "api/session.json" in page
+    assert "<h1>Session</h1>" in page and 'id="dview"' in page and "api/session.${kind}" in client.get("/static/api.js").text and "api/sessions/" in client.get("/static/api.js").text
     assert 'id="dname"' in page and 'id="dnew"' in page and "api/session/name" in api and "api/session/new" in api
 
 

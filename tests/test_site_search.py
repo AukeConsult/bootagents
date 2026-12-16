@@ -209,7 +209,7 @@ def test_the_role_declares_the_key_only_when_it_lists_its_sites(works):
     builtin = skills.get("site_searcher")
     assert (builtin.kind, builtin.sites, builtin.search) == ("web", ("*",), "site") and skills.credentials_of(builtin) == ()
     assert skills.credentials_of(role_with_site()) == ("site_bearer_token",)
-    assert skills.credentials_of(skills.get("web_researcher")) == ("brave_api_key",)
+    assert skills.credentials_of(skills.get("web_researcher")) == ()                  # it no longer searches, so it needs no key
 
 
 def test_the_planning_document_describes_the_site_role():

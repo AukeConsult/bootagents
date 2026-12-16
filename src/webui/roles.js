@@ -30,8 +30,8 @@ function rows(s) {
     add('Database', s.connection
       ? ['the connection string held as the credential ', h('code', {}, s.connection), h('small', {}, ' (SQLite; the value is never shown)')]
       : [h('code', {}, s.database), ' (SQLite)']);
-    add('Tables', list(s.tables.map(t => [h('b', {}, t.name), ` · may ${t.allow.join(', ')} · `,
-      t.columns.map(c => `${c.name} (${c.type}${c.key ? ', key' : ''}${c.required ? ', required' : ''})`).join(', ')])));
+    add('Table(s)', (s.table || []).length ? s.table.join(', ') : 'any table of the database');
+    add('SQL tools', (s.sql_tools || []).length && list(s.sql_tools.map(n => [h('code', {}, n)])));
   }
   add('Tools', s.tools.length && list(s.tools.map(t => [h('code', {}, t.name), ' ' + t.description])));
   add('Credentials', s.credentials.length && [s.credentials.join(', '), h('small', {}, ' (names only; never in a task or a model query)')]);

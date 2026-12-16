@@ -1,5 +1,5 @@
 // The Saved skillsets page: one card per skillset there is (the built-in `default` and the files in works/skillsets), with a filter,
-// a link to edit each in the editor (the Skillsets page), one to use it in a session (the Sessions page) and downloads (JSON, Markdown, or all of them in one JSON file).
+// a link to edit each in the editor (the Skillsets page), one to use it in a session (the Tasks page) and downloads (JSON, Markdown, or all of them in one JSON file).
 // Nothing here has a secret value: a card shows only how many secrets a skillset holds.
 import {$, h} from './dom.js';
 import {getSkillsets, getSettings, skillsetFileUrl, skillsetsExportUrl} from './api.js';
@@ -22,7 +22,7 @@ function card(s, current) {
     s.error ? h('p', {class: 'e'}, s.error) : h('small', {}, s.summary),
     h('div', {class: 'btns'},
       h('a', {class: 'btn', href: editor(s.name)}, s.builtin ? 'view' : 'edit'),
-      !s.error && h('a', {class: 'btn', href: `sessions?skillset=${encodeURIComponent(s.name)}`, title: 'start a session under it on the Sessions page'}, 'use in a session'),
+      !s.error && h('a', {class: 'btn', href: `./?skillset=${encodeURIComponent(s.name)}`, title: 'pick it as the skillset of the session on the Tasks page'}, 'use in a session'),
       h('span', {class: 'grow'}),
       !s.error && h('a', {class: 'btn', href: skillsetFileUrl(s.name, 'json'), download: '', title: 'download as JSON (no secret values)'}, 'JSON'),
       !s.error && h('a', {class: 'btn', href: skillsetFileUrl(s.name, 'md'), download: '', title: 'download as a Markdown document (no secret values)'}, '.md')));

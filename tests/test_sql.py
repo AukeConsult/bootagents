@@ -1,7 +1,6 @@
-"""The sql agent type: tables described in a skill file (functions.sql) become typed, parameterised tools, and SQLAgent
-offers them to the model. The model can never run SQL of its own."""
+"""The sql agent type: a general SQL interface (functions.sql). The model turns an instruction into calls of five typed tools;
+it can never run SQL of its own, a table is only created when it is missing, and a key stops a row being entered twice."""
 import asyncio, json, sqlite3
-from pathlib import Path
 import pytest
 from a2a.types import TaskState
 import skills
@@ -11,30 +10,19 @@ from functions.core.llm_agent import LLMAgent
 from functions.core.sql_agent import SQLAgent
 from test_agent import job_for, run_agent, script, text, tool_results, work
 
-PEOPLE = """## Tables
-
-### people
-Our people, one row each.
-Allow: find, add, update, delete
-
-- name (text, required): full name
-- email (text): address
-- age (integer): years
-- score (number): rating
-"""
-
-CODES = """## Tables
-
-### codes
-Allow: find, add, update, delete
-- code (text, key): the code itself
-- label (text, required): what it means
-"""
+PEOPLE = [{"name": "email", "type": "text", "required": True}, {"name": "name", "type": "text"},
+          {"name": "age", "type": "integer"}, {"name": "score", "type": "number"}]
 
 
-def make(tmp_path, spec=PEOPLE, db="t.db"):
-    path = tmp_path / db
-    return path, sql.make_tools(path, sql.parse_tables(spec))
+@pytest.fixture
+def db(tmp_path):
+    return sql.SQLite(tmp_path / "t.db")
+
+
+@pytest.fixture
+def people(db):
+    db.ensure_table("people", PEOPLE, key=["email"])
+    return db
 
 
 def tc(tool, /, **args):
@@ -42,277 +30,441 @@ def tc(tool, /, **args):
     return llm._call_turn(tool, args)
 
 
-def use(tool, **args):
+def use(tool_set, tool, **args):
     """Run a tool the way an agent does (schema check, thread, timeout) and return what the model would be given."""
-    return asyncio.run(tools.run(tool, args))
+    return json.loads(asyncio.run(tools.run(tool_set[tool], args)))
 
 
-def rows(tool, **args): return json.loads(use(tool, **args))
+def raw(db, query, *params):
+    with sqlite3.connect(db.path) as c:
+        return c.execute(query, params).fetchall()
 
 
-# ---------------------------------------------------------------- the description
+# ---------------------------------------------------------------- ensure_table: check first, create only when missing
 
-def test_a_table_is_described_by_its_section():
-    (t,) = sql.parse_tables("intro\n\n" + PEOPLE + "\n## Notes\n\n### ignored\n- x (text)\n")
-    assert (t.name, t.description, t.allow) == ("people", "Our people, one row each.", ("find", "add", "update", "delete"))
-    assert [(c.name, c.type, c.required, c.key) for c in t.columns] == [
-        ("id", "integer", False, True), ("name", "text", True, False), ("email", "text", False, False),
-        ("age", "integer", False, False), ("score", "number", False, False)]
-    assert t.key.implicit and t.fields == t.columns[1:]
-    assert t.columns[1].description == "full name"
+def test_a_missing_table_is_created_with_its_key(db):
+    r = db.ensure_table("people", PEOPLE, key=["email"])
+    assert r["created"] is True and r["added"] == [] and r["mismatches"] == []
+    assert [(c["name"], c["type"], c["key"]) for c in r["columns"]] == [
+        ("email", "text", True), ("name", "text", False), ("age", "integer", False), ("score", "number", False)]
+    assert raw(db, "SELECT sql FROM sqlite_master WHERE name = 'people'")[0][0].count("PRIMARY KEY") == 1
 
 
-def test_reading_is_the_default_and_a_declared_key_replaces_the_id():
-    (people,) = sql.parse_tables(PEOPLE.replace("Allow: find, add, update, delete\n", ""))
-    assert people.allow == ("find",)
-    (codes,) = sql.parse_tables(CODES)
-    assert (codes.key.name, codes.key.type, codes.key.implicit) == ("code", "text", False) and codes.fields[0].name == "label"
+def test_a_table_without_a_key_gets_a_row_number(db):
+    r = db.ensure_table("notes", [{"name": "text", "type": "text"}])
+    assert [(c["name"], c["key"]) for c in r["columns"]] == [("id", True), ("text", False)]
 
 
-def test_no_tables_section_means_no_tables_and_several_tables_are_read():
-    assert sql.parse_tables("Just instructions.\n\n## Other\n- a (text)\n") == ()
-    a, b = sql.parse_tables(PEOPLE + "\n" + CODES.replace("## Tables\n", ""))
-    assert (a.name, b.name) == ("people", "codes")
+def test_a_table_that_exists_is_kept_as_it_is(people):
+    people.insert("people", [{"email": "a@x.com", "name": "Ann"}])
+    r = people.ensure_table("people", PEOPLE, key=["email"])
+    assert r["created"] is False and r["added"] == [] and r["mismatches"] == []
+    assert raw(people, "SELECT email, name FROM people") == [("a@x.com", "Ann")]                  # the rows are still there
 
 
-@pytest.mark.parametrize("spec, message", [
-    ("### People\n- a (text)\n", "table name 'People'"),
-    ("### t\n", "table t has no columns"),
-    ("### t\n- a (text)\n- a (integer)\n", "a column is described twice"),
-    ("### t\n- a (blob)\n", "the type must be one of text, integer, number, not 'blob'"),
-    ("### t\n- a (text, unique)\n", "unknown flag 'unique'"),
-    ("### t\n- limit (text)\n", "column name 'limit'"),
-    ("### t\n- rowid (text)\n", "column name 'rowid'"),
-    ("### t\n- Name (text)\n", "column name 'Name'"),
-    ("### t\n- a (text, key)\n- b (text, key)\n", "only one column can be the key"),
-    ("### t\n- a (number, key)\n- b (text)\n", "must be text or integer"),
-    ("### t\n- id (integer)\n- b (text)\n", "`id` is the number the database gives"),
-    ("### t\n- a (text, key)\n", "needs a column besides its key"),
-    ("### t\nAllow: find, drop\n- a (text)\n", "cannot allow drop"),
-    ("### t\n- a (text)\nsome stray words\n", "cannot read 'some stray words'"),
-    ("### t\n- a (text)\n### t\n- a (text)\n", "a table is described twice"),
+def test_missing_columns_are_added_and_a_different_type_or_key_is_only_reported(people):
+    people.insert("people", [{"email": "a@x.com"}])
+    r = people.ensure_table("people", [{"name": "email", "type": "text"}, {"name": "phone", "type": "text"},
+                                       {"name": "age", "type": "text"}], key=["phone"])
+    assert r["created"] is False and r["added"] == ["phone"]
+    assert any("age is integer in the table, not text" in m for m in r["mismatches"])
+    assert any("the table's key is email, not phone" in m for m in r["mismatches"])
+    assert [c["name"] for c in people.describe()[0]["columns"]] == ["email", "name", "age", "score", "phone"]
+    assert raw(people, "SELECT email, phone FROM people") == [("a@x.com", None)]
+
+
+@pytest.mark.parametrize("table, columns, key, message", [
+    ("People", PEOPLE, None, "table name 'People'"),
+    ("drop table", PEOPLE, None, "table name"),
+    ("t", [], None, "columns must be a non-empty list"),
+    ("t", [{"name": "a", "type": "date"}], None, "not {'name': 'a', 'type': 'date'}"),
+    ("t", [{"name": "a b", "type": "text"}], None, "column name 'a b'"),
+    ("t", [{"name": "rowid", "type": "text"}], None, "column name 'rowid'"),
+    ("t", [{"name": "a", "type": "text"}, {"name": "a", "type": "text"}], None, "given twice"),
+    ("t", [{"name": "a", "type": "text"}], ["b"], "key column b is not one of the columns"),
+    ("t", [{"name": "id", "type": "text"}], None, "id must be an integer"),
 ])
-def test_a_bad_description_says_what_is_wrong(spec, message):
+def test_a_table_that_is_not_described_properly_is_refused(db, table, columns, key, message):
     with pytest.raises(ValueError, match=message):
-        sql.parse_tables("## Tables\n\n" + spec)
+        db.ensure_table(table, columns, key)
+    assert db.describe() == []
 
 
-def test_the_database_is_a_file_name_in_the_work_area(monkeypatch, tmp_path):
-    monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path))
-    assert sql.database_path("contacts.db").parent == tmp_path
-    for bad in ("", "../x.db", "a/b.db", "a\\b.db", "/etc/passwd", ".hidden", "x" * 80):
-        with pytest.raises(ValueError, match="must be a file name"):
-            sql.database_path(bad)
+def test_describe_lists_tables_and_row_counts(people):
+    people.insert("people", [{"email": "a@x.com"}, {"email": "b@x.com"}])
+    (t,) = people.describe()
+    assert t["table"] == "people" and t["rows"] == 2 and t["columns"][0] == {"name": "email", "type": "text", "required": False, "key": True}
+
+
+# ---------------------------------------------------------------- insert: a key is checked first
+
+def test_rows_are_inserted_and_returned(people):
+    r = people.insert("people", [{"email": "a@x.com", "name": "Ann", "age": 30}, {"email": "b@x.com", "score": 1.5}])
+    assert (r["inserted"], r["skipped"], r["updated"], r["key"]) == (2, 0, 0, ["email"])
+    assert r["results"][0]["now"] == {"email": "a@x.com", "name": "Ann", "age": 30, "score": None}
+
+
+def test_a_row_whose_key_exists_is_skipped_by_default(people):
+    people.insert("people", [{"email": "a@x.com", "name": "Ann"}])
+    r = people.insert("people", [{"email": "a@x.com", "name": "Other"}, {"email": "b@x.com"}])
+    assert (r["inserted"], r["skipped"]) == (1, 1) and r["results"][0]["status"] == "skipped"
+    assert r["results"][0]["existing"]["name"] == "Ann"
+    assert raw(people, "SELECT email, name FROM people ORDER BY email") == [("a@x.com", "Ann"), ("b@x.com", None)]
+
+
+def test_a_row_whose_key_exists_can_be_updated_or_refused(people):
+    people.insert("people", [{"email": "a@x.com", "name": "Ann", "age": 30}])
+    r = people.insert("people", [{"email": "a@x.com", "name": "Anna"}], on_exists="update")
+    assert (r["inserted"], r["updated"]) == (0, 1) and r["results"][0]["was"]["name"] == "Ann" and r["results"][0]["now"]["name"] == "Anna"
+    assert raw(people, "SELECT name, age FROM people") == [("Anna", 30)]                          # only the given columns changed
+    assert people.insert("people", [{"email": "a@x.com", "name": "Anna"}], on_exists="update")["skipped"] == 1   # nothing to change
+    with pytest.raises(ValueError, match="already exists in people"):
+        people.insert("people", [{"email": "a@x.com"}], on_exists="error")
+
+
+def test_a_key_named_in_the_call_is_checked_even_when_the_table_declares_none(db):
+    db.ensure_table("contacts", [{"name": "name", "type": "text"}, {"name": "email", "type": "text"}])
+    db.insert("contacts", [{"name": "Ann", "email": "a@x.com"}])
+    r = db.insert("contacts", [{"name": "Ann again", "email": "a@x.com"}, {"name": "Bob", "email": "b@x.com"}], key=["email"])
+    assert (r["inserted"], r["skipped"]) == (1, 1)
+    r = db.insert("contacts", [{"name": "Ann", "email": "a@x.com"}])                              # no key: just added
+    assert r["inserted"] == 1 and raw(db, "SELECT count(*) FROM contacts") == [(3,)]
+
+
+def test_a_key_value_is_needed_to_look_a_row_up(people):
+    with pytest.raises(ValueError, match="row 1: the key column email needs a value"):
+        people.insert("people", [{"name": "No email"}])
+
+
+def test_a_batch_that_fails_is_rolled_back_whole(people):
+    with pytest.raises(ValueError, match="row 2: age is integer, but 'old' was given"):
+        people.insert("people", [{"email": "a@x.com"}, {"email": "b@x.com", "age": "old"}])
+    assert raw(people, "SELECT count(*) FROM people") == [(0,)]
+    with pytest.raises(ValueError, match="row 2: the key column email needs a value"):
+        people.insert("people", [{"email": "a@x.com"}, {"name": "no email"}])
+    assert raw(people, "SELECT count(*) FROM people") == [(0,)]
+
+
+def test_the_values_are_checked_against_the_column_types(people):
+    for bad in ({"email": "a@x.com", "age": 1.5}, {"email": "a@x.com", "age": True}, {"email": "a@x.com", "score": "high"}, {"email": 5}):
+        with pytest.raises(ValueError, match="was given"):
+            people.insert("people", [bad])
+    with pytest.raises(ValueError, match="no column 'phone' in people"):
+        people.insert("people", [{"email": "a@x.com", "phone": "1"}])
+    with pytest.raises(ValueError, match="row 1 must be an object"):
+        people.insert("people", [{}])
+    with pytest.raises(ValueError, match="at most 100 per call"):
+        people.insert("people", [{"email": f"{i}@x.com"} for i in range(101)])
+    with pytest.raises(ValueError, match="on_exists must be one of"):
+        people.insert("people", [{"email": "a@x.com"}], on_exists="replace")
+    assert raw(people, "SELECT count(*) FROM people") == [(0,)]
+
+
+def test_a_table_must_exist_before_rows_go_into_it(db):
+    with pytest.raises(ValueError, match="the table people does not exist .*create it first with sql_ensure_table"):
+        db.insert("people", [{"email": "a@x.com"}])
+    with pytest.raises(ValueError, match="does not exist"):
+        db.update("people", {"name": "x"}, [{"column": "email", "value": "a"}])
+    with pytest.raises(ValueError, match="does not exist"):
+        db.select("people")
+    assert db.describe() == []                                                                    # nothing was created on the way
+
+
+def test_values_are_data_never_sql(people):
+    nasty = "x'); DROP TABLE people; --"
+    people.insert("people", [{"email": nasty, "name": nasty}])
+    assert raw(people, "SELECT name FROM people") == [(nasty,)]
+    assert people.select("people", where=[{"column": "name", "value": nasty}])["total"] == 1
+    people.update("people", {"name": "'; DELETE FROM people; --"}, [{"column": "email", "value": nasty}])
+    assert raw(people, "SELECT count(*) FROM people") == [(1,)]
+
+
+# ---------------------------------------------------------------- select
+
+@pytest.fixture
+def filled(people):
+    people.insert("people", [{"email": "ann@x.com", "name": "Ann Lee", "age": 30, "score": 2.5},
+                             {"email": "bob@y.org", "name": "Bob", "age": 41}, {"email": "cy@x.com", "name": "Cy", "age": 25}])
+    return people
+
+
+def emails(r): return [x["email"] for x in r["rows"]]
+
+
+def test_rows_are_read_by_conditions(filled):
+    assert emails(filled.select("people")) == ["ann@x.com", "bob@y.org", "cy@x.com"]
+    assert emails(filled.select("people", where=[{"column": "age", "op": ">", "value": 28}])) == ["ann@x.com", "bob@y.org"]
+    assert emails(filled.select("people", where=[{"column": "email", "op": "contains", "value": "@x.com"}, {"column": "age", "op": "<=", "value": 25}])) == ["cy@x.com"]
+    assert emails(filled.select("people", where=[{"column": "score", "op": "is_null"}])) == ["bob@y.org", "cy@x.com"]
+    assert emails(filled.select("people", where=[{"column": "score", "op": "not_null"}])) == ["ann@x.com"]
+    assert emails(filled.select("people", where=[{"column": "name", "value": "Bob"}])) == ["bob@y.org"]
+    assert emails(filled.select("people", where=[{"column": "name", "op": "!=", "value": "Bob"}])) == ["ann@x.com", "cy@x.com"]
+
+
+def test_rows_are_found_by_a_text_search_and_sorted_and_limited(filled):
+    assert emails(filled.select("people", search="LEE")) == ["ann@x.com"]
+    assert filled.select("people", search="100%")["total"] == 0                                    # % and _ are not wildcards
+    r = filled.select("people", order_by="age", descending=True, limit=2)
+    assert emails(r) == ["bob@y.org", "ann@x.com"] and (r["total"], r["truncated"]) == (3, True)
+    assert filled.select("people", columns=["name"], limit=1)["rows"] == [{"name": "Ann Lee"}]
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"where": [{"column": "nope", "value": 1}]}, "there is no column 'nope'"),
+    ({"where": [{"column": "age", "op": "like", "value": 1}]}, "op must be one of"),
+    ({"where": [{"column": "age", "value": "x"}]}, "age is integer"),
+    ({"where": [{"column": "age"}]}, "needs a value"),
+    ({"where": [{"column": "age", "value": 1, "sql": "1=1"}]}, "condition 1 is"),
+    ({"where": ["age > 1"]}, "condition 1 is"),
+    ({"order_by": "age; DROP TABLE people"}, "cannot order by"),
+    ({"columns": ["nope"]}, "there is no column 'nope'"),
+    ({"limit": 0}, "limit must be"),
+])
+def test_a_select_that_is_not_understood_is_refused(filled, args, message):
+    with pytest.raises(ValueError, match=message):
+        filled.select("people", **args)
+
+
+def test_a_select_returns_at_most_the_limit(people):
+    people.insert("people", [{"email": f"{i:03}@x.com"} for i in range(100)])
+    people.insert("people", [{"email": f"{i:03}@y.com"} for i in range(30)])
+    assert len(people.select("people")["rows"]) == sql.LIMIT
+    r = people.select("people", limit=1000)
+    assert len(r["rows"]) == sql.MAX_LIMIT and r["total"] == 130 and r["truncated"]
+
+
+# ---------------------------------------------------------------- update
+
+def test_rows_are_updated_where_the_conditions_say(filled):
+    r = filled.update("people", {"age": 31, "score": 3}, [{"column": "email", "value": "ann@x.com"}])
+    assert r["changed"] == 1 and r["rows"][0]["age"] == 31 and r["rows"][0]["score"] == 3
+    assert filled.update("people", {"age": 0}, [{"column": "name", "value": "nobody"}]) == {"table": "people", "changed": 0, "rows": []}
+    assert filled.update("people", {"age": 1}, [{"column": "email", "op": "contains", "value": "@x.com"}])["changed"] == 2
+    assert raw(filled, "SELECT age FROM people WHERE email = 'bob@y.org'") == [(41,)]
+
+
+@pytest.mark.parametrize("values, where, message", [
+    ({}, [{"column": "age", "value": 1}], "values must be an object"),
+    ({"age": 1}, [], "needs at least one condition"),
+    ({"age": 1}, None, "needs at least one condition"),
+    ({"nope": 1}, [{"column": "age", "value": 1}], "no column 'nope'"),
+    ({"age": "x"}, [{"column": "age", "value": 1}], "age is integer"),
+    ({"age": 1}, [{"column": "nope", "value": 1}], "no column 'nope'"),
+])
+def test_an_update_without_a_clear_target_is_refused(filled, values, where, message):
+    with pytest.raises(ValueError, match=message):
+        filled.update("people", values, where)
+    assert raw(filled, "SELECT sum(age) FROM people") == [(96,)]
+
+
+def test_an_update_cannot_break_the_key_and_changes_nothing_then(filled):
+    with pytest.raises(ValueError, match="not changed"):
+        filled.update("people", {"email": "bob@y.org"}, [{"column": "email", "value": "ann@x.com"}])
+    assert emails(filled.select("people")) == ["ann@x.com", "bob@y.org", "cy@x.com"]
+
+
+def test_an_update_of_too_many_rows_is_refused(people):
+    people.insert("people", [{"email": f"{i:03}@x.com", "age": 1} for i in range(100)])
+    people.insert("people", [{"email": "z@x.com", "age": 1}])
+    with pytest.raises(ValueError, match="match 101 rows"):
+        people.update("people", {"age": 2}, [{"column": "age", "value": 1}])
+    assert raw(people, "SELECT sum(age) FROM people") == [(101,)]
 
 
 # ---------------------------------------------------------------- the tools
 
-def test_one_tool_per_table_and_allowed_operation(tmp_path):
-    _, all_ops = make(tmp_path)
-    assert list(all_ops) == ["people_find", "people_add", "people_update", "people_delete"]
-    _, read_only = make(tmp_path, PEOPLE.replace("Allow: find, add, update, delete\n", ""))
-    assert list(read_only) == ["people_find"]                           # an operation that is not allowed has no tool
+def test_the_tools_are_the_five_operations_and_nothing_else(db):
+    t = sql.make_tools(db)
+    assert tuple(t) == sql.TOOL_NAMES and set(sql.WRITE_TOOLS) <= set(t)
+    assert not [n for n in t if "delete" in n or "drop" in n or "query" in n or "execute" in n]
 
 
-def test_tool_schemas_are_typed_from_the_description(tmp_path):
-    _, t = make(tmp_path)
-    find, add, update, delete = (t[n].schema for n in ("people_find", "people_add", "people_update", "people_delete"))
-    assert add["properties"]["age"]["type"] == "integer" and add["properties"]["score"]["type"] == "number"
-    assert add["properties"]["name"]["description"] == "full name"
-    assert add["required"] == ["name"] and "id" not in add["properties"]    # the database numbers the id
-    assert update["required"] == ["id"] and "id" in update["properties"] and "name" in update["properties"]
-    assert delete["properties"].keys() == {"id"} and delete["required"] == ["id"]
-    assert {"id", "name", "search", "limit"} <= find["properties"].keys() and find["required"] == []
-    assert t["people_add"].spec() == {"name": "people_add", "description": t["people_add"].description,
-                                      "input_schema": add}
+def test_the_tools_check_their_input_before_the_database_is_touched(db):
+    t = sql.make_tools(db)
+    with pytest.raises(ValueError, match="missing field 'columns'"):
+        use(t, "sql_ensure_table", table="x")
+    with pytest.raises(ValueError, match="unknown field 'query'"):
+        use(t, "sql_select", table="x", query="select 1")
+    with pytest.raises(ValueError, match="field 'rows' must be array"):
+        use(t, "sql_insert", table="x", rows="a")
+    with pytest.raises(ValueError, match="does not exist"):
+        use(t, "sql_select", table="x")
 
 
-def test_add_find_update_and_delete_a_row(tmp_path):
-    path, t = make(tmp_path)
-    row = json.loads(use(t["people_add"], name="Ann Lee", email="ann@example.com", age=41, score=4.5))
-    assert row == {"id": 1, "name": "Ann Lee", "email": "ann@example.com", "age": 41, "score": 4.5}
-    use(t["people_add"], name="Bo Chen")
-    assert [r["name"] for r in rows(t["people_find"])] == ["Ann Lee", "Bo Chen"]
-    assert rows(t["people_find"], age=41)[0]["id"] == 1 and rows(t["people_find"], name="Bo Chen")[0]["email"] is None
-    changed = json.loads(use(t["people_update"], id=2, email="bo@example.com"))
-    assert changed == {"id": 2, "name": "Bo Chen", "email": "bo@example.com", "age": None, "score": None}
-    assert json.loads(use(t["people_delete"], id=1)) == {"deleted": 1}
-    assert [r["name"] for r in rows(t["people_find"])] == ["Bo Chen"]
-    assert sqlite3.connect(path).execute("SELECT name FROM people").fetchall() == [("Bo Chen",)]
+def test_the_tools_work_end_to_end(db):
+    t = sql.make_tools(db)
+    first = use(t, "sql_describe")
+    assert (first["exists"], first["tables"]) == (False, []) and "does not exist yet" in first["note"] and first["database"] == db.label
+    assert not db.path.exists()                                                       # looking never makes the file
+    made = use(t, "sql_ensure_table", table="people", columns=PEOPLE, key=["email"])
+    assert made["created"] is True and use(t, "sql_ensure_table", table="people", columns=PEOPLE, key=["email"])["created"] is False
+    assert use(t, "sql_insert", table="people", rows=[{"email": "a@x.com"}, {"email": "a@x.com"}], key=["email"])["skipped"] == 1
+    assert use(t, "sql_update", table="people", values={"name": "Ann"}, where=[{"column": "email", "value": "a@x.com"}])["changed"] == 1
+    assert use(t, "sql_select", table="people", search="ann")["rows"] == [{"email": "a@x.com", "name": "Ann", "age": None, "score": None}]
 
 
-def test_find_searches_text_without_wildcards_and_limits_the_rows(tmp_path):
-    _, t = make(tmp_path)
-    for name in ("Ann 100% Lee", "Ann Lee", "bob_x", "Bobby"):
-        use(t["people_add"], name=name)
-    assert [r["name"] for r in rows(t["people_find"], search="ann")] == ["Ann 100% Lee", "Ann Lee"]    # case-insensitive
-    assert [r["name"] for r in rows(t["people_find"], search="100%")] == ["Ann 100% Lee"]              # % is not a wildcard
-    assert [r["name"] for r in rows(t["people_find"], search="b_x")] == ["bob_x"]                      # nor is _
-    assert [r["name"] for r in rows(t["people_find"], search="Ann", name="Ann Lee")] == ["Ann Lee"]    # filters combine
-    assert len(rows(t["people_find"], limit=2)) == 2
-    with pytest.raises(ValueError, match="at least 1"):
-        use(t["people_find"], limit=0)
-    for i in range(sql.MAX_LIMIT + 5):
-        use(t["people_add"], name=f"n{i}")
-    assert len(rows(t["people_find"], limit=10_000)) == sql.MAX_LIMIT                    # never more than the maximum
-    assert len(rows(t["people_find"])) == sql.LIMIT                                      # the default
+# ---------------------------------------------------------------- the database itself
+
+def test_the_database_is_checked_first_and_made_only_by_creating_a_table(db):
+    t = sql.make_tools(db)
+    assert db.exists() is False and use(t, "sql_describe")["exists"] is False
+    for name, args in (("sql_select", {}), ("sql_insert", {"rows": [{"email": "a@x.com"}]}),
+                       ("sql_update", {"values": {"name": "A"}, "where": [{"column": "email", "value": "a"}]})):
+        with pytest.raises(ValueError, match="does not exist"):
+            use(t, name, table="people", **args)
+    assert not db.path.exists()                                                      # none of that left an empty database behind
+    use(t, "sql_ensure_table", table="people", columns=PEOPLE, key=["email"])
+    after = use(t, "sql_describe")
+    assert db.path.is_file() and after["exists"] is True and "note" not in after and [x["table"] for x in after["tables"]] == ["people"]
 
 
-def test_input_that_does_not_fit_the_schema_never_reaches_the_database(tmp_path):
-    path, t = make(tmp_path)
-    for args, message in [({}, "missing field 'name'"), ({"name": "A", "nope": 1}, "unknown field 'nope'"),
-                          ({"name": 5}, "field 'name' must be string"), ({"name": "A", "age": "41"}, "field 'age' must be integer"),
-                          ({"name": "A", "age": True}, "field 'age' must be integer")]:
-        with pytest.raises(ValueError, match=message):
-            use(t["people_add"], **args)
-    with pytest.raises(ValueError, match="unknown field 'where'"):                       # no way to pass a condition or SQL
-        use(t["people_find"], where="1=1")
-    assert rows(t["people_find"]) == []
+# ---------------------------------------------------------------- a role limited to some tables
+
+def test_a_role_that_names_its_tables_can_use_only_those(db):
+    db.ensure_table("secrets", [{"name": "v", "type": "text"}])
+    t = sql.make_tools(db, ("people", "codes"))
+    assert use(t, "sql_ensure_table", table="people", columns=PEOPLE, key=["email"])["created"] is True
+    assert use(t, "sql_ensure_table", table="codes", columns=[{"name": "code", "type": "text"}])["created"] is True      # may make its own tables
+    assert [x["table"] for x in use(t, "sql_describe")["tables"]] == ["codes", "people"]                                           # and sees only those
+    for name, args in (("sql_select", {}), ("sql_insert", {"rows": [{"v": "x"}]}), ("sql_update", {"values": {"v": "x"}, "where": [{"column": "v", "value": "a"}]}),
+                       ("sql_ensure_table", {"columns": [{"name": "v", "type": "text"}]})):
+        with pytest.raises(ValueError, match="works only on the table.*people, codes.*'secrets'"):
+            use(t, name, table="secrets", **args)
+    assert raw(db, "SELECT count(*) FROM secrets") == [(0,)]
+    assert all("works only on the table(s): people, codes" in x.description for x in t.values())
+    assert [x["table"] for x in use(sql.make_tools(db), "sql_describe")["tables"]] == ["codes", "people", "secrets"]                # without `table`: any
 
 
-def test_sql_in_a_value_is_just_text(tmp_path):
-    path, t = make(tmp_path)
-    nasty = "x'); DROP TABLE people; --"
-    use(t["people_add"], name=nasty, email="' OR '1'='1")
-    assert rows(t["people_find"], name=nasty)[0]["email"] == "' OR '1'='1"
-    assert rows(t["people_find"], name="' OR 1=1 --") == []
-    assert [r["name"] for r in rows(t["people_find"], search="DROP TABLE")] == [nasty]
-    use(t["people_update"], id=1, name="y'; DELETE FROM people; --")
-    assert sqlite3.connect(path).execute("SELECT count(*) FROM people").fetchone() == (1,)    # the table is still there
+def test_the_table_field_of_a_skill_is_checked():
+    s = skills.parse(SKILL.format(extra="database: p.db\ntable: people, codes\n"))
+    assert s.table == ("people", "codes") and skills.parse(SKILL.format(extra="database: p.db\n")).table == ()
+    assert skills.describe(s)["table"] == ["people", "codes"] and "works only on the table(s) `people`, `codes`" in "\n".join(skills._role_section(s))
+    with pytest.raises(ValueError, match="table name 'People'"):
+        skills.parse(SKILL.format(extra="database: p.db\ntable: People\n"))
+    with pytest.raises(ValueError, match="once, at most 10"):
+        skills.parse(SKILL.format(extra="database: p.db\ntable: a, a\n"))
+    with pytest.raises(ValueError, match="only a sql skill has a database, a connection or a table"):
+        skills.parse(SKILL.format(extra="database: p.db\ntable: a\n").replace("kind: sql", "kind: llm"))
 
 
-def test_keywords_are_fine_as_names_because_names_are_quoted(tmp_path):
-    spec = "## Tables\n\n### select\nAllow: find, add, update, delete\n- group (text, required): g\n- order (integer): o\n"
-    _, t = make(tmp_path, spec)
-    assert json.loads(use(t["select_add"], group="a", order=2)) == {"id": 1, "group": "a", "order": 2}
-    assert rows(t["select_find"], order=2)[0]["group"] == "a"
-    assert json.loads(use(t["select_update"], id=1, order=3))["order"] == 3
+def test_a_sql_agent_whose_skill_names_a_table_is_refused_the_others(works, monkeypatch):
+    skills.save_user({"name": "people_only", "runnable": "bootagents.sql_worker:SQLWorker", "kind": "sql", "database": "t.db", "table": "people",
+                      "description": "d", "use_when": "u", "avoid_when": "a", "asks_user": "never", "input": "i", "output": "o"}, "Keep people.")
+    try:
+        script(monkeypatch, tc("sql_ensure_table", table="people", columns=PEOPLE, key=["email"]), tc("sql_ensure_table", table="other", columns=PEOPLE), text("done"))
+        job = job_for("people_only", "x")
+        agent = SQLAgent("people_only", 9400)
+        agent.max_steps = 10
+        assert work(agent, job).text == "done"
+        first, second = tool_results(job)
+        assert json.loads(first["content"])["created"] is True and second.get("is_error") and "works only on the table(s) people" in second["content"]
+    finally:
+        skills.delete_user("people_only")
 
 
-def test_update_and_delete_say_when_there_is_no_such_row_and_when_nothing_would_change(tmp_path):
-    _, t = make(tmp_path)
-    use(t["people_add"], name="Ann")
-    with pytest.raises(ValueError, match="no people row with id 9"):
-        use(t["people_update"], id=9, name="x")
-    with pytest.raises(ValueError, match="no people row with id 9"):
-        use(t["people_delete"], id=9)
-    with pytest.raises(ValueError, match="at least one column to change besides id"):
-        use(t["people_update"], id=1)
+# ---------------------------------------------------------------- where the database is
 
-
-def test_a_declared_text_key_is_given_on_add_and_must_be_unique(tmp_path):
-    _, t = make(tmp_path, CODES)
-    assert t["codes_add"].schema["required"] == ["code", "label"]
-    use(t["codes_add"], code="A1", label="alpha")
-    with pytest.raises(ValueError, match="not added: UNIQUE constraint failed"):
-        use(t["codes_add"], code="A1", label="again")
-    assert json.loads(use(t["codes_update"], code="A1", label="first"))["label"] == "first"
-    assert rows(t["codes_find"], code="A1") == [{"code": "A1", "label": "first"}]
-    assert json.loads(use(t["codes_delete"], code="A1")) == {"deleted": "A1"}
-
-
-def test_an_existing_table_is_used_and_a_table_that_disagrees_is_refused(tmp_path):
-    path = tmp_path / "old.db"
-    db = sqlite3.connect(path)
-    db.execute("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, age INTEGER, score REAL)")
-    db.execute("INSERT INTO people (name) VALUES ('Old Friend')"); db.commit(); db.close()
-    t = sql.make_tools(path, sql.parse_tables(PEOPLE))
-    assert rows(t["people_find"])[0]["name"] == "Old Friend"
-    db = sqlite3.connect(tmp_path / "short.db")
-    db.execute("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)"); db.commit(); db.close()
-    t = sql.make_tools(tmp_path / "short.db", sql.parse_tables(PEOPLE))
-    with pytest.raises(ValueError, match="has no column email, age, score: the description and the database disagree"):
-        use(t["people_find"])
+def test_a_database_is_a_plain_file_name_in_the_work_area(tmp_path, monkeypatch):
+    monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path / "w"))
+    assert sql.database_path("testdb.db") == tmp_path / "w" / "testdb.db"
+    for bad in ("../x.db", "a/b.db", "", "/etc/x"):
+        with pytest.raises(ValueError, match="must be a file name"):
+            sql.database_path(bad)
 
 
 # ---------------------------------------------------------------- the skill
 
-def skill(extra="", body=PEOPLE):
-    return (f"---\nname: x\nrunnable: bootagents.sql_worker:SQLWorker\ninput: i\noutput: o\ndescription: d\nuse_when: u\n"
-            f"avoid_when: a\nasks_user: never\nkind: sql\n{extra}---\nYou keep people.\n\n{body}")
+SKILL = ("---\nname: x\nrunnable: bootagents.sql_worker:SQLWorker\ninput: i\noutput: o\ndescription: d\nuse_when: u\n"
+         "avoid_when: a\nasks_user: never\nkind: sql\n{extra}---\nYou keep people.\n")
 
 
-def test_a_sql_skill_names_its_database_and_describes_its_tables():
-    s = skills.parse(skill("database: people.db\n"))
-    assert (s.kind, s.database, [t.name for t in s.tables]) == ("sql", "people.db", ["people"])
-    assert "## Tables" in s.instructions                       # the model reads the descriptions as its instructions
-    c = skills.get("update_rows")
-    assert (c.kind, c.database, c.tables[0].allow) == ("sql", "contacts.db", ("find", "add", "update"))
+def test_the_standard_sql_role_uses_the_test_database():
+    s = skills.get("sql")
+    assert (s.kind, s.database, s.spawnable) == ("sql", "testdb.db", True)
+    assert not hasattr(s, "tables") and "delete" not in s.description.lower().replace("cannot delete", "")
+    assert sorted(n for n, k in skills.load().items() if k.kind == "sql") == ["sql"]               # the other sql roles are gone
 
 
-def test_a_sql_skill_is_checked_when_it_is_read():
+def test_a_sql_skill_names_only_its_database():
+    s = skills.parse(SKILL.format(extra="database: people.db\n"))
+    assert (s.kind, s.database) == ("sql", "people.db")                                         # no ## Tables section needed
     with pytest.raises(ValueError, match="must be a file name"):
-        skills.parse(skill())                                                   # no database
+        skills.parse(SKILL.format(extra=""))
     with pytest.raises(ValueError, match="must be a file name"):
-        skills.parse(skill("database: ../people.db\n"))
-    with pytest.raises(ValueError, match="describes its tables under a '## Tables' heading"):
-        skills.parse(skill("database: p.db\n", body="no tables here"))
-    with pytest.raises(ValueError, match="table people, column age: the type must be"):
-        skills.parse(skill("database: p.db\n", body=PEOPLE.replace("age (integer)", "age (date)")))
+        skills.parse(SKILL.format(extra="database: ../people.db\n"))
+    with pytest.raises(ValueError, match="not both"):
+        skills.parse(SKILL.format(extra="database: p.db\nconnection: db_url\n"))
     with pytest.raises(ValueError, match="only a sql skill has a database"):
-        skills.parse(skill("database: p.db\n").replace("kind: sql", "kind: llm"))
+        skills.parse(SKILL.format(extra="database: p.db\n").replace("kind: sql", "kind: llm"))
 
 
-def test_the_planning_document_lists_the_database_and_the_operations_of_each_table():
+def test_the_planning_document_lists_the_database_and_the_tools():
     doc = skills.catalog_markdown()
-    assert "| sql |" in doc and "- **Database:** `contacts.db` (SQLite)" in doc
-    assert "- **Table `contacts`:** may find, add, update; columns `id` (integer, key), `name` (text, required)" in doc
+    assert "| sql |" in doc and "- **Database:** `testdb.db` (SQLite)" in doc
+    assert "- **Tools:** `sql_describe`, `sql_ensure_table`, `sql_select`, `sql_insert`, `sql_update`" in doc
 
 
 # ---------------------------------------------------------------- the agent
 
 @pytest.fixture
-def contacts(monkeypatch, tmp_path):
+def works(monkeypatch, tmp_path):
     monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path))
-    return tmp_path / "contacts.db"
+    return tmp_path / "testdb.db"
 
 
 def test_the_worker_factory_builds_a_sql_agent():
-    assert type(SQLWorker.from_argv(["update_rows", "9400"])) is SQLAgent and issubclass(SQLAgent, LLMAgent)
+    assert type(SQLWorker.from_argv(["sql", "9400"])) is SQLAgent and issubclass(SQLAgent, LLMAgent)
 
 
-def test_the_model_is_offered_the_generated_tools_and_nothing_else_to_reach_the_database(contacts, monkeypatch):
+def test_the_model_is_offered_the_five_tools_and_nothing_else_to_reach_the_database(works, monkeypatch):
     seen = script(monkeypatch, text("ok"))
-    work(SQLAgent("update_rows", 9400), job_for("update_rows", "who do we know?"))
-    offered = [t["name"] for t in seen[0][1]]
-    assert offered == ["ask_user", "contacts_find", "contacts_add", "contacts_update"]      # no delete: not allowed
+    work(SQLAgent("sql", 9400), job_for("sql", "what do we have?"))
+    assert [t["name"] for t in seen[0][1]] == ["ask_user", *sql.TOOL_NAMES]
 
 
-def test_the_model_reads_and_writes_through_the_tools(contacts, monkeypatch):
-    script(monkeypatch, tc("contacts_add", name="Ann Lee", email="ann@example.com"),
-           tc("contacts_find", search="ann"), tc("contacts_update", id=1, phone="555-0100"), text("done"))
-    agent, job = SQLAgent("update_rows", 9400), job_for("update_rows", "add Ann")
-    out = work(agent, job)
-    assert out.text == "done"
-    assert [json.loads(b["content"]) for b in tool_results(job)] == [
-        {"id": 1, "name": "Ann Lee", "email": "ann@example.com", "phone": None, "notes": None},
-        [{"id": 1, "name": "Ann Lee", "email": "ann@example.com", "phone": None, "notes": None}],
-        {"id": 1, "name": "Ann Lee", "email": "ann@example.com", "phone": "555-0100", "notes": None}]
-    assert sqlite3.connect(contacts).execute("SELECT name, phone FROM contacts").fetchall() == [("Ann Lee", "555-0100")]
+def test_the_model_creates_inserts_reads_and_updates_through_the_tools(works, monkeypatch):
+    script(monkeypatch, tc("sql_describe"),
+           tc("sql_ensure_table", table="contacts", columns=[{"name": "email", "type": "text"}, {"name": "phone", "type": "text"}], key=["email"]),
+           tc("sql_insert", table="contacts", rows=[{"email": "ann@example.com"}], key=["email"]),
+           tc("sql_insert", table="contacts", rows=[{"email": "ann@example.com"}], key=["email"]),
+           tc("sql_update", table="contacts", values={"phone": "555"}, where=[{"column": "email", "value": "ann@example.com"}]),
+           tc("sql_select", table="contacts"), text("done"))
+    job = job_for("sql", "save ann, key email")
+    agent = SQLAgent("sql", 9400)
+    agent.max_steps = 10
+    assert work(agent, job).text == "done"
+    out = [json.loads(b["content"]) for b in tool_results(job)]
+    assert out[0]["tables"] == [] and out[0]["exists"] is False and out[1]["created"] is True
+    assert (out[2]["inserted"], out[3]["inserted"], out[3]["skipped"]) == (1, 0, 1)
+    assert out[4]["changed"] == 1 and out[5]["rows"] == [{"email": "ann@example.com", "phone": "555"}]
+    assert sqlite3.connect(works).execute("SELECT email, phone FROM contacts").fetchall() == [("ann@example.com", "555")]
 
 
-def test_a_tool_the_skill_does_not_allow_cannot_be_called_and_bad_input_is_an_error_the_model_can_recover_from(contacts, monkeypatch):
-    script(monkeypatch, tc("contacts_delete", id=1), tc("contacts_add", email="no name"),
-           tc("contacts_find", where="1=1"), tc("contacts_add", name="Ann"), text("recovered"))
-    job = job_for("update_rows", "x")
-    assert work(SQLAgent("update_rows", 9400), job).text == "recovered"
+def test_a_tool_that_does_not_exist_cannot_be_called_and_bad_input_is_an_error_the_model_can_recover_from(works, monkeypatch):
+    script(monkeypatch, tc("sql_delete", table="t"), tc("sql_query", sql="DROP TABLE t"), tc("sql_insert", table="nope", rows=[{"a": 1}]),
+           tc("sql_select", table="t", where="1=1"), text("recovered"))
+    job = job_for("sql", "x")
+    assert work(SQLAgent("sql", 9400), job).text == "recovered"
     bad = tool_results(job)
-    assert [b.get("is_error") for b in bad] == [True, True, True, None]
-    assert "unknown tool 'contacts_delete'" in bad[0]["content"]
-    assert "missing field 'name'" in bad[1]["content"] and "unknown field 'where'" in bad[2]["content"]
-    assert sqlite3.connect(contacts).execute("SELECT count(*) FROM contacts").fetchone() == (1,)
+    assert [b.get("is_error") for b in bad] == [True, True, True, True]
+    assert "unknown tool 'sql_delete'" in bad[0]["content"] and "unknown tool 'sql_query'" in bad[1]["content"]
+    assert "the table nope does not exist" in bad[2]["content"] and "field 'where' must be array" in bad[3]["content"]
+    assert not works.exists() or sqlite3.connect(works).execute("SELECT count(*) FROM sqlite_master").fetchone() == (0,)
 
 
 # ---------------------------------------------------------------- real processes
 
-def test_a_sql_agent_process_reads_and_writes_the_database(tmp_path, monkeypatch):
+def test_a_sql_agent_process_creates_inserts_and_reads(tmp_path, monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path / "works"))
-    r, lines = run_agent("update_rows", 'Add Ann [use: contacts_add {"name": "Ann Lee", "email": "ann@example.com"}]',
-                         tmp_path, monkeypatch, runnable=SQLWorker)
-    assert r["state"] == TaskState.TASK_STATE_COMPLETED and "contacts_add returned" in "\n".join(r["artifacts"])
-    assert any(l.startswith("[update_rows] tool contacts_add") for l in lines)
-    r, _ = run_agent("update_rows", 'Find her [use: contacts_find {"search": "ANN"}]', tmp_path, monkeypatch, runnable=SQLWorker)
+    ensure = '[use: sql_ensure_table {"table": "contacts", "columns": [{"name": "email", "type": "text"}, {"name": "name", "type": "text"}], "key": ["email"]}]'
+    r, lines = run_agent("sql", "Make the table " + ensure, tmp_path, monkeypatch, runnable=SQLWorker)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED and "sql_ensure_table returned" in "\n".join(r["artifacts"])
+    assert any(l.startswith("[sql] tool sql_ensure_table") for l in lines)
+    r, _ = run_agent("sql", 'Add Ann [use: sql_insert {"table": "contacts", "rows": [{"email": "ann@example.com", "name": "Ann Lee"}], "key": ["email"]}]',
+                     tmp_path, monkeypatch, runnable=SQLWorker)
+    assert r["state"] == TaskState.TASK_STATE_COMPLETED
+    r, _ = run_agent("sql", 'Find her [use: sql_select {"table": "contacts", "search": "ANN"}]', tmp_path, monkeypatch, runnable=SQLWorker)
     assert r["state"] == TaskState.TASK_STATE_COMPLETED and "ann@example.com" in "\n".join(r["artifacts"])
-    db = sqlite3.connect(tmp_path / "works" / "contacts.db")
+    db = sqlite3.connect(tmp_path / "works" / "testdb.db")
     assert db.execute("SELECT name, email FROM contacts").fetchall() == [("Ann Lee", "ann@example.com")]
     db.close()

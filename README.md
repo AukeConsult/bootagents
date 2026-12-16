@@ -35,7 +35,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
         sql_agent.py    SQLAgent(LLMAgent): base class of sql agents (tools generated from the tables a skill describes)
         web_agent.py    WebAgent(LLMAgent): base class of web agents (read-only tools to read pages and search)
     web.py          The locked-down fetcher (public addresses only, site list, robots.txt), the page parser and the web tools
-    sql.py          Table descriptions (the `## Tables` section of a skill) and the parameterised SQLite tools built from them
+    sql.py          The general SQL interface (`SqlInterface`, `SQLite`) and the five typed tools built over it
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
@@ -70,7 +70,8 @@ every parent to the human, and the answer travels back down. If a sub-agent fail
 failure reaches the caller as a `FAILED` task.
 
 **Limits** (in `functions/task.py`): at most 4 sub-agents per agent, a depth of 2 below the root, and 12 sub-agents
-for the whole request (each agent hands a share of its budget to its children). A sub-agent whose parent stops
+for the whole request (each agent hands a share of its budget only to children that can start agents themselves, a loop agent
+or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose parent stops
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
 
@@ -122,43 +123,39 @@ bootagents-send 9400 "Write a haiku about autumn in which no word has more than 
 Offline, the LLM checker never says done, so `refine` runs its three rounds and fails (that is the stand-in, not a bug);
 with a key, or with a plain checker such as `json_check`, it ends as soon as the check passes.
 
-### Reading and writing a SQL database from table descriptions
+### A general SQL interface (the `sql` role)
 
-A `sql` role describes its tables in a `## Tables` section of its skill file, and the agent gets one tool per table and
-operation from that description. Instead of `database` a skill can name a `connection` credential (see [Minimum requirements per
-agent type](#minimum-requirements-per-agent-type)). The built-in sql roles are three, over the same `contacts` table in
-`contacts.db`, and each has only the tools its name says: `read_rows` (`find`), `update_rows` (`find`, `add`, `update`) and
-`delete_rows` (`find`, `delete`; `find` is there because a row is picked by its key). `update_rows` is the example
-(`src/skills/update_rows.md`):
+The `sql` role is a general interface to one SQLite database. You give it an instruction in words (or a SQL statement) and it
+reads, inserts and updates rows; it cannot delete rows or drop tables. The built-in role uses the ad hoc test database
+`testdb.db` in the work area (`works/testdb.db`, created on first use). Its skill only names the database (`src/skills/sql.md`):
 
 ```
 kind: sql
-database: contacts.db            # a SQLite file name; the file lives in the work area (works/) and is created if missing
-...
-## Tables
-
-### contacts
-People we know. One row per person.        <- the table's description
-Allow: find, add, update                   <- what the agent may do: find, add, update, delete (default: find only)
-
-- id (integer, key): the number of the contact        <- name (type, flags): description
-- name (text, required): the person's full name          types: text, integer, number; flags: required, key
-- email (text): email address
+database: testdb.db      # a SQLite file name in the work area (works/), created if missing; or `connection: <credential name>`
 ```
 
-The section is also part of the model's instructions, so the descriptions tell it what each table and column means. Each
-table must name its **key field**, the column flagged `key` (text or integer) that `update` and `delete` select a row by, so
-every sql skill's instructions give a table name, its fields and its key field (a skill without a key is refused; an integer key
-that is left out of an `add` is numbered by the database). From the example the model is offered `contacts_find` (match column values, `search` for
-text, `limit`), `contacts_add`, `contacts_update` and, only if allowed, `contacts_delete`.
+A sql skill can also name `table: contacts, orders` (optional): the role then works only on those tables, every tool refuses another one and
+`sql_describe` lists just them (it may still create them if they are missing); without it the role may use any table of the database.
+A skill can name `connection` instead of `database`: the NAME of a credential holding `sqlite:///<file>` (see [Minimum
+requirements per agent type](#minimum-requirements-per-agent-type)). A role of your own with another `database` is a second interface.
 
-**The model never writes SQL.** It fills in the typed fields of those tools. Table and column names come only from the
-description (lower case letters, digits, underscores; quoted), every value is a bound parameter, the input is checked
-against the schema before anything runs (an unknown field, a wrong type, a missing required field is an error the model sees
-and can fix), and an operation the skill does not allow has no tool, so it cannot be called. Writes are opt-in: without an
-`Allow:` line a table can only be read. A missing table is created; an existing one is used as it is, but the agent refuses to
-work if it lacks a described column. Databases other than SQLite are not supported. To test it offline, a task can call a tool:
-`bootagents-send 9400 'Add Ann [use: contacts_add {"name": "Ann Lee"}]'` after `python -m bootagents.worker update_rows 9400`.
+**The model never writes SQL.** It turns the instruction into calls of five typed tools and the code builds the SQL:
+
+| tool | does |
+|---|---|
+| `sql_describe` | the tables with their columns, keys and row counts |
+| `sql_ensure_table` | checks first whether the table exists and creates it only when it is missing; an existing table is kept as it is (missing columns are added, a column of another type is reported, nothing is dropped) |
+| `sql_select` | reads rows: conditions (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `is_null`, `not_null`, all must hold), a text `search`, `order_by`, `limit` (default 20, at most 100) |
+| `sql_insert` | adds up to 100 rows. When the instruction names a **key** (columns that identify a row), each row is looked up first and one that already exists is not added twice: `on_exists` is `skip` (default), `update` or `error` |
+| `sql_update` | changes columns of the rows a required `where` selects (at most 100 rows) |
+
+A table must exist before rows go into it, and every change is one transaction (a batch with a bad row is rolled back whole).
+Names are checked (lower case letters, digits, underscores) and quoted, every value is a bound parameter and is checked against
+the column's type, and the input is validated against each tool's schema before anything runs, so an unknown field or a wrong
+type is an error the model sees and can fix. There is no tool that takes SQL, and none that deletes. A skillset that denies
+`sql_insert` and `sql_update` makes the role read only. Only SQLite is supported. To try it offline, a task can call a tool:
+`bootagents-send sql 'Make the table [use: sql_ensure_table {"table": "notes", "columns": [{"name": "text", "type": "text"}]}]'`.
+In code, `functions.sql.SQLite(path)` is the same interface without a model (`SqlInterface` is the abstract class).
 
 A runnable can be an agent of a given type directly, without the `Worker` factory: `bootagents.lead` is a loop agent,
 and `bootagents.dummy` is a plain agent (`Dummy(PlainAgent)`) that you can start on its own and send a task to:
@@ -207,11 +204,33 @@ failure message for a failed task) as `{"input", "output", "total", "calls", "by
   Markdown export has a `### Tokens` section, and `bootagents-send` and `bootagents-demo` print it after the answer.
 - Not counted: the context agent's summaries (they are separate tasks, written by the page) and the question to the human.
 
+#### Spending fewer tokens
+
+Input is most of the bill: every step of an agent's tool loop sends the system prompt, the tools and the whole conversation again.
+Four things keep that down (`TODO.md` section 4 has the next one, a cheaper model for simple roles):
+
+- **Where it went.** Every live model call writes one log line: `model call: in 4,210, 3,800 cached, out 120, 2.1 s (input by part, about:
+  system 3,800, tools 900, history 100, tool results 1,500)`. The parts are estimates (four characters a token); the totals are the API's,
+  and the seconds are how long the API took to answer.
+- **Prompt cache.** The system prompt and the end of the conversation carry a cache mark (`llm.cached_view`), so a later step pays a tenth
+  for what it repeats and full price only for what was added. The ledger keeps `cache_read` and `cache_write` (both are part of `input`),
+  and the line under a result says how much was read from the cache. The cache expires after a few minutes without a call. Switch it off
+  with `BOOTAGENTS_PROMPT_CACHE=0` in `.env`.
+- **Old tool results shrink, but rarely.** `functions.history.shrink` keeps the newest three tool results whole; an older one over 1,200
+  characters (a web page, a table) becomes its first 500 characters plus a note of how much was dropped, and the model can call the tool
+  again. It only happens when at least 40,000 characters would go (a history that has grown very long), all at once: changing text the
+  cache has stored makes everything after it be written again, so shrinking at every step defeated the cache (the first live run showed
+  it: almost nothing read from the cache). Until then the cache pays a tenth for the old results. The answers of sub-agents, the human's
+  answers and errors are never shrunk.
+- **Sub-agent results are capped.** What a sub-agent returns to the lead goes into the lead's conversation up to 4,000 characters each,
+  then a note says how much was left out (`loop_agent.MAX_CHILD_RESULT`). The sub-agent's own result is not changed anywhere else.
+
 ### Reading web pages and searching the web
 
 A `web` role reads web pages (text, links, tables) and, if its skill names a search provider, searches the web. The agent
 only reads; it cannot log in, submit forms or run JavaScript. `web_reader` (reads pages at given addresses) and
-`web_researcher` (searches, reads, answers with sources) are the examples. The role says what it may do:
+`web_researcher` (reads the pages it is pointed to, follows links and compares sources) are the examples; no built-in role searches the
+web yet (a role per search engine is on `TODO.md`), but any role of yours may name `search: brave`. The role says what it may do:
 
 ```
 kind: web
@@ -412,6 +431,12 @@ stand-in. The file can also set `BOOTAGENTS_WORKS` (where the page's session is 
 `A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
 apply to agents started afterwards, so restart the server after editing it.
 
+**`BOOTAGENTS_WEB_CONTACT`** (optional) is what the web roles tell the sites they read about who runs them: a page address or an email, no
+brackets, at most 120 characters. Some sites, Wikipedia for one, answer `403 Please respect our robot policy` to a client that gives no
+contact (checked: the same request with a contact in the User-Agent is answered with the page). Nothing is sent unless you set it, and
+it is only ever sent as part of the User-Agent of web requests. A site that asks the visitor to prove they are not a robot (Michelin
+Guide, Visit Oslo, anything behind a "Just a moment..." page) cannot be read by these roles at all, and they do not try to get round it.
+
 **`BOOTAGENTS_SERVICE_ID`** names the service this stack runs for (letters, digits and `. _ : @ / -`, at most 64
 characters; anything else is ignored). It follows a task through every message between the agents: the task going down
 (also to each sub-agent, and the human's answers), and the log lines, questions, result and failure coming back all carry
@@ -423,6 +448,16 @@ stores it under a top-level `settings` tag (see [The session](#the-session)).
 
 ```powershell
 bootagents-server
+```
+
+While you are changing the code, start it with `--reload`: it watches the `.py` and `.md` files under `src/` (`bootagents`, `functions`,
+`handlers`, `skills`) and, a moment after you save, stops everything it started and starts it again on the same ports. A start that fails
+(a syntax error, say) or a process that dies is reported and the server starts again on the next save. A running task is lost on a restart
+(the session file keeps what had happened). Changes to the page itself (`src/webui`) need no restart, only a reload of the browser tab, and
+your own skills (`works/skills`) are picked up without one. It is for development, not for the packaged exe.
+
+```powershell
+bootagents-server --reload
 ```
 
 By default the agents use the offline stand-in. To use real Claude, put the key and model in a `.env` file (see
@@ -596,7 +631,7 @@ page marks it:
 | llm, loop | nothing more (`tools` and `credentials` are optional; the tools must exist) |
 | repeat | `worker` and `check`: roles that exist and are not repeat roles |
 | web | `sites` (`*` or domains); `search` and `max_requests` are optional |
-| sql | exactly one of `database` (a SQLite file in the work area) or `connection` (see below), and a `## Tables` section with at least one table |
+| sql | exactly one of `database` (a SQLite file in the work area) or `connection` (see below) |
 
 A skill that lacks them is refused with **all** the missing pieces in one message. A `sql` skill does not carry a connection
 string, which has a password in it: `connection: orders_db` names a credential, and the string `sqlite:///orders.sqlite` (a relative
@@ -671,9 +706,10 @@ A skillset that does not parse fails the task; it never means "everything". To a
 #### The Skillsets pages: suggest, edit, run, saved list
 
 The pages are grouped in four menu sections (Work, Skillsets, Roles, System) with the pages of a section as tabs. **Skillsets** (`/skillsets`) is the
-clean working page: *1. Suggest* (draft from a description), *2. Edit* (`?name=<skillset>` opens a saved one) and *3. Use*, a link to **Sessions**
-(`/sessions`), where you start a session under a skillset or open a saved session to go on in it (refused while a task of the current session
-is running); tasks are then sent from the **Tasks** page, which has the skillset select, the session id and a live status of the agents; **Saved skillsets** (`/saved-skillsets`) lists the skillsets there are, with a filter, links to edit or run each and the downloads;
+clean working page: *1. Suggest* (draft from a description), *2. Edit* (`?name=<skillset>` opens a saved one) and *3. Use*, a link to the **Tasks** page
+with the skillset picked. The Tasks page has the session on top (its id, the skillset it stores, **new session**), the send form, the live status of
+the agents and the tasks; **Sessions** (`/sessions`) lists the saved sessions to open and go on in (refused while a task of the current session
+is running). Clicking a role name in a log line or the agent list shows that role's rules; "view session" shows the session as Markdown or JSON, to copy or download. The monitor goes on in the session that was last open (with its skillset) when it is restarted; **Saved skillsets** (`/saved-skillsets`) lists the skillsets there are, with a filter, links to edit or run each and the downloads;
 **Run** (`/run?id=<task id>`, without an id the newest run of the session) is where a run opens: live log, an agent's question to answer,
 the result and its tokens, and the session's `.md`/`.json`.
 
@@ -697,6 +733,28 @@ the result and its tokens, and the session's `.md`/`.json`.
   hand-made file; the page puts it in the form, unsaved, with what it can change and what to check. The description and the catalog of
   roles go to the model, never a secret value; without an API key a rule-based stand-in drafts from the words of the description.
 
+#### Roles in a skillset
+
+A skillset can **define roles of its own**: complete skills (any kind) kept inside its file, for sessions that run under it, with no
+file in `works/skills/` first. On the Skillsets page tick a role in "Roles that may run" and press its **embed** button: the role is
+copied into the skillset under a new name (`custom_<role>`; a role cannot take the name of another, and the original is no longer ticked),
+and the copy is edited right there in "Roles in this skillset" (name, description, kind, input and output, tools, database, sites,
+instructions, ...). In the JSON file they are `"skills": [{"fields": {...}, "instructions": "..."}]`; in the Markdown form each is a
+`=== skill ===` line followed by an ordinary skill document, after the planner text. A role a skillset defines is **allowed by it**
+(the `roles:` list narrows the other roles; `deny_roles` still refuses it), is spawnable by the planner like any role, and is not
+a top-level target of the Tasks form (those are running processes).
+
+They are checked like the files of `works/skills/` and bring no code: only a runnable some built-in role uses, registered tools and
+handlers, a name no other role has (not a built-in, not one of your skills, not ending in `_<digits>`), at most 10 roles of at most 8,000
+characters of instructions. A repeat role's worker and checker may be catalog roles or roles of the same skillset. A skillset whose
+roles are not valid cannot be saved, and a task under one that no longer defines a role it names fails instead of running without it.
+
+**Definitions never travel in a message** (messages on 127.0.0.1 are unauthenticated: a sender could otherwise invent a role with
+`sites: *`). A task carries the policy with `embedded_names` only; the top-level agent reads the definitions from the skillset's file at
+intake and holds them for that task (`skills.use_embedded`, a per-task view like the vault's), and each sub-agent is handed, by its
+parent, only the ones it can need (its own; a loop role gets all of them) as one more line on its stdin (`--skills-stdin`, after the credentials) before it builds its agent. A session's snapshot keeps a
+hash of each role, so a later edit shows. A role can only use credentials a catalog role already declares (the root holds those).
+
 #### Secrets in a skillset
 
 A skillset can hold the values of the credentials its roles need, so one document says what a session may use *and* gives it the
@@ -718,7 +776,7 @@ reads the file. The file is read again for every task, so a changed value applie
 
 Saving says what happened, without ever showing a value: the secrets added, changed and removed, the ones stored but unused (no
 allowed role needs them, or the skillset does not hand them down) and, for every credential the roles need, where its value comes
-from or what a missing one costs ("`web_researcher`: a tool that needs it will fail"). Like every endpoint of the page, saving
+from or what a missing one costs ("`brave_searcher`: a tool that needs it will fail"). Like every endpoint of the page, saving
 works only from the page itself (`local_only`).
 
 ### Agent interfaces
@@ -748,3 +806,6 @@ the compact version of the same catalog.
 ```powershell
 pytest
 ```
+
+These check the code, offline. How well the AI does each role's job is measured by the eval rig, run by hand with the real
+model (`python -m evals`): see [EVALUATION.md](EVALUATION.md) for the plan and [evals/README.md](evals/README.md) for the commands.

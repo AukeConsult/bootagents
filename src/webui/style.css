@@ -125,6 +125,13 @@ form.f label.row > .chks { grid-column: 2; }
 .chks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 10px; margin: 2px 0 6px 162px; max-height: 190px; overflow: auto; }
 .chks.off { opacity: .45; }
 label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+label.chk .embedbtn { display: none; margin-left: auto; font-size: 11px; padding: 0 6px; }
+label.chk input:checked ~ .embedbtn { display: inline-block; }
+.ownbox { margin: 8px 0; }
+.owncard { border: 1px solid #d8d8d8; border-radius: 6px; padding: 4px 10px; margin: 6px 0; background: #fff; }
+.owncard summary { cursor: pointer; font-weight: 600; }
+.ownbody { padding: 6px 0 4px; }
+.ownbody textarea { width: 100%; box-sizing: border-box; }
 form.f .nums { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
 form.f .nums label.row { grid-template-columns: 110px 1fr; }
 .btns { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
@@ -141,15 +148,25 @@ details.about summary { cursor: pointer; color: #555; }
 .runbox textarea { width: 100%; box-sizing: border-box; margin-top: 6px; }
 .runhead { display: flex; align-items: center; gap: 4px; }
 .runhead .grow { flex: 1; }
-.sessline { margin: 4px 0 2px; }
 #astatus { padding: 8px 12px; }
 .arow { display: flex; align-items: baseline; gap: 8px; padding: 2px 0; font-size: 14px; }
 .arow .d { align-self: center; flex: none; }
 .arow .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #666; }
-.arow.busy .what { color: #111; }
+.arow.working .what { color: #111; }
 .arow .what.r { color: #b36b00; }
 .arow .cnt { white-space: nowrap; }
 #submenu { display: flex; gap: 6px; padding: 6px 16px; background: #fff; border-bottom: 1px solid #e3e3e3; }
 #submenu a { color: #555; text-decoration: none; font-size: 14px; padding: 3px 12px; border-radius: 14px; }
 #submenu a:hover { background: #f0f0f0; }
 #submenu a.current { background: #e6f6f1; color: #0b5a49; font-weight: 600; }
+a.rolelink { color: #0b5a49; text-decoration: underline dotted; cursor: pointer; }
+a.rolelink:hover { text-decoration: underline; }
+dialog.roledlg { width: min(760px, 92vw); max-height: 86vh; overflow: auto; border: 1px solid #ccc; border-radius: 8px; padding: 16px 20px; }
+dialog.roledlg::backdrop { background: rgba(0, 0, 0, .35); }
+dialog.roledlg h3 { margin-top: 0; }
+table.roledef { border-collapse: collapse; margin: 8px 0 12px; font-size: 13px; }
+table.roledef th { text-align: left; vertical-align: top; padding: 2px 14px 2px 0; color: #666; font-weight: 600; white-space: nowrap; }
+table.roledef td { padding: 2px 0; }
+pre.rules { white-space: pre-wrap; background: #f6f6f6; border-radius: 6px; padding: 10px; font-size: 13px; max-height: 40vh; overflow: auto; }
+dialog.sessiondlg { width: min(900px, 94vw); }
+pre.sessiontext { max-height: 62vh; min-height: 120px; }

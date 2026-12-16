@@ -9,14 +9,25 @@
 <nav id="menu"></nav>
 <div id="mode"></div>
 
+<h1>Session</h1>
+<div class="c wide docbox">
+  <div class="sendrow">
+    <label><small>session id</small> <input id="dname" size="34" aria-label="session id (its name)"></label>
+    <label title="the rules for the agents of this session: roles, tools, credentials, limits. It is stored on the session."><small>skillset</small> <select id="dskill" aria-label="skillset of the session"></select></label>
+    <button id="dnew" type="button">new session</button>
+    <button id="dview" type="button" title="read the session as Markdown or JSON, copy it or download it">view session</button>
+  </div>
+  <div><small id="skhint"></small></div>
+  <div><small id="dfile"></small> <span id="dmsg" class="e"></span></div>
+  <div><small id="dctx"></small></div>
+</div>
+
 <h1>Send a task</h1>
 <form id="sendform" class="c wide">
   <div class="sendrow">
     <label><small>to</small> <select id="who" aria-label="the agent that gets the task"></select></label>
-    <label title="the rules for the agents of this task: roles, tools, credentials, limits"><small>skillset</small> <select id="dskill" aria-label="skillset of the session"></select></label>
     <small id="hint"></small>
   </div>
-  <div class="sessline"><small id="sessline"></small></div>
   <textarea id="txt" rows="3" placeholder="What should the agent do?"></textarea>
   <div class="sendrow">
     <button>Send</button>
@@ -29,13 +40,7 @@
 <h1>Agents</h1>
 <div class="c wide" id="astatus"></div>
 
-<h1>Session</h1>
-<div class="c wide docbox">
-  <input id="dname" size="34" aria-label="session name"> <button id="dnew" type="button">new session</button>
-  <small>download <a href="api/session.md">.md</a> · <a href="api/session.json">.json</a></small>
-  <div><small id="dfile"></small> <span id="dmsg" class="e"></span></div>
-  <div><small id="dctx"></small></div>
-</div>
+<h1>Tasks in this session</h1>
 <small id="dempty">Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
 <div class="g" id="doc"></div>
 

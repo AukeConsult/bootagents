@@ -14,7 +14,7 @@ Nothing here imports `bootagents`."""
 import re
 
 import skills
-from functions import llm, skillset, task as task_contract
+from functions import llm, skillset, sql, task as task_contract
 
 ROLE = llm.DESIGNER                          # the role whose instructions (src/skills/skillset_designer.md) tell the model how to design
 TOOL = "propose_skillset"
@@ -30,8 +30,8 @@ STOP = set("the and for with that this from into only should must will can are u
 # ---------------------------------------------------------------- what the model is told
 
 def can_change(role: dict) -> list[str]:
-    """What a role can change, from its description: the operations of its tables (sql), or the tools that write."""
-    out = [f"{t['name']} ({', '.join(op for op in t['allow'] if op != 'find')})" for t in role.get("tables", []) if set(t["allow"]) - {"find"}]
+    """What a role can change, from its description: the tools of a sql role that write, or the tools that write."""
+    out = [f"database ({', '.join(sql.WRITE_TOOLS)})"] if role.get("kind") == "sql" else []
     out += [t["name"] for t in role.get("tools", []) if WRITES.search(t["name"])]
     if role.get("handler") and WRITES.search(role["handler"].split(":")[-1]):
         out.append(role["handler"].split(":")[-1])

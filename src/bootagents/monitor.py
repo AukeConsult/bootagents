@@ -8,7 +8,7 @@ CORS preflight, which this server never grants). A task can only be sent to a re
 
 The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
 all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/session(.md|.json),
-/api/session/name, /api/session/new, /api/session/open, /api/session/skillset and /api/sessions, and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
+/api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/sessions and /api/sessions/<name>/md|json, and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
 import asyncio, httpx, time, uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, Response
@@ -190,7 +190,7 @@ async def get_skillset(request):
     except LookupError as e: return error(str(e), 404)
     except ValueError as e: return error(str(e), 400)
     # the file text shown (both forms) has the secrets' names, never their values
-    return JSONResponse({**sk.to_dict(), "builtin": name in skillset.builtin(), "file": skillset.dump(sk, mask=True),
+    return JSONResponse({**sk.to_dict(), "skills": list(sk.embedded), "builtin": name in skillset.builtin(), "file": skillset.dump(sk, mask=True),
                          "json": skillset.dump_json(sk, mask=True), "md": skillset.dump(sk, mask=True),
                          "warnings": skillset.warnings(sk), "status": skillset.credential_status(sk)},
                         headers={"Cache-Control": "no-store"})
@@ -203,9 +203,10 @@ def skillset_from_body(body):
         raise ValueError("a skillset is a JSON object")
     body = dict(body)
     incoming = body.pop("secrets", None) or {}
+    body.pop("embedded_names", None)                              # the names come from the roles in `skills`
     if not (isinstance(incoming, dict) and all(vault.valid_name(k) and (v is None or isinstance(v, str)) for k, v in incoming.items())):
         raise ValueError('secrets is {"credential name": "value", or null to remove it}')
-    sk = skillset.from_dict(body)
+    sk = skillset.from_dict(body, files=True)                       # (the form may define roles: a message may not)
     try: old = skillset.get(sk.name).secrets
     except (LookupError, ValueError): old = {}                   # a new skillset, or a file that does not parse: nothing to keep
     merged = dict(old)
@@ -262,6 +263,7 @@ async def import_skillset(request):
     except ValueError as e: return error(str(e), 400)
     d = sk.to_dict()
     d.pop("secret_names", None)
+    d["skills"] = list(sk.embedded)
     return JSONResponse({"skillset": d, "format": "json" if text.lstrip("\ufeff \t\r\n").startswith("{") else "md",
                          "secret_names_in_document": sorted(sk.secret_names),
                          "problems": [m for m in (_problem(sk),) if m]}, headers={"Cache-Control": "no-store"})
@@ -432,6 +434,20 @@ async def open_session(request):
     except ValueError as e: return error(str(e), 400)
     return JSONResponse({"name": RUNS.session.name})
 
+def saved_session(request):
+    """The saved session named in the path as a read-only Session, or the error answer."""
+    try: return RUNS.session.view(request.path_params["name"]), None
+    except LookupError: return None, error("there is no saved session with that name", 404)
+    except ValueError as e: return None, error(str(e), 400)
+
+async def saved_session_markdown(request):
+    s, err = saved_session(request)
+    return err or named_download(s.markdown(), "text/markdown", f"{s.name}.md", "download" in request.query_params)
+
+async def saved_session_json(request):
+    s, err = saved_session(request)
+    return err or named_download(json.dumps(s.to_json(), indent=2, ensure_ascii=False), "application/json", f"{s.name}.json", "download" in request.query_params)
+
 async def set_session_skillset(request):
     """Choose the skillset of a session that has no task yet."""
     body = await body_of(request)
@@ -447,7 +463,7 @@ async def set_session_skillset(request):
 # served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
 # the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
 PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "skills.js", "skillsets.js", "style.css", "workers.js")
+STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "skills.js", "skillsets.js", "style.css", "workers.js")
 MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 WEBUI = Path(webui.__file__).parent
 PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
@@ -496,12 +512,15 @@ app = Starlette(routes=[
     Route("/api/session/skillset", local_only(set_session_skillset, write=True), methods=["POST"]),
     Route("/api/session/open", local_only(open_session, write=True), methods=["POST"]),
     Route("/api/sessions", local_only(list_sessions)),
+    Route("/api/sessions/{name}/md", local_only(saved_session_markdown)),
+    Route("/api/sessions/{name}/json", local_only(saved_session_json)),
 ])
 
 class Monitor(Runnable):
     port = PORT
 
     def run(self):
+        RUNS.session.restore_latest()                                 # go on in the session that was last open, with its skillset
         sock = self.listen()                                          # PORT if it is free, else whatever the OS gives
         HOSTS.clear()
         HOSTS.update({f"127.0.0.1:{self.port}", f"localhost:{self.port}"})   # the Host header must be this page's real address

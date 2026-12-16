@@ -129,4 +129,48 @@ def test_the_menu_groups_the_pages_in_sections():
     for needle in ("SECTIONS", "'Work'", "'Skillsets'", "'Roles'", "'System'", "'sessions'", "'saved-skillsets'", "submenu"):
         assert needle in menu
     html, js = page.get("/sessions").text, page.get("/static/sessions.js").text
-    assert 'id="sessionlist"' in html and 'id="newsession"' in html and "openSession" in js and "skillset" in js
+    assert 'id="sessionlist"' in html and 'id="newsession"' not in html and "openSession" in js    # a new session is started on the Tasks page
+    tasks = page.get("/").text
+    assert 'id="dnew"' in tasks and 'id="dskill"' in tasks and tasks.index('id="dname"') < tasks.index('id="sendform"')    # the session is on top
+    assert "?skillset=" in page.get("/static/skillsets.js").text and "?skillset=" in page.get("/static/saved.js").text
+    role = page.get("/static/roleview.js").text
+    assert "rolelink" in role and "getSkillTemplate" in role and "roleview.js" in page.get("/static/session.js").text
+
+
+def test_a_new_session_keeps_its_skillset_across_a_restart_and_the_latest_session_is_restored(tmp_path):
+    from functions import skillset
+    store = tmp_path / "sessions"
+    skillset.save(skillset.Skillset(name="narrow", roles=frozenset({"critic"})))
+    made(store, "older")
+    s = Session(store, "x")
+    s.new("fresh", "narrow")                                                       # nothing sent yet
+    assert (store / "fresh.json").is_file() and s.rules().name == "narrow"
+    restarted = Session(store)                                                     # the monitor starts again
+    assert restarted.restore_latest() == "fresh" and restarted.rules().name == "narrow" and restarted.steps == []
+    assert [r["name"] for r in restarted.listing()] == ["fresh", "older"]           # (an empty session that is not current is not listed)
+    s.new("elsewhere")
+    assert "fresh" not in [r["name"] for r in Session(store, "other").listing() if r["tasks"] == 0 and not r["current"]]
+
+
+def test_restoring_passes_over_files_that_cannot_be_opened_and_starts_fresh_when_there_is_nothing(tmp_path):
+    store = tmp_path / "sessions"
+    assert Session(store).restore_latest() is None
+    made(store, "good")
+    (store / "zzz.json").write_text("{nope", encoding="utf-8")
+    import os
+    os.utime(store / "zzz.json", None)                                              # the broken one is the newest
+    s = Session(store)
+    assert s.restore_latest() == "good" and s.name == "good"
+
+
+def test_a_saved_session_can_be_read_and_downloaded_without_opening_it(client, tmp_path):
+    made(tmp_path / "sessions", "saved", tasks=1)
+    current = client.get("/api/session").json()["name"]
+    md = client.get("/api/sessions/saved/md")
+    assert md.status_code == 200 and "# saved" in md.text and "task 0 of saved" in md.text and "content-disposition" not in md.headers
+    js = client.get("/api/sessions/saved/json?download=1")
+    assert js.json()["name"] == "saved" and "saved.json" in js.headers["content-disposition"]
+    assert client.get("/api/session").json()["name"] == current                     # the current session is untouched
+    assert client.get("/api/sessions/nothing/md").status_code == 404 and client.get("/api/sessions/..%2Fx/json").status_code in (400, 404)
+    with TestClient(monitor.app, base_url="http://evil.example:9000") as c:
+        assert c.get("/api/sessions/saved/md").status_code == 403

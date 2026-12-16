@@ -177,7 +177,7 @@ def test_the_skillset_pages_are_split_into_editor_saved_list_and_run():
     page = TestClient(monitor.app, base_url=LOCAL)
     html, js = page.get("/skillsets").text, page.get("/static/skillsets.js").text
     assert 'id="skdraftbody"' in html and 'id="skform"' in html and 'id="skuse"' in html and 'id="sklist"' not in html      # a clean page: suggest, edit, use
-    for needle in ("Apply to form", "Import a file", "Suggest a skillset", "'json'", "'md'", "sessions?skillset="):
+    for needle in ("Apply to form", "Import a file", "Suggest a skillset", "'json'", "'md'", "?skillset="):
         assert needle in js
     saved = page.get("/saved-skillsets").text
     assert 'id="sklist"' in saved and 'id="savedskillsets"' in saved and "Download all" in page.get("/static/saved.js").text
@@ -205,7 +205,7 @@ def drafted(description="Look things up and report"):
     return asyncio.run(draft.draft(description))
 
 
-def test_the_model_is_given_every_role_and_what_it_can_change_and_picks_from_names_that_exist(monkeypatch):
+def test_the_model_is_given_every_role_and_what_it_can_change_and_picks_from_names_that_exist(monkeypatch, brave_role):
     vault.hold({"demo_token": CANARY})
     seen = ask_model(monkeypatch, {"name": "n", "description": "d", "roles": ["critic"], "text": "t", "explanation": "e"})
     drafted("Keep a contact list")
@@ -213,23 +213,23 @@ def test_the_model_is_given_every_role_and_what_it_can_change_and_picks_from_nam
     assert call["role"] == "skillset_designer" and call["max_tokens"] >= 2000
     spawnable = [s.name for s in skills.load().values() if s.spawnable]
     assert all(f"- {n} (" in call["prompt"] for n in spawnable) and "- lead (" not in call["prompt"]            # the roles a sub-agent may be
-    assert "update_rows" in call["prompt"] and "can change data: contacts (add, update)" in call["prompt"] and "read only" in call["prompt"]
+    assert "- sql (" in call["prompt"] and "can change data: database (sql_ensure_table, sql_insert, sql_update)" in call["prompt"] and "read only" in call["prompt"]
     assert "reads the web" in call["prompt"] and "credentials: brave_api_key" in call["prompt"] and "Keep a contact list" in call["prompt"]
     props = call["tools"][0]["input_schema"]["properties"]
     assert call["tools"][0]["name"] == "propose_skillset" and sorted(props["roles"]["items"]["enum"]) == sorted(spawnable)
     assert set(props["tools"]["items"]["enum"]) == set(ss.known_tools()) and CANARY not in json.dumps(call, default=str)
 
 
-def test_what_the_model_proposes_is_cleaned_before_the_person_sees_it(monkeypatch):
+def test_what_the_model_proposes_is_cleaned_before_the_person_sees_it(monkeypatch, brave_role):
     ss.save(ss.Skillset(name="research"))
     ask_model(monkeypatch, {"name": "research", "description": "Looks things up", "text": "Cite sources.", "explanation": "because",
-                            "roles": ["web_reader", "web_researcher", "made_up_role", "critic"], "deny_roles": ["update_rows", "ghost"],
+                            "roles": ["web_reader", "web_researcher", "made_up_role", "critic"], "deny_roles": ["sql", "ghost"],
                             "tools": ["web_fetch", "invented_tool"], "credentials": ["brave_api_key", "root_password"],
                             "max_depth": 99, "max_agents": 0, "max_tokens": 5, "max_children": True})
     r = drafted()
     sk = r["skillset"]
     assert sk["name"] == "research-2"                                                                         # a name nobody has
-    assert sk["roles"] == ["critic", "web_reader", "web_researcher"] and sk["deny_roles"] == ["update_rows"]
+    assert sk["roles"] == ["critic", "web_reader", "web_researcher"] and sk["deny_roles"] == ["sql"]
     assert sk["tools"] == ["web_fetch"] and sk["credentials"] == ["brave_api_key"]
     from functions import task as contract
     assert (sk["max_depth"], sk["max_agents"], sk["max_tokens"], sk["max_children"]) == (contract.MAX_DEPTH, 1, 1000, None)
@@ -241,20 +241,20 @@ def test_what_the_model_proposes_is_cleaned_before_the_person_sees_it(monkeypatc
 
 
 def test_the_draft_says_what_the_allowed_roles_can_change(monkeypatch):
-    ask_model(monkeypatch, {"name": "n", "description": "d", "roles": ["update_rows", "read_rows"], "text": "t", "explanation": "e"})
+    ask_model(monkeypatch, {"name": "n", "description": "d", "roles": ["sql", "critic"], "text": "t", "explanation": "e"})
     r = drafted()
-    assert any(w.startswith("update_rows can change data: contacts (add, update)") for w in r["warnings"]) and not any(w.startswith("read_rows") for w in r["warnings"])
+    assert any(w.startswith("sql can change data: database (sql_ensure_table, sql_insert, sql_update)") for w in r["warnings"]) and not any(w.startswith("critic") for w in r["warnings"])
 
 
 def test_without_a_model_a_stand_in_drafts_from_the_words_and_honours_read_only(monkeypatch):
     ask_model(monkeypatch, None, live=False)
     r = drafted("A read only assistant that looks up contacts and never changes anything")
     sk = r["skillset"]
-    assert r["source"] == "offline" and "generalist" in sk["roles"] and "update_rows" not in sk["roles"] and "delete_rows" not in sk["roles"]
+    assert r["source"] == "offline" and "generalist" in sk["roles"] and "sql" not in sk["roles"]
     assert sk["deny_tools"] and all(draft.WRITES.search(t) for t in sk["deny_tools"]) and r["problems"] == []
     assert "read only" in sk["text"].lower() and "offline stand-in" in r["explanation"]
-    editing = drafted("Add and update contacts in the contact list")["skillset"]
-    assert "update_rows" in editing["roles"] and editing["deny_tools"] == []
+    editing = drafted("Insert and update rows in the database")["skillset"]
+    assert "sql" in editing["roles"] and editing["deny_tools"] == []
 
 
 def test_a_live_model_that_does_not_propose_anything_is_an_error_not_a_guess(monkeypatch):
@@ -271,9 +271,9 @@ def test_a_description_that_is_empty_or_too_long_is_refused(monkeypatch):
 
 
 def test_the_draft_route_gives_a_proposal_and_saves_nothing(client, monkeypatch, tmp_path):
-    ask_model(monkeypatch, {"name": "lookup", "description": "d", "roles": ["read_rows"], "text": "Read only.", "explanation": "because"})
+    ask_model(monkeypatch, {"name": "lookup", "description": "d", "roles": ["critic"], "text": "Read only.", "explanation": "because"})
     r = client.post("/api/skillset-draft", json={"description": "look up contacts"})
-    assert r.status_code == 200 and r.json()["skillset"]["roles"] == ["read_rows"] and r.json()["explanation"] == "because"
+    assert r.status_code == 200 and r.json()["skillset"]["roles"] == ["critic"] and r.json()["explanation"] == "because"
     assert not (tmp_path / "works" / "skillsets").exists() and r.headers["cache-control"] == "no-store"
     assert client.post("/api/skillset-draft", json={"description": ""}).status_code == 400
     assert client.post("/api/skillset-draft", json={}).status_code == 400
@@ -292,3 +292,9 @@ def test_the_designer_role_is_in_the_catalog_but_is_never_a_sub_agent():
     s = skills.get("skillset_designer")
     assert (s.kind, s.spawnable) == ("llm", False) and "skillset_designer" not in skills.spawnable_names()
     assert "least privilege" in s.instructions.lower()
+
+
+def test_a_file_saved_with_a_byte_order_mark_is_read(tmp_path):
+    """Windows PowerShell's Set-Content -Encoding utf8 and some editors start a file with a BOM."""
+    (folder(tmp_path) / "bom.json").write_bytes(b"\xef\xbb\xbf" + ss.dump_json(ss.Skillset(name="bom", description="d")).encode("utf-8"))
+    assert ss.get("bom").description == "d"

@@ -246,9 +246,10 @@ def test_a_new_session_leaves_the_saved_one_and_ignores_results_of_tasks_sent_be
     doc = Session(tmp_path, "first")
     doc.start("old", "lead", "before")
     doc.new("second")
-    assert doc.name == "second" and doc.steps == [] and (tmp_path / "first.json").exists() and not (tmp_path / "second.json").exists()
+    assert doc.name == "second" and doc.steps == [] and (tmp_path / "first.json").exists()
+    assert json.loads((tmp_path / "second.json").read_text())["steps"] == []             # saved at once, empty, so its skillset survives a restart
     doc.log("old", "late line"); doc.finish("old", "late result")                      # its run was still going
-    assert doc.steps == [] and not (tmp_path / "second.json").exists()
+    assert doc.steps == [] and json.loads((tmp_path / "second.json").read_text())["steps"] == []
     assert [s["task_id"] for s in json.loads((tmp_path / "first.json").read_text())["steps"]] == ["old", "old"]
     doc.start("new", "lead", "after")
     assert [s["type"] for s in json.loads((tmp_path / "second.json").read_text())["steps"]] == ["input", "log"]

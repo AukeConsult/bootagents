@@ -9,17 +9,7 @@ from functions.core.loop_agent import LoopAgent
 from functions.runs import Runs
 
 LOCAL = "http://127.0.0.1:9000"
-BODY = """Keeps orders.
-
-## Tables
-
-### orders
-Orders placed.
-Allow: find, add
-
-- ref (text, required, key): reference
-- total (number): amount
-"""
+BODY = "Keeps orders. Describe the table first; create it only when it is missing."
 COMMON = dict(description="d", use_when="u", avoid_when="a", asks_user="never", input="i", output="o")
 ORDERS = dict(name="order_book", runnable="bootagents.sql_worker:SQLWorker", kind="sql", connection="orders_db", **COMMON)
 
@@ -39,7 +29,7 @@ def work_area(tmp_path, monkeypatch):
 def test_every_kind_of_agent_has_its_requirements():
     assert set(req.KINDS) == set(agents.IMPLEMENTATIONS) == set(skills.KINDS)            # a new agent type adds its entry here
     t = req.table()
-    assert t["sql"]["one_of"] == ["database", "connection"] and "## Tables" in t["sql"]["body"]
+    assert t["sql"]["one_of"] == ["database", "connection"] and t["sql"]["body"] == ""
     assert [f["key"] for f in t["plain"]["optional"]] == [] and [f["key"] for f in t["repeat"]["required"]] == ["worker", "check"]
     assert {f["key"] for f in t["common"]["required"]} == {"name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output"}
 
@@ -67,8 +57,7 @@ def test_a_skill_that_says_nothing_is_told_everything_that_is_missing():
     ({"kind": "repeat"}, "do", "a repeat skill also needs: Worker role, Checker role"),
     ({"kind": "web"}, "do", "a web skill also needs: Sites"),
     ({"kind": "sql", "database": "a.db", "connection": "c"}, BODY, "give a database file or connection, not both"),
-    ({"kind": "sql", "database": "a.db"}, "no tables", "needs a `## Tables` section"),
-    ({"kind": "llm", "database": "a.db"}, "do", "only a sql skill has a database or a connection"),
+    ({"kind": "llm", "database": "a.db"}, "do", "only a sql skill has a database, a connection or a table"),
     ({"kind": "llm", "worker": "x"}, "do", "only a repeat skill has worker, check and max_rounds"),
     ({"kind": "llm", "sites": "*"}, "do", "only a web skill has sites, search and max_requests"),
     ({"kind": "web", "handler": "h:f", "sites": "*"}, "do", "only a plain skill has a handler"),
@@ -108,7 +97,7 @@ def test_the_database_comes_from_the_credential_and_its_value_never_shows_in_an_
     with pytest.raises(ValueError, match="sqlite:///<file>") as e:
         sql.database_file(s)
     assert "SECRETPW" not in str(e.value) and "postgres" not in str(e.value)
-    assert sql.database_file(skills.get("update_rows")) == tmp_path / "works" / "contacts.db"        # database: unchanged
+    assert sql.database_file(skills.get("sql")) == tmp_path / "works" / "testdb.db"                   # database: unchanged
 
 
 def test_a_sql_role_without_its_connection_is_not_ready():
@@ -125,8 +114,8 @@ def test_a_sql_role_without_its_connection_is_not_ready():
 
 # ---------------------------------------------------------------- runtime problems of other kinds
 
-def test_a_missing_tool_key_is_a_warning_and_does_not_stop_the_agent():
-    problems = req.runtime_problems(skills.get("web_researcher"), held=[])
+def test_a_missing_tool_key_is_a_warning_and_does_not_stop_the_agent(brave_role):
+    problems = req.runtime_problems(skills.get(brave_role), held=[])
     assert [(p.level, "brave_api_key" in p.text) for p in problems] == [("warning", True)]
     assert req.errors_of(problems) == []
 
@@ -159,11 +148,11 @@ def test_a_skillset_that_refuses_the_connection_credential_makes_the_role_unusab
     assert req.blocked_roles(ok, held=["orders_db"]) == {} and not any("needs the credential" in w for w in ss.warnings(ok))
 
 
-def test_a_skillset_warns_about_the_tools_it_takes_from_a_role():
-    sk = ss.Skillset(name="ro", deny_tools=frozenset({"contacts_add", "web_search"}))
+def test_a_skillset_warns_about_the_tools_it_takes_from_a_role(brave_role):
+    sk = ss.Skillset(name="ro", deny_tools=frozenset({"sql_insert", "web_search"}))
     warnings = ss.warnings(sk)
-    assert any(w.startswith("update_rows loses the tool(s) contacts_add") for w in warnings)
-    assert any(w.startswith("web_researcher loses the tool(s) web_search") for w in warnings)
+    assert any(w.startswith("sql loses the tool(s) sql_insert") for w in warnings)
+    assert any(w.startswith("brave_searcher loses the tool(s) web_search") for w in warnings)
     assert ss.warnings(ss.builtin()["default"]) == []
 
 
@@ -207,25 +196,13 @@ def test_saving_a_skillset_reports_what_it_takes_from_the_roles_it_allows(client
     assert client.get("/api/skillsets/nocred").json()["warnings"] == r.json()["warnings"]
 
 
-def test_the_sql_roles_are_read_update_and_delete_rows_each_naming_its_table_fields_and_key():
-    allowed = {"read_rows": ("find",), "update_rows": ("find", "add", "update"), "delete_rows": ("find", "delete")}
-    for name, ops in allowed.items():
-        role = skills.get(name)
-        (t,) = role.tables
-        assert (role.kind, t.name, t.allow) == ("sql", "contacts", ops)                       # each has only the tools its name says
-        assert t.key.name == "id" and not t.key.implicit and [c.name for c in t.fields] == ["name", "email", "phone", "notes"]
-        assert "### contacts" in role.instructions and "- id (integer, key)" in role.instructions     # the model reads them too
-        assert req.check(role) == []
-    assert "contact_book" not in skills.names()
-
-
-def test_a_sql_skill_must_name_its_key_field_not_leave_it_to_the_database():
-    no_key = "Keeps people.\n\n## Tables\n\n### people\nAllow: find\n\n- name (text, required): who\n- email (text): where\n"
+def test_the_one_sql_role_is_a_general_interface_and_needs_no_description_of_tables():
+    role = skills.get("sql")
+    assert (role.kind, role.database) == ("sql", "testdb.db") and req.check(role) == []
+    assert "## Tables" not in role.instructions and "sql_ensure_table" in role.instructions        # the model reads how to work
+    assert {s.name for s in skills.builtin().values() if s.kind == "sql"} == {"sql"}                # read_rows, update_rows, delete_rows are gone
     fields = dict(name="people", runnable="bootagents.sql_worker:SQLWorker", kind="sql", database="p.db", **COMMON)
-    assert any("table people has no key field" in p for p in req.static_problems(fields, no_key))
-    assert req.static_problems(fields, no_key.replace("- name", "- id (integer, key): the row\n- name")) == []
-    with pytest.raises(ValueError, match="no key field"):
-        skills.save_user(fields, no_key)                                                   # the form's save refuses it too
+    assert req.static_problems(fields, "Keeps people.") == []                                      # no table section is asked for
 
 
 def test_asks_the_user_is_one_of_the_fixed_texts():

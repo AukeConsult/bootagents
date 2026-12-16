@@ -322,11 +322,12 @@ def web_skill(extra="sites: example.com\n"):
             f"avoid_when: a\nasks_user: never\nkind: web\n{extra}---\nBody\n")
 
 
-def test_the_web_skills_describe_what_they_may_read_and_search():
-    reader, researcher = skills.get("web_reader"), skills.get("web_researcher")
+def test_the_web_skills_describe_what_they_may_read_and_search(brave_role):
+    reader, researcher, searcher = skills.get("web_reader"), skills.get("web_researcher"), skills.get(brave_role)
     assert (reader.kind, reader.sites, reader.search, reader.max_requests) == ("web", ("*",), "", 8)
-    assert (researcher.search, researcher.max_requests) == ("brave", 12)
-    assert skills.credentials_of(reader) == () and skills.credentials_of(researcher) == ("brave_api_key",)
+    assert (researcher.search, researcher.max_requests) == ("", 12)                       # it reads the pages it is pointed to
+    assert (searcher.search, searcher.max_requests) == ("brave", 12)
+    assert skills.credentials_of(reader) == () and skills.credentials_of(researcher) == () and skills.credentials_of(searcher) == ("brave_api_key",)
     s = skills.parse(web_skill("sites: a.com, b.org\nsearch: brave\nmax_requests: 3\n"))
     assert (s.sites, s.search, s.max_requests) == (("a.com", "b.org"), "brave", 3)
     assert skills.parse(web_skill()).max_requests == 10
@@ -343,12 +344,14 @@ def test_a_web_skill_is_checked_when_it_is_read():
         skills.parse(web_skill("sites: a.com\n").replace("kind: web", "kind: llm"))
 
 
-def test_the_planning_document_says_what_each_web_role_may_do():
+def test_the_planning_document_says_what_each_web_role_may_do(brave_role):
     doc = skills.catalog_markdown()
     assert "| web |" in doc
     assert "- **Web:** may read any public site; cannot search; at most 8 web requests per task" in doc
-    assert "- **Web:** may read any public site; may search the web (brave); at most 12 web requests per task" in doc
-    assert "- **Credentials:** `brave_api_key`" in doc
+    assert "- **Web:** may read any public site; cannot search; at most 12 web requests per task" in doc
+    section = "\n".join(skills._role_section(skills.get(brave_role)))                   # (the document lists the built-in roles only)
+    assert "- **Web:** may read any public site; may search the web (brave); at most 12 web requests per task" in section
+    assert "- **Credentials:** `brave_api_key`" in section
 
 
 # ---------------------------------------------------------------- the agent
@@ -369,19 +372,19 @@ def test_the_worker_factory_builds_a_web_agent():
     assert type(WebWorker.from_argv(["web_reader", "9400"])) is WebAgent and issubclass(WebAgent, LLMAgent)
 
 
-def test_the_model_is_offered_the_web_tools_its_skill_allows(internet, monkeypatch):
+def test_the_model_is_offered_the_web_tools_its_skill_allows(internet, monkeypatch, brave_role):
     seen = script(monkeypatch, text("ok"), text("ok"))
-    work(WebAgent("web_researcher", 9400), job_for("web_researcher", "q"))
+    work(WebAgent(brave_role, 9400), job_for(brave_role, "q"))
     work(WebAgent("web_reader", 9400), job_for("web_reader", "q"))
     assert [t["name"] for t in seen[0][1]] == ["ask_user", "web_search", "web_fetch", "web_tables"]
     assert [t["name"] for t in seen[1][1]] == ["ask_user", "web_fetch", "web_tables"]
 
 
-def test_the_model_searches_then_reads_a_hit(internet, monkeypatch):
+def test_the_model_searches_then_reads_a_hit(internet, monkeypatch, brave_role):
     script(monkeypatch, llm._call_turn("web_search", {"query": "alpha"}), llm._call_turn("web_fetch", {"url": "https://example.com/a"}),
            text("Alpha fact, from https://example.com/a"))
-    job = job_for("web_researcher", "what is alpha?")
-    assert work(WebAgent("web_researcher", 9400), job).text.startswith("Alpha fact")
+    job = job_for(brave_role, "what is alpha?")
+    assert work(WebAgent(brave_role, 9400), job).text.startswith("Alpha fact")
     found, read = (json.loads(b["content"]) for b in tool_results(job))
     assert found["results"][0]["url"] == "https://example.com/a" and read["text"] == "Alpha fact." and read["title"] == "A"
     assert KEY not in json.dumps(job.messages, default=str)
@@ -418,3 +421,26 @@ def test_a_web_agent_process_refuses_to_read_this_machine(tmp_path, monkeypatch)
     assert r["state"] == TaskState.TASK_STATE_COMPLETED
     assert "not a public internet address" in "\n".join(r["artifacts"])
     assert any(l.startswith("[web_reader] tool web_fetch") for l in lines)
+
+
+# ---------------------------------------------------------------- who the web roles say they are
+
+def test_the_user_agent_names_a_contact_only_when_the_person_set_one(monkeypatch):
+    monkeypatch.delenv(web.CONTACT_ENV, raising=False)
+    assert web.user_agent() == web.USER_AGENT and "@" not in web.USER_AGENT
+    monkeypatch.setenv(web.CONTACT_ENV, "  https://example.org/bot; bot@example.org ")
+    assert web.user_agent() == "bootagents-web/0.1 (https://example.org/bot; bot@example.org)"
+    for bad in ("a(b)", "x" * 121, "line\nbreak"):
+        monkeypatch.setenv(web.CONTACT_ENV, bad)
+        assert web.user_agent() == web.USER_AGENT                                     # ignored, never a header injection
+
+
+def test_a_refusal_tells_the_model_and_the_person_what_to_do(monkeypatch):
+    monkeypatch.delenv(web.CONTACT_ENV, raising=False)
+    seen = []
+    def handler(request):
+        seen.append(request.headers["user-agent"])
+        return httpx.Response(403, text="Please respect our robot policy", headers={"content-type": "text/plain"})
+    fetcher = web.Fetcher(("*",), httpx.MockTransport(handler), lambda h, p: ["93.184.216.34"], 0, lambda s: None)
+    out = web.make_tools(fetcher)["web_fetch"].fn(url="https://example.org/page")
+    assert out["status"] == 403 and web.CONTACT_ENV in out["note"] and seen[-1] == web.USER_AGENT

@@ -54,10 +54,11 @@ KINDS = {
                          "max_rounds": "only a repeat skill has worker, check and max_rounds"}),
     "sql": dict(required=(Field("database", "Database file", "a SQLite file in the work area; or give a connection instead"),
                           Field("connection", "Connection", "the name of the credential that holds the connection string")),
-                optional=(),
-                only={"database": "only a sql skill has a database or a connection",
-                      "connection": "only a sql skill has a database or a connection"},
-                one_of=("database", "connection"), body="a `## Tables` section naming each table, its fields and its key field (the column flagged `key`)"),
+                optional=(Field("table", "Table(s)", "the only table(s) it may use, comma-separated; without it any table of the database"),),
+                only={"database": "only a sql skill has a database, a connection or a table",
+                      "connection": "only a sql skill has a database, a connection or a table",
+                      "table": "only a sql skill has a database, a connection or a table"},
+                one_of=("database", "connection")),
     "web": dict(required=(Field("sites", "Sites", "* or the domains it may read"),),
                 optional=(Field("search", "Search", "brave (a web search) or site (searches the one site the task names), if it may search"),
                           Field("max_requests", "Max requests", "web requests one task may make"),
@@ -67,7 +68,7 @@ KINDS = {
                       "max_requests": "only a web skill has sites, search and max_requests"}),
 }
 # the fields of kind X that mean nothing in kind Y
-_OWNED = {"handler": "plain", "worker": "repeat", "check": "repeat", "max_rounds": "repeat", "database": "sql", "connection": "sql",
+_OWNED = {"handler": "plain", "worker": "repeat", "check": "repeat", "max_rounds": "repeat", "database": "sql", "connection": "sql", "table": "sql",
           "sites": "web", "search": "web", "max_requests": "web"}
 
 
@@ -117,24 +118,7 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
         problems.append(f"asks the user must be one of: {'; '.join(ASKS_USER)} (not {asks!r})")
     if not str(instructions or "").strip():
         problems.append("the instructions are empty")
-    elif kind == "sql":
-        problems += _table_problems(instructions, spec["body"])
     return list(dict.fromkeys(problems))
-
-
-def _table_problems(instructions: str, body: str) -> list[str]:
-    """What is wrong with the `## Tables` section of a sql skill: it must be there, be readable, and name for every table its
-    fields and its key field (a column flagged `key`; the database's own row number is not enough, so the instructions the
-    model reads always say which field picks a row)."""
-    from functions import sql
-    if not re.search(r"^##[ \t]+Tables[ \t]*$", instructions, re.M | re.I):
-        return [f"a sql skill needs {body} in its instructions"]
-    try:
-        tables = sql.parse_tables(instructions)
-    except ValueError as e:
-        return [str(e)]
-    return [f"table {t.name} has no key field: flag the column that picks a row `key`, for example `- id (integer, key): the number of the row`"
-            for t in tables if t.key.implicit]
 
 
 def check(skill) -> list[str]:
@@ -142,6 +126,7 @@ def check(skill) -> list[str]:
     fields = {k: getattr(skill, k, "") for k in (*(f.key for f in COMMON), "kind", "handler", "worker", "check", "database", "connection",
                                                   "sites", "search")}
     fields["max_rounds"] = skill.max_rounds or ""
+    fields["table"] = ", ".join(getattr(skill, "table", ()))
     return static_problems(fields, skill.instructions)
 
 
@@ -238,10 +223,13 @@ def skillset_warnings(rules) -> list[str]:
                 out.append(f"{s.name} needs the credential {n}, which this skillset does not allow: the role cannot work under it")
         listed = set(s.tools)
         if s.kind == "sql":
-            listed |= {f"{t.name}_{op}" for t in s.tables for op in t.allow}
+            listed |= set(sql.TOOL_NAMES)
         if s.kind == "web":
             listed |= set(web.SITE_TOOLS) if s.search == "site" else {"web_fetch", "web_tables"} | ({"web_search"} if s.search else set())
         refused = sorted(t for t in listed if not rules.allows_tool(t))
         if refused:
-            out.append(f"{s.name} loses the tool(s) {', '.join(refused)}")
+            denied = [t for t in refused if t in rules.deny_tools]
+            why = ("refused by it, under Refused tools" if len(denied) == len(refused)
+                   else "not ticked in its tools list" if not denied else "refused, or not ticked in its tools list")
+            out.append(f"{s.name} loses the tool(s) {', '.join(refused)} ({why})")
     return out

@@ -1,0 +1,53 @@
+{
+  "role": "word_counter",
+  "cases": {
+    "two-sentences": {
+      "runs": 1,
+      "passed": 1,
+      "tokens": 0.0,
+      "model_seconds": 0.0,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "163a8007",
+      "case_hash": "d2bb5f4c",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "no-punctuation": {
+      "runs": 1,
+      "passed": 1,
+      "tokens": 0.0,
+      "model_seconds": 0.0,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "163a8007",
+      "case_hash": "136b6b8c",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "apostrophes-and-hyphens": {
+      "runs": 1,
+      "passed": 1,
+      "tokens": 0.0,
+      "model_seconds": 0.0,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "163a8007",
+      "case_hash": "49efe906",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    },
+    "norwegian-letters": {
+      "runs": 1,
+      "passed": 1,
+      "tokens": 0.0,
+      "model_seconds": 0.0,
+      "model": "claude-sonnet-5-5",
+      "judge_model": "claude-opus-5-5",
+      "role_hash": "163a8007",
+      "case_hash": "e421dccf",
+      "commit": "6884f33 + uncommitted changes",
+      "approved": "2026-12-16"
+    }
+  }
+}

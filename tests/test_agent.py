@@ -306,6 +306,37 @@ def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkey
     asyncio.run(go())
 
 
+def test_leaf_sub_agents_take_one_agent_each_so_the_lead_can_start_more_rounds(monkeypatch):
+    """The lead used to hand its whole budget to the first two children (a web researcher and a reader start nobody), so a second
+    round, for example to store the result in the sql role, was refused as 'budget exhausted'."""
+    from functions.core import loop_agent
+    async def no_wait(*a, **k): pass
+    async def any_port(proc, timeout=30): return 9401
+    monkeypatch.setattr(loop_agent, "wait_for_card", no_wait)
+    monkeypatch.setattr(loop_agent, "child_port", any_port)
+
+    class Proc:
+        def terminate(self): pass
+        def wait(self, timeout): pass
+
+    class Real(FakeLoop):
+        start_round = LoopAgent.start_round
+        def __init__(self, *a, **k): super().__init__(*a, **k); self.budgets = []
+        def spawn_child(self, cls, *args, port=None, budget, credentials=()): self.budgets.append(budget); return Proc()
+        async def run_child(self, job, s, port): pass
+
+    async def go():
+        agent, job, up = Real("lead", 9300), job_for("lead", budget=6), FakeUp()
+        await agent.start_round(job, up, "c1", [{"role": "web_researcher", "task": "x"}, {"role": "web_reader", "task": "y"}])
+        assert (job.left, agent.budgets) == (4, [0, 0])                    # two agents spent, four left for the next round
+        agent.end_round(job)
+        await agent.start_round(job, up, "c2", [{"role": "fact_checker", "task": "z"}, {"role": "sql", "task": "w"}])
+        assert job.left == 2 and len(job.subtasks) == 2
+        assert agent.extra_tools(job) != []                                # and the spawn tool is still offered
+        assert loop_agent.LoopAgent.wants_budget("generalist") is None and loop_agent.LoopAgent.wants_budget("sql") == 0
+    asyncio.run(go())
+
+
 def test_a_sub_agent_question_is_relayed_up_and_the_answer_goes_back_down(monkeypatch):
     script(monkeypatch, call("spawn_subagents", subagents=[{"role": "critic", "task": "a"}]), text("ok"))
 

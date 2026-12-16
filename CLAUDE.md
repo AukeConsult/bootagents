@@ -34,7 +34,7 @@ with one result. See README.md for the full description.
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
-  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (start a session under a skillset, `?skillset=` preselects one, or open a saved one: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to Sessions; `?name=` opens one, `skillsets.js`), Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -52,11 +52,12 @@ with one result. See README.md for the full description.
   call is a "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the
   tool result), and `core.repeat_agent.RepeatAgent(LoopAgent)` (no LLM of its own: rounds of the skill's `worker` role then its
   `check` role as leaf sub-agents, via `LoopAgent.start_round(leaf=True)`/`collect`, until the checker's verdict is done, else
-  a failure after `max_rounds`; its round state lives in `Job.round/phase/last/feedback`). `core.sql_agent.SQLAgent(LLMAgent)`
-  offers the tools `functions.sql.make_tools` generates from the `## Tables` section of its skill's body (`kind: sql`,
-  `database: <file in works/>`): one typed, parameterised tool per table and `Allow:`ed operation, so an LLM never writes SQL
-  (identifiers only from the description, values bound, schema-validated by `tools.run`; keep it that way when extending it, and
-  keep writes opt-in). `core.web_agent.WebAgent(LLMAgent)` (`kind: web`; skill fields `sites`, `search`, `max_requests`) offers
+  a failure after `max_rounds`; its round state lives in `Job.round/phase/last/feedback`). `core.sql_agent.SQLAgent(LLMAgent)` is a general SQL interface (`kind: sql`, `database: <file in works/>` or `connection`; the skill only names
+  the database): it offers the five tools of `functions.sql.make_tools(SQLite(path))` (`sql_describe`, `sql_ensure_table` (checks first, creates only a
+  missing table), `sql_select`, `sql_insert` (looks a row up by its key first; `on_exists` skip/update/error), `sql_update`), and the model turns the
+  instruction into calls of them, so an LLM never writes SQL (names checked and quoted, values bound and type-checked, schema-validated by
+  `tools.run`, every write one transaction; there is no delete/drop/raw-SQL tool: keep it that way, and keep writes denyable by skillset via
+  `sql.WRITE_TOOLS`). An optional skill field `table` (`Skill.table`) limits a role to named tables (`make_tools(db, only=)` guards every tool). The built-in role is `sql` over `works/testdb.db`; `SqlInterface` is the abstract class, `SQLite` the implementation. `core.web_agent.WebAgent(LLMAgent)` (`kind: web`; skill fields `sites`, `search`, `max_requests`) offers
   the read-only tools `functions.web.make_tools` builds: `web_fetch`, `web_tables` and, with `search: brave`, `web_search`. All
   requests go through `web.Fetcher`, which is the security boundary and must stay so: public addresses only (every address a host
   resolves to, re-checked on each redirect: all agents listen unauthenticated on 127.0.0.1, so a web agent that could fetch
@@ -119,6 +120,18 @@ with one result. See README.md for the full description.
   the skillset does not allow. `BOOTAGENTS_SKILLSET` is a floor every agent combines with the task's (`skillset.combine`: both must
   allow; an unusable name fails closed). A new agent type that adds tools or starts agents must go through those checks. The
   Skillsets page and `/api/skillsets*`, `/api/skillset-options`, `/api/session/skillset` are the editor; names go through `clean_name`.
+- **Roles in a skillset** (`Skillset.embedded` / `embedded_names`; README "Roles in a skillset"): a skillset file may define roles
+  (`skills` in the JSON, `=== skill ===` blocks in the Markdown), each `{"fields", "instructions"}` checked by `skills.embedded_skills`
+  with the user-skill rules (`_check_user`: no code, no shadowing, at most `MAX_EMBEDDED` roles). **Definitions never travel**: the wire form
+  (`to_dict`/`to_wire`/`snapshot`) has `embedded_names` only, `from_dict(files=False)` refuses `skills` (a message cannot add a role),
+  and only a top-level agent reads them from the file (`skillset.embedded_defs(named)`, in `Agent.execute`, filtered to the names the
+  message carries; a missing one fails the task). They are held per task with `skills.use_embedded` (a ContextVar, like
+  `vault.use_task_secrets`; `skills.load()`/`get()` see them, and still return the cached built-in dict when there are none) and handed to
+  each sub-agent as a second stdin line, **only the roles it can need** (`skills.embedded_wire(role)` / `embedded_needed`: its own, a repeat role's
+  worker and checker, all for a loop role) (`Runnable.popen(embedded=)`, `--skills-stdin`, `skills.adopt` in `Runnable.main` before the agent
+  is built). A role the skillset defines is allowed by it (`allows_role`), `deny_roles` still refuses it. A new place that serialises a
+  skillset must not add `skills` to a message or a session. `web_researcher` no longer searches: no built-in role uses `brave_api_key`
+  (tests that need one use the `brave_role` fixture; a role per engine is on `TODO.md`).
 - **Minimum requirements per kind** (`functions.requirements`): `KINDS` is the table of what a skill of each kind must have (a test
   keeps it equal to `skills.KINDS`/`agents.IMPLEMENTATIONS`: a new agent type adds its entry). `static_problems(fields, instructions)`
   returns *all* problems (used by `skills.save_user`, and `check(skill)` by `_check_user`; every built-in skill must pass `check`);
@@ -141,7 +154,7 @@ with one result. See README.md for the full description.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
   avoid_when, asks_user (one of `requirements.ASKS_USER`, a fixed choice: never / only if essential information is missing / only if it is unclear which item is meant; the form is a select, `static_problems` refuses other text), `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
   to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
-  `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql`, `database` (sql; the tables are described in the body), `handler` (plain), `tools`
+  `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql`, `database` (sql), `handler` (plain), `tools`
   (llm/loop), `worker`/`check`/`max_rounds` (repeat; `skills.load` checks both roles exist and are not repeat roles), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
   (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
   hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead`, `dummy` and `context` have their own. A loop
@@ -196,6 +209,14 @@ with one result. See README.md for the full description.
   new agent, reusing the code in another project). Written by hand: update it when you change `functions.core`, `serve`,
   the skill fields or the task/limits contract.
 - `tests/` holds the pytest suite.
+- `evals/` is the eval rig (`python -m evals`, run by hand with the real model; dev tooling, nothing in `src/` imports it):
+  one `evals/cases/<role>.toml` per role, check types in `evals/checks.py`, each run a sandbox with the role's real process.
+  A model judge (`evals/judge.py`, default `claude-opus-5-5`; test rubrics with `--check-judge`) and approved results in
+  `evals/baselines/` (`--approve`, the user's call). `functions.trace` writes model turns and tool calls when
+  `BOOTAGENTS_TRACE` names a folder (the rig sets it): a new agent type that calls a model or runs a tool must call it, and
+  everything in it goes through `vault.scrub`. The rig reads the `model call:` log line (`LLMAgent.token_line`); keep its form.
+  `EVALUATION.md` holds the pattern, the per-role coverage table and the roadmap; keep the table up to date. Do not start a
+  live eval unless asked (it costs tokens). Skills: `add-eval-cases`, `review-eval-run` in `.claude/skills/`.
 
 Call the contents of `src/bootagents/` "runnables" in docs.
 
@@ -261,11 +282,12 @@ the one test you need to understand a failure you are looking at. When asked, sa
   and the human's answers, `consume` returns `service_id`. `Runs` sends under `session.settings["service_id"]`, and
   `Session.to_json()` is `{"name", "settings": {"service_id"}, "steps"}` (`settings` is re-read on `new()`). A new message
   type between agents must carry it. `tests/conftest.py` removes the variable so the suite does not depend on it.
-- **Tokens** (`functions.tokens`; README "Tokens"): `llm.chat` returns `Turn.usage` (the API's counts; offline an estimate marked
+- **Tokens** (`functions.tokens`; README "Tokens" and "Spending fewer tokens": `llm.cached_view` marks the prompt for the API cache, `Tokens.cache_read/cache_write` count it, `functions.history.shrink` turns old long tool results into stubs only when 40,000+ characters would go and then all at once (shrinking every step rewrote the cache every step), `loop_agent.clip_result` caps a sub-agent's result in the lead's conversation, and every live call logs `LLMAgent.token_line`; keep those four when changing the tool loop): `llm.chat` returns `Turn.usage` (the API's counts; offline an estimate marked
   `estimated`), `LLMAgent.work` does `job.ledger.add(self.role, turn.usage)` after each call, `LoopAgent.run_child` merges each
   sub-agent's reported tokens into `job.ledger`, and `Agent.finish`/the failure path attach `job.ledger.to_dict()` as artifact /
   message metadata under `tokens.KEY`; `serve.consume` returns it as `r["tokens"]`. `Runs.drive` keeps it on the run and
   `Session.finish(tokens=)` stores it in the result step (`tokens` field, `### Tokens` in the Markdown); the page shows it
   under the result. A new agent type that calls a model must add its usage to the ledger.
+- `bootagents-server --reload` (development) polls the `.py`/`.md` files of `bootagents`, `functions`, `handlers` and `skills` under `src/` (`server.snapshot/changed`, `Server.wait_for_change`), waits until a burst of saves has stopped, stops the three processes and starts them again; a failed start or a dead process waits for the next change instead of ending it. `webui/` is read from disk on every request and user skills are re-scanned, so neither restarts anything. `tests/test_server_reload.py` covers the watcher.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
   starts it must kill the whole tree (`taskkill /PID <pid> /T /F`, see `tests/test_server.py`).

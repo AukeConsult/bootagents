@@ -31,7 +31,7 @@ What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *
 | `llm` | `LLMAgent` | yes | a model conversation with tools until the model answers |
 | `loop` | `LoopAgent(LLMAgent)` | yes | the same, plus a `spawn_subagents` tool that starts child agents |
 | `repeat` | `RepeatAgent(LoopAgent)` | no | runs a worker role, then a checker role, round after round until the checker says done |
-| `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with tools generated from the database tables the skill describes |
+| `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with five typed tools over the database the skill names (a general SQL interface) |
 | `web` | `WebAgent(LLMAgent)` | yes | the same conversation as `llm`, with read-only tools to read web pages and (if the skill allows) search the web |
 
 Every agent process runs the same code (`Agent`); the types differ only in `work()`.
@@ -384,76 +384,67 @@ checker never says done, so `refine` fails after its rounds; `json_check` passes
 **To make one:** a skill file as above, nothing else. To change how rounds work, subclass `RepeatAgent` (`worker_task`,
 `check_task`) and return it from `Worker.agent_class`.
 
-### 4.5 SQL agent (`kind: sql`): a database described in the skill
+### 4.5 SQL agent (`kind: sql`): a general SQL interface
 
-An LLM agent (everything in 4.2: the conversation, `ask_user`, `max_steps = 6`, error results the model can recover from)
-whose tools are **generated from the tables the skill describes**. The model never writes SQL: it fills in the typed fields
-of a tool, so the agent can do exactly what the description allows and nothing else.
+An LLM agent (everything in 4.2: the conversation, `ask_user`, `max_steps = 6`, error results the model can recover from) that
+is an interface to **one database**. The skill only names it; the agent offers five typed tools and the model turns the
+instruction it was given (words, or a SQL statement) into calls of them. The model never writes SQL.
 
 ```markdown
 ---
-name: update_rows
+name: sql
 runnable: bootagents.sql_worker:SQLWorker
-input: plain text: which row of the contacts table to add or change, with the values to store.
-output: plain text: the row that was added or changed, with its id.
+input: plain text: what to store, read or change in the database ...
+output: plain text: what was done, with the number of rows read, added, skipped or changed ...
 kind: sql
-database: contacts.db            # a SQLite file name; the file is kept in the work area (works/) and created if missing
+database: testdb.db              # a SQLite file name; the file is kept in the work area (works/) and created if missing
                                  # (or `connection: <credential name>`, whose value in secrets.env is sqlite:///<file>; exactly one of the two)
 description: ...
 use_when: ...
 avoid_when: ...
-asks_user: only if it is unclear which item is meant   # one of three fixed texts: never | only if essential information is missing | this one
+asks_user: only if essential information is missing    # one of three fixed texts
 ---
-You add and change rows of the contacts table. Use your tools; never invent a value. (The instructions the model reads.)
-
-## Tables
-
-### contacts
-People we know. One row per person.
-Allow: find, add, update
-
-- id (integer, key): the number of the contact, given by the database
-- name (text, required): the person's full name
-- email (text): email address
-- phone (text): phone number, in any format
+You are a general SQL interface to one database ... (The instructions the model reads: describe first, ensure the table, pass
+the key when one is named.)
 ```
 
-**The `## Tables` section** (in the body, so the model reads it too; the catalog is checked when it loads):
-- `### <table>`, then the table's description lines, then an optional `Allow:` line, then one bullet per column.
-- A column is `- name (type[, flags]): description`. Types: `text`, `integer`, `number` (SQLite TEXT, INTEGER, REAL). Flags:
-  `required` (NOT NULL; the tool requires it) and `key`.
-- Table and column names are lower case letters, digits and underscores, starting with a letter; `limit`, `search` and
-  `rowid` are taken.
-- The **key** is how `update` and `delete` pick a row: the column flagged `key` (text or integer; exactly one). A skill must name it:
-  the catalog refuses a table without one, so the instructions always give the table name, its fields and its key field. An
-  integer key left out of an `add` is numbered by the database. (`parse_tables` alone still adds an integer `id` when none is flagged.)
-- `Allow:` lists `find`, `add`, `update`, `delete`. **The default is `find`: writes are opt-in.**
-
-**The tools** for each table and allowed operation (an operation that is not allowed has no tool, so the model cannot name it):
+**The tools** (`functions.sql.make_tools`; `TOOL_NAMES`, and `WRITE_TOOLS` for the ones that change data):
 
 | tool | input | returns |
 |---|---|---|
-| `<t>_find` | any columns to match exactly, `search` (text in any text column, case-insensitive, `%` and `_` are literal), `limit` (default 20, at most 100) | a JSON list of rows, ordered by the key |
-| `<t>_add` | the columns (required ones are required; the key too, if it is declared text) | the new row |
-| `<t>_update` | the key, and the columns to change (at least one) | the changed row |
-| `<t>_delete` | the key | `{"deleted": <key>}` |
+| `sql_describe` | none | `[{"table", "columns": [{"name", "type", "required", "key"}], "rows"}]` |
+| `sql_ensure_table` | `table`, `columns` (`name`, `type` text/integer/number, `required`), optional `key` (column names) | `{"table", "created", "added", "mismatches", "columns"}`: it looks in `sqlite_master` first and creates the table only if missing; for an existing one it adds missing columns and reports a different type or key, never changing or dropping anything. Without a key an `id` row number is added |
+| `sql_select` | `table`, `where` (list of `{column, op, value}`, ANDed; ops `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `is_null`, `not_null`), `search`, `order_by`, `descending`, `limit` (20, at most 100), `columns` | `{"table", "total", "rows", "truncated"}` |
+| `sql_insert` | `table`, `rows` (at most 100), optional `key`, `on_exists` (`skip` default, `update`, `error`) | `{"inserted", "skipped", "updated", "key", "results"}`; with a key (given, or the table's declared one) each row is looked up before it is added, and a row that exists is skipped, updated (only the given columns) or an error |
+| `sql_update` | `table`, `values`, `where` (required) | `{"changed", "rows"}`; at most 100 rows change per call |
 
-A failed call (a missing row, a duplicate key, bad input) comes back to the model as an error result with the reason, so it can
-try again; nothing reaches the database before the input has passed the schema check (`unknown field`, wrong type, missing
-required field). Values cannot be set to NULL, only to a value, and an update cannot change the key.
+A call on a table that does not exist fails with "create it first with sql_ensure_table"; nothing is created on the way. A failed
+call (bad name, wrong type, a duplicate key, too many rows) comes back to the model as an error result with the reason, and
+nothing reaches the database before the input has passed the schema check. Every write is one transaction (`BEGIN IMMEDIATE`, so
+the look-up and the insert cannot race); a batch that fails is rolled back whole.
 
-**What keeps it safe** (`functions/sql.py`): names come only from the description and are quoted; values are bound parameters;
-the generic tool runner validates input against each tool's schema and times calls out (30 s); there is no tool that takes SQL.
-Keep it that way when extending it. SQLite only (the Python standard library); another database would need a driver and
-changes to the quoting and placeholders.
+**What keeps it safe** (`functions/sql.py`): names are checked against `NAME` and quoted; values are bound parameters and are
+checked against the column type; the generic tool runner validates input against each tool's schema and times calls out (30 s);
+there is no tool that takes SQL, deletes rows or drops or alters a table. Keep it that way when extending it. SQLite only (the
+Python standard library).
 
-**The database.** `database` is a plain file name (no folders) in the work area (`BOOTAGENTS_WORKS`, default `works/`). The tables
-are created if missing; an existing table is used as it is, and a described column that the table lacks is an error, so a
-description and a database that disagree are found at once. Each call opens its own connection, so several agents can share
-a file.
+**The database.** `database` is a plain file name (no folders) in the work area (`BOOTAGENTS_WORKS`, default `works/`); the built-in
+role uses `testdb.db`. Each call opens its own connection, so several agents can share a file.
 
-**To make one:** a skill file as above, nothing else. To change what the tools are, subclass `SQLAgent` and override
-`sql_tools`, or call `functions.sql.make_tools(path, tables)` from your own code.
+**Limiting it to tables.** An optional `table: a, b` field names the only tables the role may use: `make_tools(db, only=("a", "b"))` wraps every tool so a call on another table is an error, and `sql_describe` shows just those (the role may still create them with `sql_ensure_table`). Without it any table of the database is usable.
+
+**To make one:** a skill file as above. To use another database, subclass `functions.sql.SqlInterface` (five methods: `describe`,
+`ensure_table`, `select`, `insert`, `update`), pass it to `make_tools`, and subclass `SQLAgent` overriding `sql_tools`.
+
+### 4.5b Roles a skillset defines
+
+A skillset file can hold skills of its own (README "Roles in a skillset"). For an agent author: the roles are resolved through the
+same `skills.get/load/names` as the catalog, so nothing else changes; what is new is *where they come from*. A top-level agent reads
+them from the skillset file at intake (`skillset.embedded_defs`) and sets them for the task (`skills.use_embedded`); a sub-agent
+process receives them on stdin (`Runnable.popen(embedded=skills.embedded_wire())`, flag `--skills-stdin`, one JSON line after the
+credentials line) and adopts them in `Runnable.main` before `from_argv` builds its agent, so the class and the credential names are
+chosen from the right skill. `LoopAgent.start_round` hands every child all of them (a child may start further roles of the set).
+The message metadata carries the names only (`embedded_names`); a message that carries a definition is refused.
 
 ### 4.6 Web agent (`kind: web`): read pages and search the web
 
@@ -561,6 +552,8 @@ Rules for `work()`:
   blocking work in a thread (`asyncio.to_thread`).
 - Return one `Done` or `Pause`. To fail, raise.
 - Every tool call a model makes must be answered with a tool result, or the next model call is rejected.
+- An agent type that calls a model or runs a tool records it with `functions.trace.write` (a no-op unless `BOOTAGENTS_TRACE`
+  names a folder), as `LLMAgent` and `PlainAgent` do.
 
 Then wire it in: a subclass of `Worker` whose `agent_class` returns it for a `kind`, a `kind` value the skill parser
 accepts (`skills.KINDS`), an entry in `functions.requirements.KINDS` saying what a skill of that kind must contain (the

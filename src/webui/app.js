@@ -3,9 +3,10 @@
 import {$} from './dom.js';
 import {getAgents, sendTask} from './api.js';
 import {mountMenu} from './menu.js';
+import {wireRoleLinks} from './roleview.js';
 import {initAgents, updateAgents} from './agents.js';
 import {initSendOptions, sendOptions} from './sendoptions.js';
-import {initSession, refreshSession, applyChosenSkillset} from './session.js';
+import {initSession, refreshSession} from './session.js';
 import {loadSkills} from './skills.js';
 import {loadRoles} from './roles.js';
 import {loadWorkers} from './workers.js';
@@ -28,6 +29,7 @@ function every(fn, ms) {
 }
 
 mountMenu();
+wireRoleLinks(document);                       // a role name in a log or the agent list opens its rules
 initAgents();
 every(async () => updateAgents(await getAgents()), 1000);
 
@@ -38,8 +40,6 @@ if ($('sendform')) {
     const text = $('txt').value.trim(), who = $('who').value, msg = $('msg');
     msg.textContent = '';
     if (!text || !who) { msg.textContent = 'pick a running agent and write a task'; return; }
-    const problem = await applyChosenSkillset();                 // the skillset picked above rules the task
-    if (problem) { msg.textContent = problem; return; }
     const r = await sendTask(+who, text, sendOptions());
     if (r.ok) { $('txt').value = ''; refreshSession(); } else msg.textContent = r.error;
   };

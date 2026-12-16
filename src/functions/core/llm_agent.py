@@ -1,7 +1,7 @@
 """Type 2, LLMAgent: an LLM conversation that can call tools."""
 import json
 import skills
-from functions import agents, llm, tools, vault
+from functions import agents, history, llm, tools, trace, vault
 from functions.core.agent import Agent, Done, Job, Pause, Result
 
 
@@ -46,10 +46,12 @@ class LLMAgent(Agent):
                 job.queue.pop(0)
                 block = {"type": "tool_result", "tool_use_id": call.id, "content": out.text}
                 if out.error: block["is_error"] = True
+                trace.write(self.role, job.task.id, "tool", name=call.name, input=call.input, output=out.text, error=out.error)
                 job.tool_results.append(block)
                 continue
             if job.tool_results:                                         # hand the results back to the model
                 job.messages.append({"role": "user", "content": job.tool_results}); job.tool_results = []
+                history.shrink(job.messages)                             # older long results become stubs: they were paid for on every step
             if job.steps >= self.max_steps:
                 raise RuntimeError(f"{self.role} used all {self.max_steps} steps without finishing")
             self.check_tokens(job)
@@ -57,9 +59,22 @@ class LLMAgent(Agent):
             rules = {"skillset": job.task.skillset} if job.task.skillset is not None else {}      # only a session with rules passes them
             turn = await llm.chat(self.role, job.messages, self.tool_specs(job), job.task.brief, **rules)
             job.ledger.add(self.role, turn.usage)                        # count the call, even if the task then fails
+            trace.write(self.role, job.task.id, "model", step=job.steps, blocks=turn.blocks, usage=turn.usage.to_dict(),
+                        seconds=round(turn.seconds, 2))
+            if turn.parts: await self.say(up, self.token_line(turn))      # live calls only: where this call's tokens went
             job.messages.append({"role": "assistant", "content": turn.blocks})
             if not turn.calls: return Done(turn.text)
             job.queue = list(turn.calls)
+
+    @staticmethod
+    def token_line(turn: llm.Turn) -> str:
+        """One log line for a live model call: what it cost, how long it took and where the input went (the eval rig reads it,
+        see evals/runner.py)."""
+        u = turn.usage
+        cached = f", {u.cache_read:,} cached" if u.cache_read else ""
+        written = f", {u.cache_write:,} written to the cache" if u.cache_write else ""
+        parts = ", ".join(f"{name} {n:,}" for name, n in turn.parts.items())
+        return f"model call: in {u.input:,}{cached}{written}, out {u.output:,}, {turn.seconds:.1f} s (input by part, about: {parts})"
 
     async def run_call(self, job: Job, up, call: llm.Call) -> "Result | Pause":
         """Run one tool call of the model and return its result (or a Pause when the human has to answer)."""

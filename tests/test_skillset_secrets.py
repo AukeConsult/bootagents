@@ -142,7 +142,7 @@ def agent(role="generalist", parent_port=None):
     return a
 
 
-def test_only_a_top_level_agent_takes_them_and_only_what_its_role_declares_and_the_rules_allow(tmp_path):
+def test_only_a_top_level_agent_takes_them_and_only_what_its_role_declares_and_the_rules_allow(tmp_path, brave_role):
     write(tmp_path, f"---\nname: vaulted\nsecret.demo_token: {CANARY}\nsecret.brave_api_key: brave-value-333333\n---\n")
     named = ss.get("vaulted")
     on_the_wire = skillset_of(with_skillset(new_text_message("x"), named))                  # what the agent actually receives
@@ -260,7 +260,7 @@ def test_the_page_saves_secrets_and_never_gets_a_value_back(client, tmp_path):
     assert client.get("/api/skillsets/vaulted").json()["status"][0]["source"] == "missing"
 
 
-def test_a_save_says_what_is_stored_unused_and_still_missing(client):
+def test_a_save_says_what_is_stored_unused_and_still_missing(client, brave_role):
     body = {"name": "narrow", "roles": ["critic"], "credentials": None, "secrets": {"demo_token": CANARY}}
     r = client.post("/api/skillsets", json=body)
     assert r.status_code == 200 and r.json()["secrets"]["unused"] == ["demo_token"]            # stored, but credential_check may not run

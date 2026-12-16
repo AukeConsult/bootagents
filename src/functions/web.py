@@ -25,7 +25,7 @@ guessed. Everything stays on that site (the fetcher is limited to its domain, ho
 bearer key (the credential `site_bearer_token`) is sent as `Authorization: Bearer ...` only to the exact host the task names,
 only over https and only when the skill lists that site by name in `sites`: a role with `sites: *` never sends it, because a
 page or a poisoned task could otherwise name any site and collect the key."""
-import html, ipaddress, re, socket, threading, time
+import html, ipaddress, os, re, socket, threading, time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
@@ -37,6 +37,17 @@ from functions.tools import Tool
 
 AGENT = "bootagents"
 USER_AGENT = f"{AGENT}-web/0.1 (a2a agent demo)"
+CONTACT_ENV = "BOOTAGENTS_WEB_CONTACT"
+
+
+def user_agent() -> str:
+    """What every web request calls itself. Some sites (Wikipedia, for one) answer 403 to a client that does not say who to contact;
+    the person running this sets BOOTAGENTS_WEB_CONTACT (a page address or an email, in .env) and it is added in the form those sites
+    ask for. Nothing is added unless they set it, and a value with a bracket, a control character or more than 120 characters is ignored."""
+    contact = os.environ.get(CONTACT_ENV, "").strip()
+    if contact and len(contact) <= 120 and contact.isprintable() and not any(c in contact for c in "()"):
+        return f"{AGENT}-web/0.1 ({contact})"
+    return USER_AGENT
 MAX_BYTES = 2_000_000
 MAX_REDIRECTS = 5
 TIMEOUT = 10.0
@@ -138,7 +149,7 @@ class Fetcher:
         `bearer` is (host, key): the key is sent only to exactly that host, over https (so never to a redirect's other host)."""
         host, url = self.check(url)
         self.pace(host)
-        headers = {"User-Agent": USER_AGENT, "Accept": accept}
+        headers = {"User-Agent": user_agent(), "Accept": accept}
         if bearer and host == bearer[0] and urlsplit(url).scheme == "https":
             headers["Authorization"] = f"Bearer {bearer[1]}"
         with httpx.Client(transport=self.transport, timeout=TIMEOUT, follow_redirects=False, headers=headers) as client:
@@ -269,7 +280,7 @@ def brave_search(query: str, count: int, transport=None) -> dict:
     """Search with the Brave Search API (the key is the credential `brave_api_key`). Returns title, url and snippet of each hit."""
     if not 1 <= len(query) <= MAX_QUERY or not 1 <= count <= MAX_SEARCH_COUNT:
         raise ValueError(f"the query must be 1 to {MAX_QUERY} characters and count 1 to {MAX_SEARCH_COUNT}")
-    headers = {"X-Subscription-Token": vault.get(PROVIDERS["brave"]), "Accept": "application/json", "User-Agent": USER_AGENT}
+    headers = {"X-Subscription-Token": vault.get(PROVIDERS["brave"]), "Accept": "application/json", "User-Agent": user_agent()}
     try:
         with httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, headers=headers) as client:
             r = client.get(SEARCH_URL, params={"q": query, "count": count, "text_decorations": "false", "safesearch": "moderate"})
@@ -313,6 +324,9 @@ def make_tools(fetcher: Fetcher, search: str | None = None, transport=None) -> d
                "text": text[start:start + max_chars], "next_start": start + max_chars if start + max_chars < len(text) else None}
         if links: out["links"] = links
         if r.truncated: out["note_size"] = f"the page was cut at {MAX_BYTES} bytes"
+        if r.status_code in (403, 429) and not os.environ.get(CONTACT_ENV):
+            out["note"] = (f"the site refused the request ({r.status_code}). Some sites, Wikipedia among them, only answer a client that names "
+                           f"a contact: the person can set {CONTACT_ENV} in .env. A page that asks to prove you are not a robot cannot be read at all.")
         out["warning"] = UNTRUSTED
         return out
 

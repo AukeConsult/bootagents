@@ -76,4 +76,4 @@ def test_the_smoke_test_checks_that_the_roles_and_pages_are_in_the_build():
     smoke = (LINUX / "smoke.sh").read_text(encoding="utf-8")
     for page in ("/roles", "/skills", "/workers", "/interfaces"):
         assert page in smoke
-    assert "read_rows update_rows delete_rows" in smoke
+    assert "word_counter sql" in smoke

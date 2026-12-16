@@ -6,6 +6,7 @@ import threading
 import time
 from types import SimpleNamespace
 import pytest
+import json
 from functions import llm
 
 SPAWN_AND_ASK = [llm.spawn_tool(), llm.ASK_TOOL]
@@ -50,6 +51,7 @@ def fake_anthropic(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(AsyncAnthropic=Client))
     monkeypatch.setattr(llm, "LIVE", True)
+    monkeypatch.setattr(llm, "CACHE", False)                      # (the shape with cache marks is tested in test_token_use)
     monkeypatch.setattr(llm, "_client_cache", None)
     return seen
 
@@ -185,3 +187,19 @@ def test_chat_turn_blocks_are_ready_to_append_to_the_history():
 def test_system_prompt_offers_the_catalog_only_when_spawning_is_allowed():
     assert "spawn_subagents" in llm.system_prompt("analyst", True)
     assert "spawn_subagents" not in llm.system_prompt("analyst", False)
+
+
+def test_a_planner_is_told_the_current_roles_decide_what_can_be_done_not_earlier_answers():
+    """An earlier answer 'my tools only cover contacts and notes' went forward in the brief and made the lead refuse a table it could store."""
+    s = llm.system_prompt("lead", True, brief="Human: store it\nResult: I can't create a table.")
+    assert "never tell the human that something cannot be done" in s and "- sql [" in s
+    assert "do not take that as true now" in s
+    assert "do not take that as true now" not in llm.system_prompt("lead", True)
+
+
+def test_a_spawn_call_with_the_array_as_text_or_a_bad_item_is_an_error_the_model_can_fix_not_a_crash():
+    good = [{"role": "critic", "task": "x"}]
+    assert llm.subagent_list(good) == good and llm.subagent_list(json.dumps(good)) == good          # JSON text is accepted
+    for bad in ("not json", "[]", None, [], ["critic"], [{"role": "critic"}], [{"role": 1, "task": "x"}], {"role": "critic", "task": "x"}):
+        with pytest.raises(ValueError, match="subagents"):
+            llm.subagent_list(bad)

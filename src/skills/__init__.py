@@ -18,13 +18,15 @@ input, output. Optional:
               loop:   an LLM loop that can also start sub-agents
               repeat: no LLM; runs the `worker` role, then asks the `check` role whether the task is done, and goes
                       round again with the checker's feedback until it is (at most `max_rounds` times)
-              sql:    an LLM agent that reads and writes the SQLite tables described under `## Tables` in the body,
-                      through generated, parameterised tools (needs `database`); see functions.sql
+              sql:    an LLM agent that is a general SQL interface to one SQLite database (read, insert, update; creates
+                      a missing table), through typed, parameterised tools (needs `database` or `connection`); see functions.sql
               web:    an LLM agent that reads web pages (and searches the web, if `search` names a provider) through
                       a locked-down fetcher, only on the sites it lists (needs `sites`); see functions.web
   handler   module.path:function  the function a plain agent runs (must be registered with functions.tools.tool)
   tools     comma-separated tool names an llm/loop agent may call
   database  a sql role only: the SQLite file name, kept in the work area (works/); never a path
+  table     a sql role only, optional: the table(s) it works on, comma-separated names; without it the role may use any table of its
+            database. With it the tools refuse every other table (a role for one table), and it may create these if they are missing
   connection  a sql role only, instead of `database`: the NAME of a credential (secrets.env) that holds the connection string
             (`sqlite:///<file>`). The value is never in the skill file, a task or a log; the role also needs the credential held
             to work. Exactly one of `database` and `connection`
@@ -53,7 +55,7 @@ is lowercase letters, digits and `_` and no built-in role's, its `runnable` is o
 `handler` and a role's `tools` are functions already registered with @tool, and sql and web roles keep their own executables.
 A user file that breaks a rule is skipped and listed by `load_errors()`, so it cannot stop an agent from starting; the folder is
 looked at again once a second, so a new skill is used without a restart. The Skills page writes these files (`save_user`)."""
-import functools, hashlib, os, re, time
+import contextlib, contextvars, functools, hashlib, json, os, re, time
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -69,7 +71,7 @@ PATH = r"[\w.]+:\w+"                # module.path:Name, for runnable and handler
 KINDS = ("plain", "llm", "loop", "repeat", "sql", "web")
 KIND_LABEL = {"plain": "plain: Python function, no LLM", "llm": "llm", "loop": "llm loop: can start sub-agents",
               "repeat": "repeat: runs a worker until a checker says done",
-              "sql": "sql: reads and writes the database tables it describes",
+              "sql": "sql: a general SQL interface: reads, inserts and updates rows of its database",
               "web": "web: reads web pages and searches the web"}
 
 
@@ -94,7 +96,7 @@ class Skill:
     max_rounds: int = 0             # repeat agents: the most rounds to run
     database: str = ""              # sql agents: the SQLite file, in the work area (or "" when `connection` is used)
     connection: str = ""            # sql agents: the credential that holds the connection string (or "" when `database` is used)
-    tables: tuple = ()              # sql agents: the tables described in the body (functions.sql.Table)
+    table: tuple[str, ...] = ()     # sql agents: the only tables they may use (empty: any table of the database)
     sites: tuple[str, ...] = ()     # web agents: the domains they may read, or ("*",)
     search: str = ""                # web agents: the search provider, if they may search
     max_requests: int = 0           # web agents: the most web requests one task may make
@@ -150,7 +152,7 @@ def parse(text: str) -> Skill:
         extra["max_rounds"] = int(rounds)
     elif any(meta.get(k) for k in ("worker", "check", "max_rounds")):
         raise ValueError("only a repeat skill has worker, check and max_rounds")
-    body, database, connection = rest.strip(), meta.get("database", ""), meta.get("connection", "")
+    body, database, connection, table = rest.strip(), meta.get("database", ""), meta.get("connection", ""), meta.get("table", "")
     if kind == "sql":
         if database and connection:
             raise ValueError("a sql skill has a database or a connection, not both")
@@ -158,12 +160,9 @@ def parse(text: str) -> Skill:
             vault.check_names([connection])                             # the name of a credential, never its value
         else:
             sql.database_path(database)                                 # a plain file name, or ValueError
-        tables = sql.parse_tables(body)
-        if not tables:
-            raise ValueError("a sql skill describes its tables under a '## Tables' heading in its body")
-        extra = {"database": database, "connection": connection, "tables": tables}
-    elif database or connection:
-        raise ValueError("only a sql skill has a database or a connection")
+        extra = {"database": database, "connection": connection, "table": sql.parse_tables(table)}
+    elif database or connection or table:
+        raise ValueError("only a sql skill has a database, a connection or a table")
     if kind == "web":
         search = meta.get("search", "")
         if search and search not in web.SEARCHES:
@@ -209,7 +208,7 @@ builtin = functools.lru_cache(maxsize=None)(read_builtin)      # the built-in sk
 
 USER_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 USER_KEYS = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output", "kind", "handler",
-             "tools", "credentials", "worker", "check", "max_rounds", "database", "connection", "sites", "search", "max_requests")
+             "tools", "credentials", "worker", "check", "max_rounds", "database", "connection", "table", "sites", "search", "max_requests")
 RESCAN = 1.0                          # seconds between looks at the folder
 _user = {"dir": None, "at": -1e9, "sig": None, "skills": {}, "errors": {}}
 
@@ -377,12 +376,160 @@ def template(name: str) -> dict:
             "instructions": body.strip()}
 
 
+# ---------------------------------------------------------------- roles embedded in a skillset
+
+MAX_EMBEDDED = 10                     # roles one skillset may define
+MAX_EMBEDDED_TEXT = 8_000             # characters of one embedded role's instructions
+MAX_EMBEDDED_WIRE = 400_000           # bytes of definitions handed to a child process
+_FIELD_KEYS = (*USER_KEYS, "spawnable")
+_embedded_var: contextvars.ContextVar = contextvars.ContextVar("embedded_skills", default=((), {}))   # (definitions, skills) of this task
+_adopted = {"defs": (), "skills": {}}  # what this process was handed by its parent at start-up: a child process serves one task
+
+
+def normalize_def(d) -> dict:
+    """An embedded role as `{"fields": {...}, "instructions": "..."}` (the shape the Skills form and `template` use), strictly:
+    ValueError for anything else. The fields are the keys of a skill file; each value is a text, a list of texts, a number or
+    (spawnable) a flag."""
+    if not isinstance(d, dict) or set(d) != {"fields", "instructions"}:
+        raise ValueError('a role in a skillset is {"fields": {...}, "instructions": "..."}')
+    fields, instructions = d["fields"], d["instructions"]
+    if not isinstance(fields, dict) or not isinstance(instructions, str):
+        raise ValueError('a role in a skillset is {"fields": {...}, "instructions": "..."}')
+    if bad := sorted(set(fields) - set(_FIELD_KEYS)):
+        raise ValueError(f"a role in a skillset has no field {bad[0]!r}")
+    clean = {}
+    for k, v in fields.items():
+        if isinstance(v, bool) and k == "spawnable":
+            clean[k] = v
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            clean[k] = v
+        elif isinstance(v, str) or (isinstance(v, list) and all(isinstance(i, str) for i in v)):
+            clean[k] = v
+        else:
+            raise ValueError(f"the field {k} of a role in a skillset must be a text, a list of texts or a number")
+    if len(instructions) > MAX_EMBEDDED_TEXT:
+        raise ValueError(f"the instructions of a role in a skillset are at most {MAX_EMBEDDED_TEXT} characters")
+    return {"fields": clean, "instructions": instructions}
+
+
+def def_from_text(text: str) -> dict:
+    """An embedded role from the text of a skill document (frontmatter, then the instructions)."""
+    meta, body = _split(text)
+    fields = {k: meta[k] for k in _FIELD_KEYS if k in meta and k != "spawnable"}
+    if meta.get("spawnable", "yes").lower() == "no":
+        fields["spawnable"] = False
+    return normalize_def({"fields": fields, "instructions": body.strip()})
+
+
+def def_text(d: dict) -> str:
+    """The text of a skill document for an embedded role."""
+    return dump(d["fields"], d["instructions"])
+
+
+def def_hash(d: dict) -> str:
+    """A short hash of an embedded role: changes when the role is edited."""
+    return hashlib.sha256(json.dumps(d, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
+def embedded_skills(defs) -> dict[str, Skill]:
+    """The roles a skillset defines, checked like the files in works/skills (they bring no code, only configuration and
+    instructions): the minimum of their kind, a runnable some built-in role uses, registered tools and handlers, a name that no
+    other role has. A repeat role's worker and checker may be roles of the catalog or of the same skillset. ValueError names the role."""
+    from functions import requirements
+    defs = [normalize_def(d) for d in defs]
+    if len(defs) > MAX_EMBEDDED:
+        raise ValueError(f"a skillset defines at most {MAX_EMBEDDED} roles")
+    base, found = {**builtin(), **_scan()["skills"]}, {}
+    for d in defs:
+        label = str(d["fields"].get("name") or "a role")
+        try:
+            problems = requirements.static_problems(d["fields"], d["instructions"])
+            if problems:
+                raise ValueError("; ".join(problems))
+            s = parse(def_text(d))
+            _check_user(s, f"{s.name}.md", base)
+            if s.name in found:
+                raise ValueError("it is defined twice")
+        except ValueError as e:
+            raise ValueError(f"the role {label} of the skillset: {e}") from None
+        found[s.name] = s
+    for s in found.values():
+        try:
+            _check_roles(s, {**base, **found})
+        except ValueError as e:
+            raise ValueError(f"the role {s.name} of the skillset: {e}") from None
+    return found
+
+
+def use_embedded(defs) -> contextvars.Token:
+    """From here on, in this context, the roles `defs` exist besides the catalog (load/get/names see them). Undo with
+    reset_embedded(token), in the same context. ValueError if they are not valid."""
+    defs = tuple(normalize_def(d) for d in defs)
+    return _embedded_var.set((defs, embedded_skills(defs)))
+
+
+def reset_embedded(token: contextvars.Token) -> None:
+    _embedded_var.reset(token)
+
+
+@contextlib.contextmanager
+def view(defs):
+    """`with view(defs):` the roles `defs` exist inside the block (to check or describe a skillset that defines them)."""
+    token = use_embedded(defs)
+    try:
+        yield _embedded_var.get()[1]
+    finally:
+        reset_embedded(token)
+
+
+def embedded() -> dict[str, Skill]:
+    """The roles of the skillset in force (this task's, or the ones this process was handed), by name."""
+    mine = _embedded_var.get()[1]
+    return {**_adopted["skills"], **mine} if mine else _adopted["skills"]
+
+
+def embedded_defs() -> list[dict]:
+    """Their definitions, to hand to a child process."""
+    return list({d["fields"]["name"]: d for d in (*_adopted["defs"], *_embedded_var.get()[0])}.values())
+
+
+def embedded_needed(role: str, defs: list[dict]) -> list[dict]:
+    """Of the definitions `defs`, the ones a sub-agent that runs as `role` can need: its own, the worker and checker of a repeat
+    role, and all of them for a loop role (it may start any role of the set). Any other kind starts nobody, so it gets its own only."""
+    skill = get(role)
+    names = {role}
+    if skill.kind == "loop": return list(defs)
+    if skill.kind == "repeat": names |= {skill.worker, skill.check}
+    return [d for d in defs if d["fields"]["name"] in names]
+
+
+def embedded_wire(role: str | None = None) -> str:
+    """The definitions as the text handed to a child process on its stdin ("" when there are none). With `role` only the ones that
+    sub-agent can need (embedded_needed), so a child is not given the whole set."""
+    defs = embedded_defs()
+    if role is not None: defs = embedded_needed(role, defs)
+    return json.dumps(defs, separators=(",", ":"), ensure_ascii=False) if defs else ""
+
+
+def adopt(wire: str) -> None:
+    """A child process takes the roles its parent handed it (embedded_wire), for the rest of its life. ValueError if invalid."""
+    try:
+        defs = json.loads(wire)
+    except ValueError:
+        raise ValueError("the roles handed down are not JSON") from None
+    if not isinstance(defs, list):
+        raise ValueError("the roles handed down are a list")
+    defs = tuple(normalize_def(d) for d in defs)
+    _adopted.update(defs=defs, skills=embedded_skills(defs))
+
+
 # ---------------------------------------------------------------- the catalog the agents use
 
 def load() -> dict[str, Skill]:
-    """Every skill an agent can be given: the built-in ones and those the user added, keyed by name, sorted by name."""
-    base, user = builtin(), _scan()["skills"]
-    return {**dict(sorted({**base, **user}.items()))} if user else base
+    """Every skill an agent can be given: the built-in ones, those the user added and those the skillset in force defines
+    (see use_embedded), keyed by name, sorted by name."""
+    base, user, own = builtin(), _scan()["skills"], embedded()
+    return {**dict(sorted({**base, **user, **own}.items()))} if user or own else base
 
 
 def names() -> list[str]:
@@ -474,10 +621,7 @@ def describe(s: Skill) -> dict:
     if s.kind == "web":
         d.update(sites=list(s.sites), search=s.search, max_requests=s.max_requests)
     if s.kind == "sql":
-        d.update(database=s.database, connection=s.connection, tables=[
-            {"name": t.name, "description": t.description, "allow": list(t.allow),
-             "columns": [{"name": c.name, "type": c.type, "key": c.key, "required": c.required} for c in t.columns]}
-            for t in s.tables])
+        d.update(database=s.database, connection=s.connection, table=list(s.table), sql_tools=list(sql.TOOL_NAMES))
     return d
 
 
@@ -501,10 +645,9 @@ def _role_section(s: Skill) -> list[str]:
                       else f"may search the web ({s.search}); " if s.search else "cannot search; ")
                    + f"at most {s.max_requests} web requests per task; it only reads, and what it reads is untrusted")
     if s.kind == "sql":
-        out.append((f"- **Database:** the connection string held as the credential `{s.connection}` (SQLite)" if s.connection else f"- **Database:** `{s.database}` (SQLite)") + "; the agent can only do what each table's `Allow` says")
-        out += [f"- **Table `{t.name}`:** may {', '.join(t.allow)}; columns " +
-                ", ".join(f"`{c.name}` ({c.type}{', key' if c.key else ''}{', required' if c.required else ''})"
-                          for c in t.columns) for t in s.tables]
+        out.append((f"- **Database:** the connection string held as the credential `{s.connection}` (SQLite)" if s.connection else f"- **Database:** `{s.database}` (SQLite)") + "; the agent creates a table only when it is missing, and can read, insert and update rows (never delete or drop)"
+                   + (f"; it works only on the table(s) {', '.join(f'`{t}`' for t in s.table)}" if s.table else ""))
+        out.append("- **Tools:** " + ", ".join(f"`{n}`" for n in sql.TOOL_NAMES))
     if s.tools:
         out.append("- **Tools:** " + "; ".join(f"`{n}` ({tools.get(n).description.rstrip('.')})" for n in s.tools))
     if credentials_of(s):
@@ -542,8 +685,9 @@ def catalog_markdown() -> str:
         "| repeat | Does a task again and again until a condition is met: it runs a worker role, then a checker role "
         "that says whether the result is good enough, and goes round again with the checker's feedback. Its result "
         "is the worker's last result. | its worker and checker only | no |",
-        "| sql | An LLM conversation whose tools read and write the database tables its role describes (find, add, "
-        "update, delete rows, each only if the role allows it). It cannot run any other SQL. | no | yes |",
+        "| sql | An LLM conversation that is a general SQL interface to one database: it turns an instruction in words "
+        "into typed operations that create a table when it is missing, insert rows (checking first for an existing row "
+        "when a key is named), read rows and update rows. It cannot delete rows or run any other SQL. | no | yes |",
         "| web | An LLM conversation whose tools read web pages (text, links, tables) and, if the role allows, search the "
         "web. It reads only the sites its role lists, only public addresses and only what robots.txt allows. It "
         "cannot log in or run JavaScript, and what it returns comes from the internet, so treat it as untrusted. "
@@ -569,7 +713,7 @@ def catalog_markdown() -> str:
         "3. Prefer a `plain` role for exact data work (looking something up, storing or changing a record, counting). "
         "It costs no LLM call and is deterministic, but it needs exactly the input its **Input** line shows. Use a `web` "
         "role to find or read something on the internet. Use a `sql` "
-        "role to look up or change rows in the tables it lists, when the request is in words rather than exact fields.",
+        "role to store, look up or change rows in a database, when the request is in words rather than exact fields.",
         "4. Prefer an `llm` role for a self-contained piece of thinking or writing. Choose a `loop` role only when "
         "that part itself has independent sub-parts. Choose a `repeat` role when a part must be redone until a "
         "condition holds (valid output, a quality bar, a status that turns ready).",

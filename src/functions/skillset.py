@@ -39,7 +39,15 @@ The file is the only place a value lives: `Skillset.secrets` is filled by `parse
 repr, comparison, `to_dict`, `to_wire`, `snapshot`, `summary` and every API answer, so a value never reaches a message, a session,
 a log or the page. What travels is `secret_names` (names only). A top-level agent that receives a task under a skillset with
 secret names reads the values from the file itself (`secrets_of`, in Agent.execute) and holds them for that task only, through
-functions.vault; sub-agents get them from it through the existing credential hand-down, never from the file."""
+functions.vault; sub-agents get them from it through the existing credential hand-down, never from the file.
+
+**Roles of its own.** A skillset can define roles (`skills` in the JSON document, or `=== skill ===` blocks after the planner text in
+the Markdown form), each a skill as in works/skills (`{"fields": {...}, "instructions": "..."}`, checked by
+`skills.embedded_skills`): they bring no code, may not take the name of another role, and a role a skillset defines is allowed by
+it (`deny_roles` still refuses it). The definitions are only ever in the skillset's file: what travels is `embedded_names`, the names
+(like `secret_names`), and a message that carries definitions is refused. A top-level agent reads the definitions for the task's
+skillset from the file (`embedded_defs`) and holds them for that task (`skills.use_embedded`); a sub-agent is handed them by its
+parent on its stdin (`skills.embedded_wire`, `skills.adopt`), so a role lives for the tasks of that skillset only."""
 import hashlib, json, os, re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,6 +66,7 @@ SECRET = "secret."                 # the prefix of a secret line in the file: `s
 FORMAT = 1                         # the version of the JSON document (`format` in it)
 HIDDEN = "(hidden)"                # what a shown or downloaded copy has in place of a secret value (never read back as one)
 MAX_SECRET = 4_096                 # characters of one value
+SKILL_MARK = "=== skill ==="       # in the Markdown form, the line that starts the definition of a role
 _COPY = re.compile(r"_\d+$")       # 'critic_2' is the second 'critic' of a spawn call
 
 
@@ -77,6 +86,8 @@ class Skillset:
     text: str = ""                            # instructions for the planner, added to its prompt
     secret_names: frozenset = frozenset()     # the credentials this skillset holds a value for (names travel, values never do)
     secrets: dict = field(default_factory=dict, repr=False, compare=False)   # name -> value, only from the file: see the module text
+    embedded_names: frozenset = frozenset()   # the roles this skillset defines (names travel, definitions never do)
+    embedded: tuple = field(default=(), repr=False, compare=False)           # their definitions, only from the file: see the module text
 
     # ---- what it allows
     @property
@@ -84,10 +95,12 @@ class Skillset:
         """True if it restricts nothing and says nothing: it need not travel with the tasks."""
         return (self.roles is None and not self.deny_roles and self.tools is None and not self.deny_tools
                 and self.credentials is None and all(getattr(self, k) is None for k in INTS) and not self.text.strip()
-                and not self.secret_names)                    # (it must travel, so the agent knows to read its secrets)
+                and not self.secret_names and not self.embedded_names)     # (it must travel, so the agent knows to read its secrets and roles)
 
     def allows_role(self, role: str) -> bool:
         names = {role, _COPY.sub("", role)}
+        if names & self.embedded_names:                       # a role the skillset defines is allowed by it (and refused by deny_roles)
+            return not names & self.deny_roles
         return (self.roles is None or bool(names & self.roles)) and not names & self.deny_roles
 
     def allows_tool(self, name: str) -> bool:
@@ -108,6 +121,7 @@ class Skillset:
         if self.tools is not None: bits.append(f"tools: {', '.join(sorted(self.tools)) or 'none'}")
         if self.deny_tools: bits.append(f"no tools: {', '.join(sorted(self.deny_tools))}")
         bits += [f"{k}: {getattr(self, k)}" for k in INTS if getattr(self, k) is not None]
+        if self.embedded_names: bits.append(f"defines: {', '.join(sorted(self.embedded_names))}")
         if self.secret_names: bits.append(f"secrets for: {', '.join(sorted(self.secret_names))}")      # names only
         return "; ".join(bits)
 
@@ -120,17 +134,19 @@ class Skillset:
         for k in INTS:
             d[k] = getattr(self, k)
         if self.secret_names: d["secret_names"] = sorted(self.secret_names)           # names only, and only when there are some
+        if self.embedded_names: d["embedded_names"] = sorted(self.embedded_names)     # so are the names of the roles it defines
         return d
 
     def to_wire(self) -> str:
         return json.dumps(self.to_dict(), separators=(",", ":"), ensure_ascii=False)
 
 
-def from_dict(d) -> Skillset:
-    """A skillset from its data form, strictly: ValueError for anything that is not exactly that."""
+def from_dict(d, files: bool = False) -> Skillset:
+    """A skillset from its data form, strictly: ValueError for anything that is not exactly that. With `files` (a document, the
+    file or the page's form: never a message) it may also define roles (`skills`); a message that does is refused."""
     if not isinstance(d, dict):
         raise ValueError("a skillset is a JSON object")
-    unknown = set(d) - {*KEYS, "text", "secret_names"}
+    unknown = set(d) - {*KEYS, "text", "secret_names", "embedded_names", *(("skills",) if files else ())}
     if unknown:
         raise ValueError(f"unknown skillset field {sorted(unknown)[0]!r}")
     name, description, text = d.get("name", DEFAULT), d.get("description", ""), d.get("text", "")
@@ -157,6 +173,17 @@ def from_dict(d) -> Skillset:
     if not (isinstance(names, list) and len(names) <= 500 and all(isinstance(i, str) and ITEM.fullmatch(i) for i in names)):
         raise ValueError("secret_names must be a list of names")
     kw["secret_names"] = frozenset(names)
+    own = d.get("embedded_names") or []
+    if not (isinstance(own, list) and len(own) <= 500 and all(isinstance(i, str) and ITEM.fullmatch(i) for i in own)):
+        raise ValueError("embedded_names must be a list of names")
+    kw["embedded_names"] = frozenset(own)
+    if files and d.get("skills"):
+        import skills
+        if not isinstance(d["skills"], list):
+            raise ValueError("skills must be a list of roles")
+        defs = tuple(skills.normalize_def(x) for x in d["skills"])
+        kw["embedded"] = defs
+        kw["embedded_names"] = frozenset(str(x["fields"].get("name", "")).strip() for x in defs) - {""}
     return Skillset(**kw)
 
 
@@ -181,6 +208,7 @@ def combine(a: Skillset | None, b: Skillset | None) -> Skillset | None:
         roles=meet(a.roles, b.roles), deny_roles=a.deny_roles | b.deny_roles,
         tools=meet(a.tools, b.tools), deny_tools=a.deny_tools | b.deny_tools,
         credentials=meet(a.credentials, b.credentials),
+        embedded_names=frozenset(n for n in a.embedded_names if b.allows_role(n)),    # the first one's roles (the task's), if the second allows them
         **{k: low(getattr(a, k), getattr(b, k)) for k in INTS},
         text="\n\n".join(dict.fromkeys(t for t in (a.text.strip(), b.text.strip()) if t)))      # the same text twice is said once
 
@@ -193,6 +221,7 @@ def parse(text: str) -> Skillset:
     m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
     if not m:
         raise ValueError("a skillset file must start with a --- frontmatter block")
+    planner, *blocks = re.split(rf"^{re.escape(SKILL_MARK)}[ \t]*\n", m.group(2), flags=re.M)
     meta, secrets = {}, {}
     for line in m.group(1).splitlines():
         if not line.strip() or line.lstrip().startswith("#"):
@@ -219,7 +248,10 @@ def parse(text: str) -> Skillset:
         meta[key] = value
     if not meta.get("name"):
         raise ValueError("a skillset needs a name")
-    d = {"name": meta["name"], "description": meta.get("description", ""), "text": m.group(2).strip()}
+    d = {"name": meta["name"], "description": meta.get("description", ""), "text": planner.strip()}
+    if blocks:
+        import skills
+        d["skills"] = [skills.def_from_text(b) for b in blocks]
     for k in LISTS:
         items = [i.strip() for i in meta.get(k, "").split(",") if i.strip()]
         if k.startswith("deny_"):
@@ -233,7 +265,7 @@ def parse(text: str) -> Skillset:
             if not meta[k].isdigit():
                 raise ValueError(f"{k} must be a whole number")
             d[k] = int(meta[k])
-    sk = from_dict(d)
+    sk = from_dict(d, files=True)
     return replace(sk, secrets=secrets, secret_names=frozenset(secrets)) if secrets else sk
 
 
@@ -256,7 +288,13 @@ def dump(sk: Skillset, mask: bool = False) -> str:
         if "\n" in value or "\r" in value:
             raise ValueError(f"the secret for {name} must be one line")
         lines.append(f"{SECRET}{name}: {value}")
-    return "\n".join([*lines, "---", sk.text.strip(), ""])
+    if re.search(rf"^{re.escape(SKILL_MARK)}", sk.text, re.M):
+        raise ValueError(f"the instructions must not have a line that starts with {SKILL_MARK}")
+    out = ["\n".join([*lines, "---", sk.text.strip(), ""])]
+    if sk.embedded:
+        import skills
+        out += [f"{SKILL_MARK}\n{skills.def_text(d)}" for d in sk.embedded]
+    return "\n".join(out)
 
 
 def to_document(sk: Skillset, mask: bool = False) -> dict:
@@ -264,6 +302,7 @@ def to_document(sk: Skillset, mask: bool = False) -> dict:
     a screen or a download, which never has a value) only their names in `secret_names`."""
     d = sk.to_dict()
     doc = {"format": FORMAT, **{k: d[k] for k in ("name", "description", *LISTS, *INTS)}, "text": d["text"]}
+    if sk.embedded: doc["skills"] = [dict(x) for x in sk.embedded]                   # roles hold credential names, never values
     if mask:
         if sk.secret_names: doc["secret_names"] = sorted(sk.secret_names)
     elif sk.secrets:
@@ -289,6 +328,7 @@ def parse_json(text: str) -> Skillset:
         raise ValueError(f"unknown skillset format: this code reads format {FORMAT}")
     secrets = doc.pop("secrets", None) or {}
     doc.pop("secret_names", None)                                 # a copy that was shown: the names come from the values
+    doc.pop("embedded_names", None)                               # likewise: the names come from the roles
     if not isinstance(secrets, dict):
         raise ValueError('secrets must be {"credential name": "value"}')
     kept = {}
@@ -299,7 +339,7 @@ def parse_json(text: str) -> Skillset:
             raise ValueError(f"the secret for {name} must be a non-empty text")
         if value != HIDDEN:
             kept[name] = value
-    sk = from_dict(doc)
+    sk = from_dict(doc, files=True)
     return replace(sk, secrets=kept, secret_names=frozenset(kept)) if kept else sk
 
 
@@ -339,10 +379,27 @@ def get(name: str) -> Skillset:
         raise LookupError(f"no skillset {name!r}") from None
     if not p.is_file():
         raise LookupError(f"no skillset {name!r}")
-    sk = (parse_json if p.suffix == ".json" else parse)(p.read_text(encoding="utf-8"))
+    sk = (parse_json if p.suffix == ".json" else parse)(p.read_text(encoding="utf-8-sig"))
     if sk.name != p.stem:
         raise ValueError(f"{p.name}: the name inside ({sk.name!r}) must match the file name")
     return sk
+
+
+def embedded_defs(named: Skillset) -> list[dict]:
+    """The definitions of the roles `named` (the skillset a message carries: names only) lets a task use, read from the skillset's
+    file now, so an edit counts for the next task. Only the roles the message names (a snapshot's), never one added to the file
+    since. ValueError if the file no longer defines one of them. A message cannot bring a definition: this is the only way in."""
+    if not named.embedded_names:
+        return []
+    try:
+        sk = get(named.name)
+    except LookupError:
+        raise ValueError(f"the skillset {named.name!r} is gone, so the roles it defined are not available") from None
+    mine = {x["fields"].get("name"): x for x in sk.embedded}
+    missing = sorted(named.embedded_names - set(mine))
+    if missing:
+        raise ValueError(f"the skillset {named.name!r} no longer defines the role(s) {', '.join(missing)}")
+    return [mine[n] for n in sorted(named.embedded_names)]
 
 
 def secrets_of(name) -> dict[str, str]:
@@ -377,6 +434,15 @@ def credential_status(sk: Skillset) -> list[dict]:
     """For each credential that a role this skillset lets run uses: who uses it, where its value would come from (the skillset,
     secrets.env, the environment: in that order, else missing), whether the skillset hands it down, and what a missing one costs.
     Never a value."""
+    import skills
+    try:
+        with skills.view(sk.embedded):
+            return _credential_status(sk)
+    except ValueError:                                     # its roles are not valid: validate says so, there is nothing to show here
+        return []
+
+
+def _credential_status(sk: Skillset) -> list[dict]:
     import skills
     out = []
     for n, row in sorted(credential_info().items()):
@@ -421,8 +487,7 @@ def known_tools() -> list[str]:
     names = set(tools._REGISTRY) | {"web_fetch", "web_tables", "web_search", *web.SITE_TOOLS}
     for s in skills.load().values():
         if s.kind == "sql":
-            try: names |= set(sql.make_tools(sql.database_path(s.database), s.tables))
-            except Exception: pass                            # a role whose database cannot be opened here still has its other tools
+            names |= set(sql.TOOL_NAMES)
     return sorted(names)
 
 
@@ -435,7 +500,8 @@ def validate(sk: Skillset) -> None:
         raise ValueError("the name must not start or end with spaces")
     if sk.name in builtin():
         raise ValueError(f"{sk.name!r} is built in and cannot be replaced")
-    roles = {s.name for s in skills.load().values() if s.spawnable}
+    found = skills.embedded_skills(sk.embedded)                       # the roles it defines are checked like user skills
+    roles = {s.name for s in skills.load().values() if s.spawnable} | {n for n, s in found.items() if s.spawnable}
     for k in ("roles", "deny_roles"):
         bad = sorted((getattr(sk, k) or frozenset()) - roles)
         if bad:
@@ -447,7 +513,8 @@ def validate(sk: Skillset) -> None:
             raise ValueError(f"{k}: no such tool: {', '.join(bad)}")
     vault.check_names(sorted(sk.credentials or ()))
     vault.check_names(sorted(sk.secrets))
-    known_credentials = {n for s in skills.load().values() for n in skills.credentials_of(s)}
+    with skills.view(sk.embedded):
+        known_credentials = {n for s in skills.load().values() for n in skills.credentials_of(s)}
     for name, value in sk.secrets.items():
         if name not in known_credentials:
             raise ValueError(f"no role of the catalog uses a credential called {name}")
@@ -467,8 +534,13 @@ def warnings(sk: Skillset) -> list[str]:
     """What this skillset takes away from the roles it allows (a credential a role cannot work without, the tools a role is built
     on), so the page can say it. Not an error: a skillset may refuse them on purpose, and the planner is then told the role is
     unusable. See functions.requirements."""
+    import skills
     from functions import requirements
-    return requirements.skillset_warnings(sk)
+    try:
+        with skills.view(sk.embedded):
+            return requirements.skillset_warnings(sk)
+    except ValueError:                                     # its roles are not valid: validate says so
+        return []
 
 
 def save(sk: Skillset) -> Path:
@@ -502,7 +574,8 @@ def snapshot(sk: Skillset) -> dict:
     and a short hash of each user skill the policy lets it use, so a later edit of one of those shows."""
     import skills
     allowed = [n for n in skills.user_names() if sk.allows_role(n)]
-    return {"name": sk.name, "policy": sk.to_dict(), "user_skills": skills.user_hashes(allowed)}
+    own = {x["fields"]["name"]: skills.def_hash(x) for x in sk.embedded}              # the roles it defines, by hash
+    return {"name": sk.name, "policy": sk.to_dict(), "user_skills": skills.user_hashes(allowed), **({"embedded": own} if own else {})}
 
 
 def floor() -> Skillset | None:

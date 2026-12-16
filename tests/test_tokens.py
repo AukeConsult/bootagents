@@ -72,7 +72,7 @@ def test_a_live_call_is_counted_from_the_apis_own_numbers(monkeypatch):
     async def client(): return SimpleNamespace(messages=SimpleNamespace(create=create))
     monkeypatch.setattr(llm, "LIVE", True); monkeypatch.setattr(llm, "_client", client)
     turn = asyncio.run(llm.chat("critic", [{"role": "user", "content": "hello"}], []))
-    assert turn.text == "hi" and turn.usage == Tokens(17, 5, 1) and not turn.usage.estimated   # cache reads are billed input too
+    assert turn.text == "hi" and turn.usage == Tokens(17, 5, 1, cache_read=7) and not turn.usage.estimated   # cache reads are billed input too
 
 
 def test_an_llm_agent_counts_every_model_call_of_the_task(monkeypatch):

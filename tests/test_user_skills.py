@@ -150,9 +150,9 @@ def test_the_form_options_name_what_a_user_skill_may_use(client):
 
 
 def test_any_role_can_be_fetched_as_a_template_for_a_new_skill(client):
-    t = client.get("/api/skills/update_rows/template").json()                       # a built-in one, which /source refuses
-    assert t["fields"]["kind"] == "sql" and t["fields"]["database"] == "contacts.db" and t["fields"]["spawnable"] is True
-    assert "## Tables" in t["instructions"] and "- id (integer, key)" in t["instructions"]
+    t = client.get("/api/skills/sql/template").json()                       # a built-in one, which /source refuses
+    assert t["fields"]["kind"] == "sql" and t["fields"]["database"] == "testdb.db" and t["fields"]["spawnable"] is True
+    assert "sql_ensure_table" in t["instructions"]
     assert client.get("/api/skills/lead/template").json()["fields"]["spawnable"] is False
     skills.save_user(POET, "Write a haiku.")
     assert client.get("/api/skills/haiku_poet/template").json() == client.get("/api/skills/haiku_poet/source").json()   # the user's own too
@@ -162,5 +162,5 @@ def test_any_role_can_be_fetched_as_a_template_for_a_new_skill(client):
 
 def test_the_form_is_told_which_roles_of_each_kind_can_be_copied(client):
     by_kind = client.get("/api/skill-options").json()["by_kind"]
-    assert list(by_kind) == list(skills.KINDS) and by_kind["sql"] == ["delete_rows", "read_rows", "update_rows"]
+    assert list(by_kind) == list(skills.KINDS) and by_kind["sql"] == ["sql"]
     assert "researcher" in by_kind["llm"] and "lead" in by_kind["loop"] and all(by_kind.values())
