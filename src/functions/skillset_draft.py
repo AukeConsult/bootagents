@@ -47,6 +47,8 @@ def role_line(role: dict) -> str:
         bits.append(f"reads the web ({'any public site' if '*' in role['sites'] else ', '.join(role['sites'])})"
                     + (f", search: {role['search']}" if role["search"] else ""))
     if role["kind"] == "repeat": bits.append(f"runs {role['worker']} then {role['check']}")
+    if role["kind"] == "api": bits.append("reads one configured API, without a model: " + "; ".join(role["operations"]))
+    if role["kind"] == "files": bits.append("reads one configured file store, without a model: " + ", ".join(role["files"]))
     if role["credentials"]: bits.append("credentials: " + ", ".join(role["credentials"]))
     return "; ".join(bits)
 

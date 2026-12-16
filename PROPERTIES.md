@@ -11,6 +11,9 @@ running agent refuses a role that sets a property its class does not declare.
 ```
 Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, spawnable, param; credentials: credentials
   Plain         properties: handler
+    Connector   properties: endpoint, auth, max_bytes; credentials: auth_token; not: handler
+      API       properties: operations, auth_name, auth_user
+      FileStore properties: store, files, operations; not: auth, auth_token
   LLM           properties: tools, llm_model; credentials: llm_key
     Loop        (nothing more)
       Repeat    properties: worker, check, max_rounds; not: tools, llm_model, llm_key
@@ -91,6 +94,37 @@ Everything of Agent, and:
 |---|---|---|---|---|---|---|
 | `handler` | skill | yes |  |  |  | module.path:function, registered with @tool |
 
+## Connector (the base of the classes below it)
+
+Everything of Plain except `handler`, and:
+
+| Name | Group | Needed | Default | A skillset role may | Shared | What it is |
+|---|---|---|---|---|---|---|
+| `endpoint` | setting | yes |  | point |  | the address of the one system it reaches: an https address, or @name of a folder |
+| `auth` | setting |  | `none` | point |  | none, bearer, header, query or basic |
+| `auth_token` | credential |  | `@{role}_auth_token` | point |  | the token of the site or API it calls; each role has its own |
+| `max_bytes` | setting |  | `2000000` | narrow | yes | the largest answer or file it reads, in bytes |
+
+## API (kind `api`)
+
+Everything of Connector, and:
+
+| Name | Group | Needed | Default | A skillset role may | Shared | What it is |
+|---|---|---|---|---|---|---|
+| `operations` | setting | yes |  | narrow |  | the calls it offers, each `operation.<name>: GET /path?x={x}` |
+| `auth_name` | setting |  |  | point |  | the header or query parameter the key goes in (auth: header or query) |
+| `auth_user` | setting |  |  | point |  | the user name of auth: basic |
+
+## FileStore (kind `files`)
+
+Everything of Connector except `auth`, `auth_token`, and:
+
+| Name | Group | Needed | Default | A skillset role may | Shared | What it is |
+|---|---|---|---|---|---|---|
+| `store` | skill |  | `folder` |  |  | what kind of file store it is: folder |
+| `files` | setting |  | `*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log` | narrow |  | the files it reads: names or paths with wildcards, such as budget.csv or reports/*.csv |
+| `operations` | setting |  | `list, find, read` | narrow |  | which of list, find and read it offers |
+
 ## LLM (kind `llm`)
 
 Everything of Agent, and:
@@ -148,6 +182,6 @@ A role reads a secret through a **slot**: the name its code uses. Which value in
 | a parameter of type `secret` | any role | its `default=@name`, else the same name |
 | `connection` | SQL | the name the role gives |
 | `llm_key` | LLM, Loop, SQL, Web | `llm_key` |
-| `auth_token` | Web (an endpoint, a search, or a site search that lists its sites) | `<role>_auth_token`: one per role |
+| `auth_token` | Web (an endpoint, a search, or a site search that lists its sites), API (`auth` other than none) | `<role>_auth_token`: one per role |
 
 `auth_token` can only be pointed by a skillset role, so one token never reaches two services.

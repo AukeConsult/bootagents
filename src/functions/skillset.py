@@ -609,7 +609,8 @@ def reaches(sk: Skillset) -> list[str]:
             try:
                 for name in sorted(roles):
                     s = skills.get(name)
-                    where = ([f"calls {s.endpoint}"] if s.endpoint else
+                    where = ([f"reads the folder {s.endpoint}"] if s.kind == "files" and s.endpoint else
+                             [f"calls {s.endpoint}"] if s.endpoint else
                              [f"reads {'any public site' if '*' in s.sites else ', '.join(s.sites)}"] if s.kind == "web" else
                              [f"works on the file {s.database}"] if s.database else [])
                     used = [f"@{parameters.target(s, slot)}" for slot in skills.own_credentials(s) if slot != refs.MODEL_KEY or slot in s.own]

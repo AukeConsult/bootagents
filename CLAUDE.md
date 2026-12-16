@@ -46,7 +46,7 @@ with one result. See README.md for the full description.
   standalone agent of a fixed type, which skips the `Worker` factory. It is also spawnable, as the example of a role whose
   skill names a runnable other than `Worker`.
 - `functions.core.agent.Agent` implements the A2A lifecycle (`execute` -> `drive` -> `work` -> `finish`), with `Job`,
-  `Done`, `Pause` and `Result`. The six agent types are base classes in their own modules and only differ in `work()`:
+  `Done`, `Pause` and `Result`. The eight agent types are base classes in their own modules and only differ in `work()`:
   `core.plain_agent.PlainAgent` (no LLM; runs the skill's `handler` function), `core.llm_agent.LLMAgent` (tool loop with
   `llm.chat`, capped by `max_steps`) and `core.loop_agent.LoopAgent(LLMAgent)` (adds the `spawn_subagents` tool; a spawn
   call is a "round": `start_round` -> wait on `job.events` -> `end_round`, and its result goes back to the model as the
@@ -79,6 +79,16 @@ with one result. See README.md for the full description.
   is a new `Agent` subclass in its own module there, plus an entry in `Worker.agent_class` and `skills.KINDS`.
   `work()` returns `Done(text)` or `Pause(text, who)`; a Pause is how a question to the human suspends the task, and
   `deliver_answer` resumes it (the job keeps the whole LLM message history, queue of pending calls, and spawn state).
+- **Connectors** (`functions.core.connector_agent.ConnectorAgent(PlainAgent)`; README "Connectors"): no model; the task is
+  `{"operation", "params"}` and the role's configuration says where it goes. `api_agent.APIAgent` (`kind: api`, `functions.api`)
+  and `file_agent.FileStoreAgent` (`kind: files`, `functions.stores`: `FileStore` is the abstract class, `FolderStore` the only
+  one). **Read only; keep it so** (GET only; writing would be a separate role with a human's approval). The address, the key and
+  the operations are configuration, never from a task or a model. An API call goes through `web.Fetcher(exact=True)` and
+  `get()` (no redirects, public addresses only), the key to that host alone, redacted in every form (`api.forms`); never put an
+  address with a query into an error or a log. A folder is `@name` only, every path resolves inside it (junctions too), the
+  program's folder, `works/` and `.env` are never a root, key-like and hidden files are never given. Results carry
+  `connectors.UNTRUSTED`. A standard connector without an address is left out of the planner and of `blocked_roles`
+  (`skills.configured`), and `skills.effective` returns the same object when nothing applies (the cached built-in catalog).
 - `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
   class (`agent_class`; a loop agent is just `LoopAgent`, it starts sub-agents by the role's `runnable`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
   change the classes in `functions.core`. Roles differ only by skill file.
@@ -148,7 +158,7 @@ with one result. See README.md for the full description.
   allow; an unusable name fails closed). A new agent type that adds tools or starts agents must go through those checks. The
   Skillsets page and `/api/skillsets*`, `/api/skillset-options`, `/api/session/skillset` are the editor; names go through `clean_name`.
 - **Properties and credentials** (`functions.properties`; `PROPERTIES.md`): one hierarchy of declarations that mirrors the agent
-  classes (`Agent` > `Plain`, `LLM` > `Loop` > `Repeat`, `SQL`, `Web`), each with `needs`, `accepts`, `one_of`, `drops` and
+  classes (`Agent` > `Plain` > `Connector` > `API`, `FileStore`; `LLM` > `Loop` > `Repeat`, `SQL`, `Web`), each with `needs`, `accepts`, `one_of`, `drops` and
   hardcoded defaults; a `Property` has a group (skill / setting / credential) and what a skillset role may do with it (describe /
   narrow / point / fixed). It is the single source: `skills.parse` refuses any other key, `skills.overlay` only lets a skillset set
   what is not fixed, `requirements.KINDS` and the forms are built from it, each agent class sets `declares` and
@@ -192,7 +202,7 @@ with one result. See README.md for the full description.
 - `src/skills/` is the skill catalog: one `<role>.md` per agent role (frontmatter: name, description, use_when,
   avoid_when, asks_user (one of `requirements.ASKS_USER`, a fixed choice: never / only if essential information is missing / only if it is unclear which item is meant; the form is a select, `static_problems` refuses other text), `runnable: module.path:Class`, `input` and `output` (the formats the role takes and returns; shown
   to the planner, and `output` is added to an LLM agent's own prompt; a test checks that a plain skill's declared
-  `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql`, `database` (sql), `handler` (plain), `tools`
+  `output` names every field its handler returns); optional `kind: plain|llm|loop|repeat|sql|web|api|files`, `database` (sql), `handler` (plain), `tools`
   (llm/loop), `worker`/`check`/`max_rounds` (repeat; `skills.load` checks both roles exist and are not repeat roles), `spawnable: no`; body: the agent's instructions). `runnable` is the code a loop agent starts for the role
   (`LoopAgent.runnable_for` -> `core.runnable.resolve_runnable`, a lazy import by name, so `functions` still has no
   hard import of `bootagents`); most roles use `bootagents.worker:Worker`, `lead`, `dummy` and `context` have their own. A loop

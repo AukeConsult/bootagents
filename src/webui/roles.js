@@ -26,6 +26,12 @@ function rows(s) {
     add('Web', `may read ${s.sites.includes('*') ? 'any public site' : s.sites.join(', ')}; ` +
                (s.search === 'site' ? 'searches the one site the task names; ' : s.search ? `may search the web (${s.search}); ` : 'cannot search; ') + `at most ${s.max_requests} requests per task; read only`);
   }
+  if (s.kind === 'api' || s.kind === 'files') {
+    add(s.kind === 'api' ? 'API' : 'Folder', s.endpoint ? [h('code', {}, s.endpoint), ' (read only)'] : 'not set up yet: give it an address or a role of a skillset');
+    add('Operations', list(s.operations.map(o => [h('code', {}, o)])));
+    if (s.kind === 'api') add('Authentication', s.auth);
+    if (s.kind === 'files') add('Files', s.files.join(', '));
+  }
   if (s.kind === 'sql') {
     add('Database', s.connection
       ? ['the connection string in .env as ', h('code', {}, `@${s.connection}`), h('small', {}, ' (SQLite; the value is never shown)')]

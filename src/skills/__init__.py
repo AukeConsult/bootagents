@@ -69,7 +69,7 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
-from functions import env, params as parameters, properties, refs, sql, vault, web
+from functions import env, params as parameters, properties, refs, sql, vault, web, api, stores
 from functions.task import DEFAULT_ROUNDS, MAX_ROUNDS
 
 FALLBACK = "generalist"
@@ -77,11 +77,14 @@ FIELDS = ("name", "description", "use_when", "avoid_when", "asks_user", "runnabl
 KIND_RUNNABLE = {"sql": "bootagents.sql_worker:SQLWorker",         # kinds that run in their own executable (Runnable.executable)
                  "web": "bootagents.web_worker:WebWorker"}
 PATH = r"[\w.]+:\w+"                # module.path:Name, for runnable and handler
-KINDS = ("plain", "llm", "loop", "repeat", "sql", "web")
+KINDS = ("plain", "llm", "loop", "repeat", "sql", "web", "api", "files")
+OPERATION = "operation."             # an api skill's calls, one line each: operation.<name>: GET /path/{x}
 KIND_LABEL = {"plain": "plain: Python function, no LLM", "llm": "llm", "loop": "llm loop: can start sub-agents",
               "repeat": "repeat: runs a worker until a checker says done",
               "sql": "sql: a general SQL interface: reads, inserts and updates rows of its database",
-              "web": "web: reads web pages and searches the web"}
+              "web": "web: reads web pages and searches the web",
+              "api": "api: calls one configured HTTP API, read only; no model, the task is the call",
+              "files": "files: reads one configured file store; no model, the task is the call"}
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,14 @@ class Skill:
     refs: tuple = ()                # (property, "@name") the skill file wrote for a setting: read when the role is used
     wrote: frozenset = frozenset()  # the properties the skill file wrote (so a page can say which level set a value)
     own: frozenset = frozenset()    # an overlay: the properties it set, which the skillset's `values` do not override
+    auth: str = ""                  # api agents: how the key is sent (none, bearer, header, query, basic)
+    auth_name: str = ""             # api agents: the header or query parameter the key goes in
+    auth_user: str = ""             # api agents with basic: the user name
+    operations: tuple = ()          # api and files agents: (name, line) of each call they offer (files: the line is "")
+    max_bytes: int = 0              # api and files agents: the largest answer or file they read
+    store: str = ""                 # files agents: the kind of store
+    files: tuple[str, ...] = ()     # files agents: the files they read (names or paths, with wildcards)
+    within: tuple = ()              # files agents: the `files` of the roles this one narrows; a file must be in every group
     absent: tuple = ()              # (property, name): references to names that are not in .env (the role is not ready)
     problems: tuple = ()            # values that do not fit (the role is not ready)
 
@@ -211,10 +222,45 @@ def parse(text: str) -> Skill:
                 raise ValueError("auth_header goes with an endpoint")
             web.check_header(header)
         extra.update(endpoint=endpoint, auth_header=header)
-    elif any(meta.get(k) for k in ("sites", "search", "max_requests", "endpoint", "auth_header")):
+    elif any(meta.get(k) for k in ("sites", "search", "max_requests", "auth_header")) or (
+            meta.get("endpoint") and kind not in properties.CONNECTORS):
         raise ValueError("only a web skill has sites, search, max_requests, endpoint and auth_header")
+    calls = {k[len(OPERATION):]: v for k, v in meta.items() if k.startswith(OPERATION) and v}
+    if calls and kind != "api":
+        raise ValueError("only an api skill has operation.<name> lines")
+    if kind in properties.CONNECTORS:
+        if tools or handler:
+            raise ValueError(f"a {kind} skill has no tools and no handler: its class does the work")
+        endpoint = literal("endpoint")
+        size = _number("max_bytes", literal("max_bytes") or properties.DEFAULT_BYTES, properties.DEFAULT_BYTES)
+        if kind == "files":
+            if meta.get("endpoint") and "endpoint" not in used:
+                raise ValueError("a files skill's endpoint is @name: the folder comes from .env")
+            store = meta.get("store", "folder")
+            if store not in stores.STORES:
+                raise ValueError(f"store must be one of {', '.join(stores.STORES)}, not {store[:40]!r}")
+            files = stores.parse_files(literal("files") or properties.DEFAULT_FILES)
+            extra = {"endpoint": "", "store": store, "files": files, "max_bytes": size,
+                     "operations": tuple((n, "") for n in stores.parse_operations(meta.get("operations", "")))}
+        else:
+            if meta.get("operations"):
+                raise ValueError("an api skill writes its operations as operation.<name>: GET /path lines")
+            if not calls:
+                raise ValueError("an api skill needs at least one operation.<name>: GET /path line")
+            api.operations(calls.items())
+            if endpoint:
+                api.check_base(endpoint)
+            auth = literal("auth") or ("" if "auth" in used else "none")
+            auth_name, auth_user = literal("auth_name"), literal("auth_user")
+            if not {"auth", "auth_name", "auth_user"} & set(used) and (why := api.auth_problem(auth, auth_name, auth_user)):
+                raise ValueError(why)
+            extra = {"endpoint": endpoint, "auth": auth, "auth_name": auth_name, "auth_user": auth_user, "max_bytes": size,
+                     "operations": tuple(calls.items())}
+    elif any(meta.get(k) for k in ("auth", "auth_name", "auth_user", "max_bytes", "store", "files", "operations")):
+        raise ValueError("only an api or files skill has auth, operations, max_bytes, store and files")
     supported = tuple(p.name for p in properties.of(kind) if p.skill_file and p.name != "param")   # the contract of the kind
-    if unknown := [k for k, v in meta.items() if v and not k.startswith(parameters.PREFIX) and k not in supported]:
+    skip = (parameters.PREFIX, *((OPERATION,) if kind == "api" else ()))
+    if unknown := [k for k, v in meta.items() if v and not k.startswith(skip) and k not in supported]:
         raise ValueError(f"a {kind} skill has no property {unknown[0]!r}; it supports {', '.join(supported)}")
     if "llm_key" in supported:
         model = literal("llm_model")
@@ -228,7 +274,7 @@ def parse(text: str) -> Skill:
     return Skill(**{f: meta[f] for f in FIELDS}, instructions=body, params=declared,
                  spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools,
                  credentials=credentials, refs=tuple(sorted(used.items())),
-                 wrote=frozenset(k for k, v in meta.items() if v), **extra)
+                 wrote=frozenset("operations" if k.startswith(OPERATION) else k for k, v in meta.items() if v), **extra)
 
 
 # ---------------------------------------------------------------- the value of a property, from any level
@@ -237,9 +283,10 @@ MODEL_ID = re.compile(r"[A-Za-z0-9_.:/-]{1,100}")
 MODEL_KINDS = properties.owners("llm_key")          # the kinds that call a model
 # the order values are applied in: the sites before the endpoint that replaces them, the endpoint before its header
 _ORDER = ("tools", "database", "connection", "table", "sites", "max_requests", "max_rounds", "endpoint", "auth_header",
-          "credentials", "llm_model", "llm_key")
+          "auth", "auth_name", "auth_user", "operations", "files", "max_bytes", "credentials", "llm_model", "llm_key")
 _CLOSED = {"tools": {"keep_tools": ()}, "database": {"database": ""}, "sites": {"sites": ()}, "endpoint": {"endpoint": "", "sites": ()},
-           "credentials": {"credentials": ()}}            # what an unreadable value leaves (the role is refused anyway)
+           "credentials": {"credentials": ()}, "operations": {"operations": ()},
+           "files": {"files": ()}}                        # what an unreadable value leaves (the role is refused anyway)
 
 
 def _items(value) -> list[str]:
@@ -284,14 +331,32 @@ def _change(s: Skill, prop: str, value, narrow: str) -> dict:
         if narrow and "*" not in s.sites and (extra := sorted(x for x in sites if x == "*" or not web.allowed(x, s.sites))):
             raise ValueError(f"{s.name} may not read {', '.join(extra)}: its sites can only be narrowed")
         return {"sites": sites}
-    if prop in ("max_requests", "max_rounds"):
+    if prop in ("max_requests", "max_rounds", "max_bytes"):
         have = getattr(s, prop)
-        number = _number(prop, value, 50 if prop == "max_requests" else MAX_ROUNDS)
+        number = _number(prop, value, {"max_requests": 50, "max_rounds": MAX_ROUNDS, "max_bytes": properties.DEFAULT_BYTES}[prop])
         if narrow == "strict" and number > have:
             raise ValueError(f"{prop} must be from 1 to {have} (what {s.name} may)")
         return {prop: min(number, have) if narrow == "lower" else number}
     if prop == "endpoint":
+        if s.kind == "api":
+            api.check_base(value)
+            return {"endpoint": value}
+        if s.kind == "files":
+            return {"endpoint": value}                      # the folder is checked where it is opened (and at every task)
         return {"endpoint": value, "sites": (web.check_endpoint(value, s.sites, s.search),)}
+    if prop == "auth":
+        if value not in api.AUTHS:
+            raise ValueError(f"auth must be one of {', '.join(api.AUTHS)}")
+        return {"auth": value}
+    if prop in ("auth_name", "auth_user"):
+        return {prop: value}
+    if prop == "files":
+        chosen = stores.parse_files(value)
+        if narrow and s.files and chosen != s.files:       # any pattern may be set: what the role had still applies as well
+            return {"files": chosen, "within": (*s.within, s.files)}
+        return {"files": chosen}
+    if prop == "operations":
+        return {"operations": _calls(s, value, narrow)}
     if prop == "auth_header":
         if not s.endpoint:
             raise ValueError("auth_header goes with an endpoint")
@@ -309,6 +374,24 @@ def _change(s: Skill, prop: str, value, narrow: str) -> dict:
     if prop == "llm_key":
         return {"llm_key": value}
     raise ValueError(f"{prop} cannot be set")
+
+
+def _calls(s: Skill, value, narrow: str) -> tuple:
+    """The operations of `s` after `value` is laid over them: names to keep, or (api) its own {name: line}. A skillset's role may
+    name its own only when the standard role can already call anything under its endpoint."""
+    have = dict(s.operations)
+    if isinstance(value, dict):
+        if s.kind != "api":
+            raise ValueError("a files role's operations are a list of list, find and read")
+        ops = api.operations(value.items())
+        general = any(re.fullmatch(r"/\{\w+\+\}", op.path) and op.extra for op in api.operations(s.operations).values())
+        if narrow and not general and (extra := sorted(n for n, line in value.items() if have.get(n) != line)):
+            raise ValueError(f"{s.name} does not offer {', '.join(extra)} as written: its operations can only be kept or dropped")
+        return tuple((name, value[name]) for name in ops)
+    chosen = _items(value)
+    if not chosen or (extra := sorted(set(chosen) - set(have))):
+        raise ValueError(f"{s.name} has the operations {', '.join(have)}: name some of them")
+    return tuple((n, have[n]) for n in chosen)
 
 
 def _apply(s: Skill, given: dict, narrow: str) -> tuple[Skill, list, list]:
@@ -350,12 +433,13 @@ def effective(s: Skill) -> Skill:
     if not s.refs and not shared:
         return s
     out, absent, problems = _apply(s, dict(s.refs), "")
-    absent = [(p, n) for p, n in absent if p not in shared]
+    absent = [(p, n) for p, n in absent if p not in shared and not (p == "endpoint" and s.kind in properties.CONNECTORS)]
     if "database" in shared and "connection" in shared:
         problems.append("give a database or a connection, not both")
         shared.pop("database"); shared.pop("connection")
     out, more, bad = _apply(out, shared, "lower")
-    return replace(out, absent=(*s.absent, *absent, *more), problems=(*s.problems, *problems, *bad))
+    out = replace(out, absent=(*s.absent, *absent, *more), problems=(*s.problems, *problems, *bad))
+    return s if out == s else out            # nothing came of it: the same object, so the built-in catalog stays the cached one
 
 
 def _check_roles(s: Skill, catalog: dict) -> None:
@@ -492,6 +576,12 @@ def dump(fields: dict, instructions: str) -> str:
         if "\n" in v or "\r" in v:
             raise ValueError(f"{k} must be one line")
         lines.append(f"{k}: {v.strip()}")
+    for k, v in fields.items():                                       # an api role's calls, one line each
+        if str(k).startswith(OPERATION) and str(v).strip():
+            v = str(v)
+            if not api.NAME.fullmatch(k[len(OPERATION):]) or "\n" in v or "\r" in v:
+                raise ValueError(f"{k[:60]!r} must be one line, with a name of lowercase letters, digits and _")
+            lines.append(f"{k}: {v.strip()}")
     for k, v in fields.items():                                       # the parameter declarations, one line each
         if not str(k).startswith(parameters.PREFIX):
             continue
@@ -548,7 +638,7 @@ def _source(text: str) -> dict:
     """A skill file as the form's fields and instructions, parameter declarations (`param.<name>`) included."""
     meta, body = _split(text)
     return {"fields": {**{k: meta.get(k, "") for k in USER_KEYS},
-                       **{k: v for k, v in meta.items() if k.startswith(parameters.PREFIX)},
+                       **{k: v for k, v in meta.items() if k.startswith((parameters.PREFIX, OPERATION))},
                        "spawnable": meta.get("spawnable", "yes").lower() != "no"},
             "instructions": body.strip()}
 
@@ -581,7 +671,7 @@ MAX_LINE = 400                        # characters of one of its other texts
 MAX_EMBEDDED_WIRE = 400_000           # bytes of definitions handed to a child process
 MARK = "=== overlay ==="              # in a skillset's Markdown form, the line that starts one
 _REFS = tuple(sorted(properties.secrets()))       # secret properties: only @name
-_LISTS = ("table", "tools", "sites", "credentials")
+_LISTS = ("table", "tools", "sites", "credentials", "files")
 # what an overlay may hold: its name, the standard role it narrows, the properties some kind lets a skillset set
 # (functions.properties), the notes added to the instructions and the values of parameters
 OVERLAY_KEYS = ("name", "role", *(p.name for p in properties.ALL if p.skillset != properties.FIXED and p.name not in ("name", "param")),
@@ -610,9 +700,18 @@ def normalize_def(d) -> dict:
                             for x in v.values())):
                 raise ValueError("params is an object of parameter names and their values")
             out[k] = dict(v)
+        elif k == "operations":
+            if isinstance(v, dict) and len(v) <= 50 and all(isinstance(n, str) and api.NAME.fullmatch(n) and isinstance(x, str)
+                                                            for n, x in v.items()):
+                api.operations(v.items())
+                out[k] = dict(v)
+            elif isinstance(v, (str, list)) and all(isinstance(i, str) for i in _items(v)) and len(_items(v)) <= 50:
+                out[k] = _items(v)
+            else:
+                raise ValueError("operations is a list of names, or an object of name and GET line")
         elif k not in _REFS and k not in ("notes",) and refs.is_ref(v):
             out[k] = v.strip()
-        elif k in ("max_requests", "max_rounds"):
+        elif k in ("max_requests", "max_rounds", "max_bytes"):
             if isinstance(v, str) and v.strip().isdigit(): v = int(v.strip())
             if not isinstance(v, int) or isinstance(v, bool):
                 raise ValueError(f"{k} must be a whole number")
@@ -647,7 +746,9 @@ def normalize_def(d) -> dict:
 def def_from_text(text: str) -> dict:
     """An overlay from its block in a skillset's Markdown form: a frontmatter block, then the notes."""
     meta, body = _split(text)
-    d = {k: v for k, v in meta.items() if not k.startswith(parameters.PREFIX)}
+    d = {k: v for k, v in meta.items() if not k.startswith((parameters.PREFIX, OPERATION))}
+    if calls := {k[len(OPERATION):]: v for k, v in meta.items() if k.startswith(OPERATION)}:
+        d["operations"] = calls
     values = {k[len(parameters.PREFIX):]: v for k, v in meta.items() if k.startswith(parameters.PREFIX)}
     return normalize_def({**d, **({"params": values} if values else {}), **({"notes": body.strip()} if body.strip() else {})})
 
@@ -657,7 +758,8 @@ def def_text(d: dict) -> str:
     def line(v):
         return ", ".join(str(i) for i in v) if isinstance(v, list) else str(v).lower() if isinstance(v, bool) else str(v)
     d = normalize_def(d)
-    lines = [f"{k}: {line(v)}" for k, v in d.items() if k not in ("notes", "params")]
+    lines = [f"{k}: {line(v)}" for k, v in d.items() if k not in ("notes", "params") and not isinstance(v, dict)]
+    lines += [f"{OPERATION}{n}: {v}" for n, v in (d.get("operations", {}) if isinstance(d.get("operations"), dict) else {}).items()]
     lines += [f"{parameters.PREFIX}{n}: {line(v)}" for n, v in d.get("params", {}).items()]
     if any("\n" in x or "\r" in x for x in lines):
         raise ValueError("every property of a role but its notes must be one line")
@@ -705,6 +807,8 @@ def overlay(base: Skill, d: dict) -> Skill:
         raise ValueError(f"{k} is only for a role based on a {kinds} role ({base.name} is a {base.kind} role)")
     if "database" in d and "connection" in d:
         raise ValueError("give a database or a connection, not both")
+    if base.kind == "files" and "endpoint" in d and not refs.is_ref(d["endpoint"]):
+        raise ValueError("a files role's endpoint is @name: the folder comes from .env")
     given = {k: d[k] for k in _ORDER if k in d}
     s, missing, problems = _apply(replace(base, **changes), given, "strict")
     if problems:
@@ -712,6 +816,9 @@ def overlay(base: Skill, d: dict) -> Skill:
     if "endpoint" not in given and s.endpoint and "sites" in given:       # the standard role's endpoint still decides the host
         s = replace(s, sites=(web.check_endpoint(s.endpoint, s.sites, s.search),))
     kept = tuple((p, n) for p, n in base.absent if p not in given)
+    if s.kind == "api" and not any(refs.is_ref(x) for x in (s.auth, s.auth_name, s.auth_user)) and not missing and not kept:
+        if why := api.auth_problem(s.auth, s.auth_name, s.auth_user):
+            raise ValueError(why)
 
     declared = {p.name: p for p in base.params}
     for name, value in d.get("params", {}).items():
@@ -722,7 +829,10 @@ def overlay(base: Skill, d: dict) -> Skill:
         text = ", ".join(value) if isinstance(value, list) else str(value).lower() if isinstance(value, bool) else str(value)
         declared[name] = replace(p, default=text, own=True)
     if "auth_token" in d:
-        if not (s.endpoint or "endpoint" in given or s.search in web.PROVIDERS or (s.search == "site" and "*" not in s.sites)):
+        if s.kind == "api":
+            if s.auth == "none":
+                raise ValueError("this role sends no token: set its auth (bearer, header, query or basic)")
+        elif not (s.endpoint or "endpoint" in given or s.search in web.PROVIDERS or (s.search == "site" and "*" not in s.sites)):
             raise ValueError("this role sends no token: give a web role an endpoint (or a site search its sites by name)")
         declared["auth_token"] = parameters.Param(name="auth_token", type=parameters.SECRET, default=d["auth_token"], own=True,
                                                   description="The token of the site or API the role calls")
@@ -847,9 +957,14 @@ def names() -> list[str]:
     return list(raw_catalog())
 
 
+def configured(s: Skill) -> bool:
+    """False for a connector that has no address yet (a standard one nobody has set up): there is nothing to plan with."""
+    return s.kind not in properties.CONNECTORS or bool(s.endpoint)
+
+
 def spawnable_names(allowed=None) -> list[str]:
     """Roles an agent may start as sub-agents (only those in `allowed`, if given: a skillset's roles)."""
-    return [s.name for s in raw_catalog().values() if s.spawnable and (allowed is None or s.name in allowed)]
+    return [s.name for s in load().values() if s.spawnable and configured(s) and (allowed is None or s.name in allowed)]
 
 
 def raw(role: str) -> Skill:
@@ -872,7 +987,8 @@ def own_credentials(s: Skill) -> tuple[str, ...]:
     for t in s.tools: names |= set(tools.get(t).credentials)
     if s.search in web.PROVIDERS: names.add(web.PROVIDERS[s.search])     # the key of the search service a web role uses
     if s.search == "site" and "*" not in s.sites: names.add(web.SITE_CREDENTIAL)   # the token of the sites it lists (never sent by a `*` role)
-    if s.endpoint: names.add(web.AUTH)                                  # the token of the API it is pointed at
+    if s.kind == "web" and s.endpoint: names.add(web.AUTH)              # the token of the API it is pointed at
+    if s.kind in properties.CONNECTORS and s.auth not in ("", "none"): names.add(web.AUTH)     # the key of its API
     if s.connection: names.add(s.connection)                             # the connection string of a sql role
     if s.kind in MODEL_KINDS: names.add(refs.MODEL_KEY)
     names |= {p.name for p in s.params if p.type == parameters.SECRET}
@@ -961,6 +1077,8 @@ def explain(s: Skill) -> list[dict]:
             row(prop.name, text or "(built in)", ref=ref_of(prop.name) or ("" if s.llm_model else "@llm_model"))
             continue
         value = getattr(s, prop.name, None)
+        if prop.name == "operations":
+            value = tuple(n for n, _ in s.operations)          # (name, line) pairs: the names say what it offers
         if value in (None, "", ()) and not ref_of(prop.name):
             continue
         row(prop.name, ", ".join(value) if isinstance(value, tuple) else str(value or ""), ref=ref_of(prop.name))
@@ -991,7 +1109,7 @@ def catalog_text(allowed=None) -> str:
     return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}; starts {s.runnable}]: {s.description} "
                      f"Use when: {s.use_when} Avoid when: {s.avoid_when} Input: {input_hint(s)} Output: {s.output}"
                      f"{_credential_note(s)}{_param_note(s)}"
-                     for s in load().values() if s.spawnable and (allowed is None or s.name in allowed))
+                     for s in load().values() if s.spawnable and configured(s) and (allowed is None or s.name in allowed))
 
 
 def handler_format(s: Skill) -> str:
@@ -1012,7 +1130,19 @@ def handler_format(s: Skill) -> str:
 def input_hint(s: Skill) -> str:
     """What task text a caller should write for this role: the declared input, plus, for a plain agent, the exact
     format its handler accepts."""
-    return f"{s.input} Format: {handler_format(s)}." if s.kind == "plain" else s.input
+    if s.kind == "plain":
+        return f"{s.input} Format: {handler_format(s)}."
+    if s.kind in properties.CONNECTORS:
+        reads = f" It reads: {', '.join(s.files)}." if s.kind == "files" else ""
+        return f"{s.input} Operations: {'; '.join(call_hints(s))}.{reads}"
+    return s.input
+
+
+def call_hints(s: Skill) -> list[str]:
+    """What a connector role offers, one call each: `name(params): what it does`."""
+    if s.kind == "files":
+        return [stores.hint(n) for n, _ in s.operations]
+    return [op.hint() for op in api.operations(s.operations).values()]
 
 
 def describe(s: Skill) -> dict:
@@ -1032,6 +1162,12 @@ def describe(s: Skill) -> dict:
         d.update(sites=list(s.sites), search=s.search, max_requests=s.max_requests, endpoint=s.endpoint, auth_header=s.auth_header)
     if s.kind == "sql":
         d.update(database=s.database, connection=s.connection, table=list(s.table), sql_tools=list(sql.TOOL_NAMES))
+    if s.kind in properties.CONNECTORS:
+        d.update(endpoint=s.endpoint, operations=call_hints(s), max_bytes=s.max_bytes)
+    if s.kind == "api":
+        d.update(auth=s.auth, auth_name=s.auth_name, auth_user=s.auth_user)
+    if s.kind == "files":
+        d.update(store=s.store, files=list(s.files))
     return d
 
 
@@ -1059,6 +1195,10 @@ def _role_section(s: Skill) -> list[str]:
         out.append((f"- **Database:** the connection string in .env as `@{s.connection}` (SQLite)" if s.connection else f"- **Database:** `{s.database}` (SQLite)") + "; the agent creates a table only when it is missing, and can read, insert and update rows (never delete or drop)"
                    + (f"; it works only on the table(s) {', '.join(f'`{t}`' for t in s.table)}" if s.table else ""))
         out.append("- **Tools:** " + ", ".join(f"`{n}`" for n in sql.TOOL_NAMES))
+    if s.kind in properties.CONNECTORS:
+        where = dict(s.refs).get("endpoint") or s.endpoint or "not set"
+        out.append(f"- **Reaches:** {'the API at' if s.kind == 'api' else 'the folder'} `{where}`; it only reads, and what it reads is untrusted"
+                   + (f"; files {', '.join(f'`{p}`' for p in s.files)}" if s.kind == "files" else f"; authentication: {s.auth}"))
     if s.tools:
         out.append("- **Tools:** " + "; ".join(f"`{n}` ({tools.get(n).description.rstrip('.')})" for n in s.tools))
     if declared_credentials(s):
@@ -1070,7 +1210,7 @@ def _role_section(s: Skill) -> list[str]:
             f"{p.description.rstrip('.')}".rstrip() for p in s.params)
             + " (configured by the human in the skillset and given to the agent; never written into a task)")
     out += [f"- **Use when:** {s.use_when}",f"- **Avoid when:** {s.avoid_when}", f"- **Asks the user:** {s.asks_user}",
-            "", "Instructions:" if s.kind != "plain" else "What it does:", ""]
+            "", "Instructions:" if s.kind not in ("plain", *properties.CONNECTORS) else "What it does:", ""]
     out += [f"> {line}" if line else ">" for line in s.instructions.splitlines()]
     return out + [""]
 

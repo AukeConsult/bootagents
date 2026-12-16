@@ -1,54 +1,280 @@
 # bootagents
 
-Multi-process agent demo built on the A2A protocol. Every agent, from the lead down, is its own Python process and
-follows the same lifecycle (see below): it gets a task, works on it while sending logs back, may start sub-agents of
-its own, and returns one result to its caller. There are six types of agent: plain Python functions, LLM agents with
-tools, LLM loop agents that can start sub-agents, repeat agents that redo a task until a condition is met, sql agents
-that read and write the database tables their skill describes, and web agents that read web pages and search the web.
+**A team of AI agents, where every agent is its own process.** You give one task to a lead agent. It splits the task up,
+starts the specialists it needs, waits for them and returns one answer. You watch every step, answer the questions the
+agents ask, and see what it cost in tokens.
 
-## Layout
+Built in Python on the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), with Claude as the model. It runs without
+an API key too: an offline stand-in gives canned replies, so you can try the whole system for free.
+
+> This is a demo and learning project. The agents listen on `127.0.0.1` without authentication. Run it on your own
+> machine and do not expose its ports to a network.
+
+**Contents:** [The agentic idea](#the-agentic-idea) · [How the system works](#how-the-system-works) ·
+[Quick start](#quick-start) · [Check that it works](#check-that-it-works) · [Reference](#reference)
+
+## The agentic idea
+
+A chat model answers once. An **agent** works in a loop: it decides what to do next, does it with a tool, looks at what
+came back and decides again, until the task is done.
+
+```mermaid
+flowchart LR
+    task(["Task"]) --> think["Model decides<br/>the next step"]
+    think -->|"tool call"| act["Code checks it<br/>and runs it"]
+    act -->|"result"| think
+    think -->|"needs information"| ask["Ask the human"]
+    ask -->|"answer"| think
+    think -->|"done"| result(["Result"])
+```
+
+bootagents makes one more tool available to some agents: **start other agents**. A loop agent can hand independent parts
+of its task to sub-agents, each with its own role, instructions and tools, and then combine what they report. The same
+loop then works at every level of the tree.
+
+The ideas the system is built on:
+
+| Idea | What it means here |
+|---|---|
+| **One lifecycle for every agent** | Lead or sub-agent, with a model or without: take a task, work and log, maybe start sub-agents, return one result. So agents compose. |
+| **One process per agent** | An agent has its own memory, instructions, tools and credentials. The agents talk only through A2A messages, and one can be run and tested on its own. |
+| **Roles are text files** | A role is a Markdown file in `src/skills/`: what it is for, when to use it, what it may use. Adding a role needs no new agent code. |
+| **The model proposes, the code decides** | A model can only pick roles from the catalog and tools that are registered, with inputs checked against a schema. It never runs code or writes SQL. |
+| **A model only where judgement is needed** | Counting words, reading a database row over an API or checking JSON is done by plain code: cheaper, faster, the same answer every time. |
+| **Bounded autonomy** | At most 4 sub-agents per agent, 2 levels below the lead, 12 sub-agents per request, and a cap on the model turns of each. |
+| **Human in the loop** | Any agent that is missing essential information asks. The question travels up to you and your answer travels back down. |
+| **Least privilege** | A *skillset* narrows which roles and tools a session may use. Secrets are never sent to a model. Text from the web or an API is treated as untrusted data. |
+| **Observable** | Logs flow up the tree, every answer carries its token count, sessions are saved, and an eval rig measures how well each role does its job. |
+
+## How the system works
+
+### The overall picture
+
+The five boxes under the lead are sub-agents: started only when needed, one process each. Logs, questions and results
+travel back up the same way the tasks went down.
+
+```mermaid
+flowchart TB
+    you(["You"]) --> front["<b>Web page</b> http://127.0.0.1:9000<br/>or <b>console</b> bootagents-demo / -send"]
+    front -->|"task"| lead["<b>lead</b><br/>plans, delegates, combines"]
+
+    lead --> llm["<b>llm</b><br/>researcher, writer,<br/>critic, coder"]
+    lead --> loop["<b>loop / repeat</b><br/>generalist, refine"]
+    lead --> plain["<b>plain</b><br/>word_counter,<br/>note_keeper"]
+    lead --> data["<b>sql / web</b><br/>database,<br/>web pages"]
+    lead --> conn["<b>api / files</b><br/>read-only<br/>connectors"]
+
+    catalog[("Skill catalog<br/>one .md per role")] -.->|"who can do what"| lead
+    env[(".env<br/>keys and values")] -.->|"credentials"| lead
+    lead <-.-> model{{"Claude API<br/>or offline stand-in"}}
+    front -.-> context["context agent<br/>summarizes each task"]
+    front -.-> works[("works/<br/>sessions, skillsets")]
+```
+
+Every running agent also writes itself into a small **registry** in the temp folder. That is how the web page lists the
+agents and how `bootagents-send lead "..."` finds the lead: no ports are wired together by hand.
+
+### One request, step by step
+
+```mermaid
+sequenceDiagram
+    actor You
+    participant Page as Web page
+    participant Lead as lead
+    participant R as researcher
+    participant C as critic
+
+    You->>Page: "Compare SQLite and Postgres, pick one"
+    Page->>Lead: task
+    Lead->>Lead: plan: which roles, which sub-tasks?
+    par each in its own process
+        Lead->>R: find the facts
+    and
+        Lead->>C: list the risks
+    end
+    R-->>Page: log lines (via the lead)
+    C->>Lead: question: "Any constraints?"
+    Lead->>Page: question
+    Page->>You: question
+    You->>Page: "It must be free"
+    Page->>Lead: answer
+    Lead->>C: answer
+    R->>Lead: result
+    C->>Lead: result
+    Lead->>Lead: combine the reports
+    Lead->>Page: one answer + tokens used
+    Page->>You: result
+```
+
+### The life of an agent
+
+```mermaid
+stateDiagram-v2
+    [*] --> Intake: task arrives
+    Intake --> Running: role allowed and ready
+    Intake --> Failed: refused
+    Running --> WaitingForHuman: asks a question
+    WaitingForHuman --> Running: answer
+    Running --> WaitingForSubAgents: starts sub-agents
+    WaitingForSubAgents --> Running: all results are in
+    WaitingForSubAgents --> Failed: a sub-agent fails
+    Running --> Completed: one result
+    Running --> Failed
+    Completed --> [*]
+    Failed --> [*]
+```
+
+### The kinds of agent
+
+All agents share one base class. A kind differs only in *how it does the work*.
+
+```mermaid
+flowchart TD
+    agent["<b>Agent</b><br/>the A2A lifecycle"]
+    agent --> plain["<b>PlainAgent</b><br/>runs a Python function"]
+    agent --> llm["<b>LLMAgent</b><br/>model + tools"]
+    plain --> connector["<b>ConnectorAgent</b><br/>one outside system"]
+    connector --> api["<b>APIAgent</b><br/>one HTTP API"]
+    connector --> files["<b>FileStoreAgent</b><br/>one folder"]
+    llm --> loop["<b>LoopAgent</b><br/>can start sub-agents"]
+    llm --> sql["<b>SQLAgent</b><br/>typed database tools"]
+    llm --> webagent["<b>WebAgent</b><br/>reads web pages"]
+    loop --> repeat["<b>RepeatAgent</b><br/>worker + checker until done"]
+```
+
+### What keeps it in bounds
+
+The rules are enforced in code, not only written in a prompt.
+
+```mermaid
+flowchart LR
+    cat["<b>Catalog</b><br/>the roles and tools<br/>that exist"] --> set["<b>Skillset</b><br/>the ones this session<br/>may use"]
+    set --> intake["<b>Agent intake</b><br/>each agent checks<br/>the rules again"]
+    intake --> toolcall["<b>Tool call</b><br/>allowed, schema-valid,<br/>within limits"]
+    toolcall --> scrub["<b>Output</b><br/>secrets replaced,<br/>outside text flagged"]
+```
+
+## Quick start
+
+You need **Python 3.10 or newer** (3.11 for the eval rig) and git. The commands are for PowerShell on Windows; on Linux or
+macOS activate the environment with `source .venv/bin/activate` instead.
+
+### 1. Install
+
+```powershell
+git clone https://github.com/AukeConsult/bootagents.git
+```
+
+```powershell
+cd bootagents
+```
+
+```powershell
+python -m venv .venv
+```
+
+```powershell
+.venv\Scripts\Activate.ps1
+```
+
+```powershell
+pip install -e ".[dev]"
+```
+
+### 2. Run the demo (no API key needed)
+
+```powershell
+bootagents-demo "Review the notes and then record one [delegate: note_keeper -> call the dentist | word_counter -> One two three. Four five!]"
+```
+
+It starts the page and the lead, sends the request, prints the log and the answer, and stops them again. The indentation
+shows the agent tree (shortened here):
 
 ```
-pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
-    worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
-    web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
-    ports.py        (in functions/) Ports without a port authority: bind, announce, pid check: see "Ports"
-    sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
-    lead.py         The root agent (prefers port 9300): a Worker that runs under the 'lead' skill
-    context.py      The context agent (prefers port 9500): an LLM agent that writes the running summary of a task, after each step
-    dummy.py        A dummy top-level plain agent (prefers port 9400): a PlainAgent that echoes its task, with no LLM
-    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
-    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
-    server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
-    demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
-src/webui/         the monitor's pages (Tasks, Agents, Skills, Interfaces) as plain static files, with a shared top menu: html, css and ES modules (no build step); served by monitor.py
-src/functions/      shared libraries (imported by the runnables, never started directly)
-    core/           the core classes
-        runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
-                        budget, parent port), log buffer, start/stop child processes, parent watch (plus run, main, popen)
-        agent.py        Agent(Runnable): the A2A lifecycle (intake, run, finish), plus Job, Done, Pause, Result
-        plain_agent.py  PlainAgent(Agent): base class of plain agents (runs a Python function, no LLM)
-        llm_agent.py    LLMAgent(Agent): base class of LLM agents (an LLM conversation with tools)
-        loop_agent.py   LoopAgent(LLMAgent): base class of loop agents (can also start sub-agents)
-        repeat_agent.py RepeatAgent(LoopAgent): base class of repeat agents (a worker role until a checker role says done)
-        sql_agent.py    SQLAgent(LLMAgent): base class of sql agents (tools generated from the tables a skill describes)
-        web_agent.py    WebAgent(LLMAgent): base class of web agents (read-only tools to read pages and search)
-    web.py          The locked-down fetcher (public addresses only, site list, robots.txt), the page parser and the web tools
-    sql.py          The general SQL interface (`SqlInterface`, `SQLite`) and the five typed tools built over it
-    tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
-    task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
-    env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
-    llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
-    serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
-    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
-    session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
-    registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
-src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
-src/skills/         agent skill catalog: one <role>.md per agent role (see below)
-SKILLS.md           the generated skills document for planning: roles, inputs, limits, planning rules
-tests/
+mode: OFFLINE stand-in
+[lead] spawning 2 sub-agent(s): worker1, worker2
+  [worker1] finished
+  [worker2] spawning 2 sub-agent(s): note_keeper, word_counter
+    [note_keeper] running handlers.notes:note_add
+    [word_counter] running handlers.text:word_stats
+  [worker2] finished
+[lead] finished
+
+=== FINAL ANSWER ===
+...
+## word_counter
+{"words": 5, "sentences": 2, "longest_word": "three"}
 ```
+
+Offline, the replies of model agents are canned and the `[delegate: ...]` marker stands in for the planning. The plain
+agents (here the note and the word count) do their real work.
+
+### 3. Start the web page
+
+```powershell
+bootagents-server
+```
+
+Open http://127.0.0.1:9000, write a task and press **Send**. The agent tree, the live log, the questions and the result
+are all on the page. Ctrl+C stops everything.
+
+### 4. Use a real model
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Put your Anthropic key on the `LLM_KEY=` line of `.env`, then restart the server. The banner on the page turns from
+yellow **OFFLINE stand-in** to green **LIVE Claude**. `.env` is git-ignored. A live run costs tokens.
+
+## Check that it works
+
+Run these in a second terminal (activate `.venv` there too) while `bootagents-server` is running.
+
+**Are the agents up and ready?**
+
+```powershell
+(Invoke-RestMethod http://127.0.0.1:9000/api/agents) | Format-Table name, port, kind, live, ready
+```
+
+You should see `lead` and `context` with `ready` = `True`. `live` says whether they use the real model.
+
+**Does a task go through the whole chain?**
+
+```powershell
+bootagents-send lead "say hello and count to three"
+```
+
+Offline this prints the combined reports of two sub-agents and a token line. The exit code is 0 for a completed task, 1
+for a failed one and 2 when no agent answers.
+
+**Does the code work?** The tests run offline, start real processes and take several minutes.
+
+```powershell
+pytest
+```
+
+**Does the AI do each job well?** The eval rig runs each role against example inputs. Listing the cases runs nothing; a
+real run needs a key and costs tokens ([evals/README.md](evals/README.md)).
+
+```powershell
+python -m evals --list
+```
+
+**If something is off:**
+
+| Symptom | Look at |
+|---|---|
+| The banner says OFFLINE although you set a key | `LLM_KEY` in `.env`; restart the server after editing it |
+| The page is not on port 9000 | The port was busy: use the address printed at start-up (and in the check above) |
+| An agent shows *not ready* | The reason is on the **Agents** page, usually a missing value: add it on the **Setup** page |
+| `bootagents-send` exits with 2 | No such agent is running: start the server first |
+
+## Reference
+
+The rest of this page is the detail. Other documents: [SKILLS.md](SKILLS.md) (every role),
+[PROPERTIES.md](PROPERTIES.md) (every setting a role can have), [AGENT_INTERFACES.md](AGENT_INTERFACES.md) (the protocol
+between agents), [EVALUATION.md](EVALUATION.md) (how the roles are evaluated).
 
 ## The agent lifecycle
 
@@ -75,7 +301,7 @@ or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothin
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
 
-## The six agent types
+## The eight agent types
 
 A role's skill file says which type it is (`kind:`). `bootagents.worker` reads it and starts the matching class (sql and web
 roles name their own runnable, `bootagents.sql_worker` and `bootagents.web_worker`, because they run in their own executables). Each
@@ -90,6 +316,8 @@ type only implements how it works (`work()`).
 | `repeat` | `RepeatAgent` | **No LLM of its own.** Runs a `worker` role, then a `check` role that says whether the task is done, and goes round again until it is (see below). |
 | `sql` | `SQLAgent` | An `LLMAgent` whose tools read and write the SQLite tables its skill describes (see below). The model never writes SQL. Capped at 6 model turns. |
 | `web` | `WebAgent` | An `LLMAgent` whose tools read web pages and, if its skill allows, search the web (see below). Read-only, public sites only. Capped at 10 model turns and at the skill's `max_requests`. |
+| `api` | `APIAgent` | **No LLM.** Calls one configured HTTP API, read only: the task is the call (see "Connectors"). |
+| `files` | `FileStoreAgent` | **No LLM.** Lists, finds and reads text files in one configured folder or share (see "Connectors"). |
 
 Loop and repeat agents start sub-agents; plain and LLM agents are always leaves. `lead` and `generalist` are loop agents.
 
@@ -291,6 +519,57 @@ endpoint never sends a token with the pages it reads.
 
 Respect the sites you read: the pacing and robots.txt are the floor, not permission to scrape what a site's terms forbid.
 
+### Connectors: an API or a folder (the `api_reader` and `file_reader` roles)
+
+A connector reaches **one** outside system that its role names. It has no model: whoever calls it (a person, or the lead) says
+what to do as one call, and the connector checks it, runs it and returns the result as data from outside:
+
+```json
+{"operation": "orders_of", "params": {"id": "42"}}
+```
+
+Both classes derive from `ConnectorAgent`. The address, the key and the operations are configuration, never part of a task, and
+both only read. The two standard roles do nothing until they are set up (and are not offered to a planner until then); the
+usual way is a role of a skillset, one per API or folder ("Add an API", "Add a file share" on the Skillsets page).
+
+**An API.** `.env` holds `CRM_KEY=...`; the skillset's role names the rest:
+
+```json
+{"name": "crm_api", "role": "api_reader", "description": "Reads customers and their orders",
+ "endpoint": "https://api.crm.example/v2", "auth": "header", "auth_name": "X-API-Key", "auth_token": "@crm_key",
+ "operations": {"find_customer": "GET /customers?name={name}; keep=id,name; items=20; Customers by name",
+                "orders_of": "GET /customers/{id}/orders"}}
+```
+
+- An operation is `GET <path>`, then optionally `; keep=a,b.c` (the only fields given back), `; items=n` (the most items of a
+  list, 100 if not said) and a line that says what it does. `{id}` is one path segment, `{path+}` several, `{limit?}` an optional
+  query parameter, and `?*` lets the caller add query parameters. Every value is encoded and none can climb out of the address.
+- `auth` is `none`, `bearer`, `header` (with `auth_name`), `query` (with `auth_name`) or `basic` (with `auth_user`). The key
+  is sent to the endpoint's host only, over https, and is scrubbed from answers and errors in every form it was sent in.
+- One request, `GET` only, redirects not followed, public addresses only (the same fetcher as the web agents, so an API on
+  this machine or an internal network cannot be reached), and the size limit `max_bytes`.
+- The standard role `api_reader` has the general operation `get` (any path under `@api_url`), so a role based on it may name its
+  own operations. A role based on a role with a fixed list may only drop some of them.
+
+**A folder** (a local folder, a network share, a synced OneDrive or Drive folder). `.env` holds `SHARE_DOCS=\\server\docs`:
+
+```json
+{"name": "project_files", "role": "file_reader", "description": "Reads the project share",
+ "endpoint": "@share_docs", "files": ["reports/*.csv", "*.md"]}
+```
+
+- `list` (`path`), `find` (`pattern`, `path`) and `read` (`path`, `start`, `max_chars`); `operations` narrows the three.
+- The folder is always `@name`: a skill or a skillset cannot point at a folder that `.env` does not list. A path must stay inside
+  it, also through links and junctions. The program's own folder, `works/` and `.env` are never a store, and hidden files and
+  files that look like keys are never given.
+- `files` says which files are read: names or paths with wildcards. Without a `/` it is a name in any folder (`budget.csv`,
+  `*.md`); with one it is a path from the folder (`reports/*.csv`), where `*` stays in its folder and `**` is any folders
+  (`reports/**/*.csv`). Left out, it is the usual text files. A role based on another role never reads more than that one.
+- `read` without a `path` returns the text of all those files (at most 20, and as much text as fits; the rest are listed in
+  `not_read`), so a role set to one file needs no more than `{"operation": "read"}`.
+- Text files only, at most `max_bytes` each, given in pieces (`next_start`). PDF and office files are not read yet.
+- A share is opened with the rights of the account the agents run as: there is no user name or key for a folder.
+
 ### Writing a plain agent or a tool
 
 Put a function in `src/handlers/` and register it. The same registration serves both uses:
@@ -405,13 +684,7 @@ The monitor's **Setup** page (`/setup`, under System) edits `.env`. It lists eve
 uses it and whether it has a value, and can add a new one. A secret is set, replaced and removed there but never sent back.
 The program's own settings are not listed. The page writes the file and keeps its other lines.
 
-## Setup
-
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
-```
+## Packaging
 
 ### Standalone exe (PyInstaller)
 
@@ -592,12 +865,13 @@ task (untick it and the agent gets the task alone), and **earlier tasks** is how
 The session has a name and is saved as `<name>.json` in the `sessions` folder of the **work area**, after every change. The
 work area is the folder in `BOOTAGENTS_WORKS` (in `.env`; a relative path is from the project root; default `works`), so
 by default `works/sessions/<name>.json`; the folder is created when the first task is saved. (The sql roles' databases
-are in the work area itself, `works/`.) A new server starts a new session named from the time (`session-2026-12-15-153045`).
+are in the work area itself, `works/`.) A new session is named from the time (`session-2026-12-15-153045`). A restarted server
+goes on in the session that was written last, with its skillset, and the **Sessions** page opens any other saved one.
 Change the name in the box above the cards (the saved file is renamed; a name that is already saved is refused), and
 **new session** starts an empty one while the saved one stays in `works/sessions` (a task still running when you press it
 finishes into the old session). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
 **.json** download the session (the Markdown quotes every entry, so an agent's text cannot break its structure).
-The page shows where the file is saved. Saved sessions are not loaded again, so after a restart they stay as files.
+The page shows where the file is saved.
 
 The run state (the answer box, the agent tree) lives in memory in the monitor process and is gone when the server stops,
 and only the last 20 runs are kept; the saved session is what stays.
@@ -641,9 +915,9 @@ bootagents-send 9400 "hello from the console"      # terminal 2
 ```
 
 ```powershell
-bootagents-worker note_keeper 9500                 # any role, on a port you choose (terminal 1)
-bootagents-send 9500 "call the dentist"            # terminal 2
-bootagents-send 9500 -q "buy milk"                 # -q hides the agent's log lines
+bootagents-worker note_keeper 9450                 # any role, on a port you choose (terminal 1)
+bootagents-send 9450 "call the dentist"            # terminal 2
+bootagents-send 9450 -q "buy milk"                 # -q hides the agent's log lines
 "some text" | bootagents-send 9400                 # the task can come from stdin
 bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
 ```
@@ -651,7 +925,7 @@ bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
 The agent's log lines go to stderr and only the result goes to stdout, so the output can be piped. If the agent asks a
 question, it is shown and your answer is read from the terminal. The exit code is 0 when the task completed, 1 when it
 failed and 2 when no agent is answering on that port. A plain agent needs its exact input format (see `SKILLS.md`),
-for example `bootagents-send 9500 '{"id": 1, "text": "new text"}'` for `note_editor`.
+for example `bootagents-send note_editor '{"id": 1, "text": "new text"}'` for a running `note_editor`.
 
 ## Agent skill catalog
 
@@ -667,12 +941,17 @@ Every skill names the code to run for its role in `runnable: module.path:Class`,
 (`LoopAgent.runnable_for`) and starts it as `python -m <module> <role> <port> ...`, so a role can be backed by any
 runnable that takes the standard arguments. Unknown roles fall back to `generalist`, and so to its runnable.
 
-Current roles:
-- **llm:** researcher, analyst, critic, summarizer, writer, coder, fact_checker, archivist (uses the notes tools)
-- **plain:** word_counter, note_finder, note_keeper, note_editor, and `dummy` (a placeholder that echoes its task; it
-  runs its own runnable, `bootagents.dummy`)
-- **loop:** generalist (the fallback for unknown roles), and `lead` (the root agent; `spawnable: no`, so it is never
-  offered as a sub-agent)
+Built-in roles:
+
+| kind | roles |
+|---|---|
+| loop | `lead` (the root agent, never a sub-agent), `generalist` (the fallback for unknown roles) |
+| repeat | `refine` |
+| llm | `researcher`, `analyst`, `critic`, `summarizer`, `writer`, `coder`, `fact_checker`, `done_check`, `archivist` (uses the notes tools), `context` and `skillset_designer` (used by the web page, never sub-agents) |
+| plain | `word_counter`, `json_check`, `note_finder`, `note_keeper`, `note_editor`, `credential_check`, `dummy` (echoes its task) |
+| sql | `sql` |
+| web | `web_reader`, `web_researcher`, `site_searcher` |
+| api, files | `api_reader`, `file_reader` (offered only once they are set up) |
 
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
 `description`, `use_when`, `avoid_when`, `asks_user` (one of three fixed texts: `never`, `only if essential information is
@@ -896,7 +1175,7 @@ new agent or reuse this code in another project.
 ### The skills document
 
 [SKILLS.md](SKILLS.md) is the overall skills document, written for a planning LLM (or a person) to read and use to plan
-a task. It explains how the six kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
+a task. It explains how the kinds of agent run, the spawn limits, rules for planning, a quick-pick table of every
 role with the input it needs and the output it returns, and a section per role (what it does, runnable, input, output,
 tools, use/avoid/asks). It is generated from the skill files, including each plain agent's exact input format from its
 handler's schema, so it cannot drift:
@@ -917,3 +1196,54 @@ pytest
 
 These check the code, offline. How well the AI does each role's job is measured by the eval rig, run by hand with the real
 model (`python -m evals`): see [EVALUATION.md](EVALUATION.md) for the plan and [evals/README.md](evals/README.md) for the commands.
+
+## Project layout
+
+```
+pyproject.toml
+src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
+    worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
+    web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
+    sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
+    lead.py         The root agent (prefers port 9300): a Worker that runs under the 'lead' skill
+    context.py      The context agent (prefers port 9500): an LLM agent that writes the running summary of a task, after each step
+    dummy.py        A dummy top-level plain agent (prefers port 9400): a PlainAgent that echoes its task, with no LLM
+    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
+    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
+    server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
+    demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
+src/webui/         the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared top menu: html, css and ES modules (no build step); served by monitor.py
+src/functions/      shared libraries (imported by the runnables, never started directly)
+    core/           the core classes
+        runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
+                        budget, parent port), log buffer, start/stop child processes, parent watch (plus run, main, popen)
+        agent.py        Agent(Runnable): the A2A lifecycle (intake, run, finish), plus Job, Done, Pause, Result
+        plain_agent.py  PlainAgent(Agent): base class of plain agents (runs a Python function, no LLM)
+        llm_agent.py    LLMAgent(Agent): base class of LLM agents (an LLM conversation with tools)
+        loop_agent.py   LoopAgent(LLMAgent): base class of loop agents (can also start sub-agents)
+        repeat_agent.py RepeatAgent(LoopAgent): base class of repeat agents (a worker role until a checker role says done)
+        sql_agent.py    SQLAgent(LLMAgent): base class of sql agents (tools generated from the tables a skill describes)
+        web_agent.py    WebAgent(LLMAgent): base class of web agents (read-only tools to read pages and search)
+        connector_agent.py ConnectorAgent(PlainAgent): base class of the connectors (one call to one outside system)
+        api_agent.py    APIAgent(ConnectorAgent): calls one configured HTTP API
+        file_agent.py   FileStoreAgent(ConnectorAgent): reads one configured folder or share
+    connectors.py   What the connectors share: the form of a task, the untrusted-data warning
+    api.py          An API's operations, the address built from them, authentication and the call
+    stores.py       FileStore and FolderStore: list, find and read, never outside the folder
+    web.py          The locked-down fetcher (public addresses only, site list, robots.txt), the page parser and the web tools
+    sql.py          The general SQL interface (`SqlInterface`, `SQLite`) and the five typed tools built over it
+    ports.py        Ports without a port authority: bind, announce, pid check (see "Ports")
+    tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
+    task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
+    env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
+    llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
+    serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
+    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
+    session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
+    registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
+src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
+src/skills/         agent skill catalog: one <role>.md per agent role (see below)
+SKILLS.md           the generated skills document for planning: roles, inputs, limits, planning rules
+evals/              the eval rig: how well each role does its job, run by hand with the real model
+tests/
+```

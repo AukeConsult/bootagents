@@ -13,6 +13,7 @@ AGENTS: dict[str, str] = {
     "context":          "bootagents.context:Context",
     "generalist":       "bootagents.worker:Worker",
     "analyst":          "bootagents.worker:Worker",
+    "api_reader":       "bootagents.worker:Worker",
     "archivist":        "bootagents.worker:Worker",
     "coder":            "bootagents.worker:Worker",
     "credential_check": "bootagents.worker:Worker",
@@ -20,6 +21,7 @@ AGENTS: dict[str, str] = {
     "critic":           "bootagents.worker:Worker",
     "done_check":       "bootagents.worker:Worker",
     "fact_checker":    "bootagents.worker:Worker",
+    "file_reader":      "bootagents.worker:Worker",
     "json_check":       "bootagents.worker:Worker",
     "note_editor":      "bootagents.worker:Worker",
     "note_finder":      "bootagents.worker:Worker",
@@ -77,6 +79,16 @@ IMPLEMENTATIONS: dict[str, dict] = {
               "there. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
               "only, robots.txt, size, time and rate limits, at most `max_requests` per task). What it reads is untrusted text, and "
               "it has no tool that writes. Cap: 10 steps. Runs in its own executable."),
+    "api": dict(
+        cls="functions.core.api_agent:APIAgent", base="ConnectorAgent", build="bootagents",
+        about="A connector to one HTTP API. It has no model: the task is one call, an operation and its parameters, which it checks "
+              "against the operations its skill names, fills into the address, adds the key to and runs, one GET request to the "
+              "configured host only and without redirects. The answer comes back as JSON, marked as data from outside. It only reads."),
+    "files": dict(
+        cls="functions.core.file_agent:FileStoreAgent", base="ConnectorAgent", build="bootagents",
+        about="A connector to one file store (a folder, a share or a synced folder). It has no model: the task is one call, list, find "
+              "or read. Paths must stay inside the folder its skill names, the program's own files and anything that looks like a key "
+              "are never given, only the file types the skill lists are read, and long files come in pieces. It only reads."),
 }
 
 

@@ -165,7 +165,7 @@ def test_skills_document_and_prompts_show_input_and_output():
     assert "| Role | Kind | Use it to | Input | Output |" in md
     assert "- **Output:** a JSON object {\"words\", \"sentences\", \"longest_word\"}." in md
     assert "Input: the text to analyse. Format: plain text, passed to the function as `text`. Output: a JSON object" in text
-    assert all(f"Output: {s.output}" in text for s in skills.load().values() if s.spawnable)
+    assert all(f"Output: {s.output}" in text for s in skills.load().values() if s.spawnable and skills.configured(s))
 
 
 def test_an_agents_own_prompt_states_the_output_format_it_must_return():
@@ -179,7 +179,7 @@ def test_skills_document_describes_the_tools_of_a_role():
 
 def test_multi_line_instructions_stay_inside_the_blockquote():
     md = skills.catalog_markdown()
-    section = md.split("### analyst\n")[1].split("### archivist\n")[0]
+    section = md.split("### analyst\n")[1].split("\n### ")[0]
     quoted = section.split("Instructions:\n\n")[1].strip().splitlines()
     assert len(quoted) > 1 and all(line.startswith(">") for line in quoted)
 

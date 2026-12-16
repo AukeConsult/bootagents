@@ -20,7 +20,7 @@ refuses that a role is built on. Messages never contain a credential value."""
 import re
 from collections import namedtuple
 
-from functions import params, properties, refs, vault
+from functions import api, params, properties, refs, stores, vault
 
 Field = namedtuple("Field", "key label hint")
 Problem = namedtuple("Problem", "level text")             # level: "error" | "warning"
@@ -78,6 +78,8 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
     if missing:
         problems.append(f"missing: {', '.join(missing)}")
     spec = KINDS[kind]
+    if kind == "api" and any(str(k).startswith("operation.") and _filled(v) for k, v in fields.items()):
+        fields = {**fields, "operations": "written one per line"}
     one_of = spec.get("one_of", ())
     absent = [f.label for f in spec["required"] if f.key not in one_of and not _filled(fields.get(f.key))]
     if absent:
@@ -103,7 +105,11 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
 def check(skill) -> list[str]:
     """`static_problems` for a parsed skill."""
     fields = {k: getattr(skill, k, "") for k in (*(f.key for f in COMMON), "kind", "handler", "worker", "check", "database", "connection",
-                                                  "sites", "search", "endpoint", "auth_header")}
+                                                  "sites", "search", "endpoint", "auth_header", "auth_name", "auth_user", "store")}
+    if skill.kind == "api":
+        fields.update(auth=skill.auth, operations=", ".join(n for n, _ in skill.operations))
+    if skill.kind == "files":
+        fields["files"] = ", ".join(skill.files)
     fields["max_rounds"] = skill.max_rounds or ""
     fields["table"] = ", ".join(getattr(skill, "table", ()))
     fields.update(dict(skill.refs))                                  # a setting written @name is written all the same
@@ -121,6 +127,8 @@ def required_credentials(skill) -> tuple[str, ...]:
     key = ()
     if getattr(skill, "kind", "") in properties.owners(refs.MODEL_KEY) and params.target(skill, refs.MODEL_KEY) != refs.MODEL_KEY:
         key = (refs.MODEL_KEY,)                 # a key it is pointed at must be there: without the default one it is offline
+    if getattr(skill, "kind", "") in properties.CONNECTORS and skill.auth not in ("", "none"):
+        key += ("auth_token",)                  # a connector that authenticates cannot do anything without its key
     return connection + key + tuple(p.name for p in getattr(skill, "params", ()) if p.type == params.SECRET and p.required)
 
 
@@ -153,6 +161,15 @@ def runtime_problems(skill, held=None) -> list[Problem]:
         error(problem)
     for prop, name in skill.absent:
         error(f"{prop} refers to @{name}, which is not in .env")
+    if skill.kind in properties.CONNECTORS:
+        if not skill.endpoint:
+            if not any(prop == "endpoint" for prop, _ in skill.absent):
+                ref = dict(skill.refs).get("endpoint")
+                error(f"endpoint refers to {ref}, which is not in .env" if ref else "it has no endpoint")
+        elif skill.kind == "files" and (why := stores.root_problem(skill.endpoint)):
+            error(why)
+        if skill.kind == "api" and (why := api.auth_problem(skill.auth, skill.auth_name, skill.auth_user)):
+            error(why)
     if skill.kind == "sql" and not skill.connection and skill.database:
         try: sql.database_path(skill.database)                      # a plain file name; the file is made when it is first used
         except ValueError as e: error(str(e))
@@ -180,8 +197,8 @@ def blocked_roles(rules=None, held=None) -> dict[str, list[str]]:
     import skills
     out = {}
     for s in skills.load().values():
-        if not s.spawnable:
-            continue
+        if not s.spawnable or (not skills.configured(s) and not s.absent):
+            continue                  # (a standard connector nobody set up is not offered at all: that is not a fault to report)
         why = errors_of(runtime_problems(s, held)) + params.resolve(s.params, s.name)[1]     # (a required parameter without a value)
         if rules is not None:
             why += [f"it needs the credential {n}, which the skillset {rules.name!r} does not allow"

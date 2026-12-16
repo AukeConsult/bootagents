@@ -48,3 +48,4 @@ def test_the_implementations_list_the_roles_of_each_kind():
     by_kind = {i["kind"]: i["roles"] for i in agents.implementations()}
     assert sorted(r for roles in by_kind.values() for r in roles) == sorted(skills.names())
     assert "word_counter" in by_kind["plain"] and "lead" in by_kind["loop"] and by_kind["sql"] == ["sql"]
+    assert by_kind["api"] == ["api_reader"] and by_kind["files"] == ["file_reader"]

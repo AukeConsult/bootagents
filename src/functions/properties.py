@@ -2,6 +2,9 @@
 
     Agent                every role: its texts, extra credentials, its own parameters
       Plain              handler
+        Connector        endpoint, auth, auth_token (credential), max_bytes (no handler: its class is the code)
+          API            operations, auth_name, auth_user
+          FileStore      store, files, operations (a folder takes no token, so no auth or auth_token)
       LLM                tools, llm_model, llm_key (credential)
         Loop             (nothing more)
           Repeat         worker, check, max_rounds (and no model, so no tools, llm_model or llm_key)
@@ -35,6 +38,8 @@ FIXED, DESCRIBE, NARROW, POINT = "fixed", "describe", "narrow", "point"
 DEFAULT_KIND = "llm"
 DEFAULT_ROUNDS = 3                   # rounds a repeat role runs when it does not say
 DEFAULT_REQUESTS = 10                # web requests one task of a web role may make when it does not say
+DEFAULT_BYTES = 2_000_000            # the largest answer or file a connector reads; also the most a role may say
+DEFAULT_FILES = "*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log"      # the files a file store gives out
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,43 @@ class Plain(Agent):
     needs = (Property("handler", "Function", "module.path:function, registered with @tool"),)
     accepts = ()
     foreign = "only a plain skill has a handler"
+
+
+_TOKEN = Property("auth_token", "Token", "the token of the site or API it calls; each role has its own", CREDENTIAL, POINT,
+                  default="@{role}_auth_token", skill_file=False, per_role=True)
+
+
+class Connector(Plain):
+    """An agent that reaches one configured outside system: no model, the task is one call. The base of API and FileStore; no
+    role is of this class itself."""
+    kind = ""
+    needs = (Property("endpoint", "Endpoint", "the address of the one system it reaches: an https address, or @name of a folder",
+                      SETTING, POINT),)
+    accepts = (Property("auth", "Authentication", "none, bearer, header, query or basic", SETTING, POINT, default="none"),
+               _TOKEN,
+               Property("max_bytes", "Max size", "the largest answer or file it reads, in bytes", SETTING, NARROW, default=DEFAULT_BYTES,
+                        shared=True))
+    drops = ("handler",)
+
+
+class API(Connector):
+    kind = "api"
+    needs = (Property("operations", "Operations", "the calls it offers, each `operation.<name>: GET /path?x={x}`", SETTING, NARROW),)
+    accepts = (Property("auth_name", "Key name", "the header or query parameter the key goes in (auth: header or query)", SETTING,
+                        POINT, default=""),
+               Property("auth_user", "User name", "the user name of auth: basic", SETTING, POINT, default=""))
+    foreign = "only an api skill has auth, auth_name and auth_user"
+
+
+class FileStore(Connector):
+    kind = "files"
+    needs = ()
+    accepts = (Property("store", "Store type", "what kind of file store it is: folder", default="folder"),
+               Property("files", "Files", "the files it reads: names or paths with wildcards, such as budget.csv or reports/*.csv",
+                        SETTING, NARROW, default=DEFAULT_FILES),
+               Property("operations", "Operations", "which of list, find and read it offers", SETTING, NARROW, default="list, find, read"))
+    drops = ("auth", "auth_token")
+    foreign = "only a files skill has store and files"
 
 
 class LLM(Agent):
@@ -126,13 +168,14 @@ class Web(LLM):
                  POINT, default=""),
         Property("auth_header", "Token header", "the header its token goes in (default: Authorization: Bearer)", SETTING, POINT,
                  default=""),
-        Property("auth_token", "Token", "the token of the site or API it calls; each role has its own", CREDENTIAL, POINT,
-                 default="@{role}_auth_token", skill_file=False, per_role=True),
+        _TOKEN,
     )
     foreign = "only a web skill has sites, search, max_requests, endpoint and auth_header"
 
 
-DECLARATIONS: dict[str, type[Agent]] = {c.kind: c for c in (Plain, LLM, Loop, Repeat, SQL, Web)}
+CLASSES = (Plain, Connector, API, FileStore, LLM, Loop, Repeat, SQL, Web)       # the hierarchy, for the document
+DECLARATIONS: dict[str, type[Agent]] = {c.kind: c for c in (Plain, LLM, Loop, Repeat, SQL, Web, API, FileStore)}   # as skills.KINDS
+CONNECTORS = tuple(k for k, c in DECLARATIONS.items() if issubclass(c, Connector))   # the kinds that reach one configured system
 COMMON = Agent.needs                                                  # what every role must say
 
 
@@ -167,7 +210,8 @@ def names(kind: str) -> tuple[str, ...]:
 
 def needed(kind: str) -> tuple[str, ...]:
     """The names a role of this kind cannot do without (the one_of group aside)."""
-    return tuple(p.name for c in chain(DECLARATIONS[kind]) for p in c.__dict__.get("needs", ()))
+    mine = names(kind)
+    return tuple(p.name for c in chain(DECLARATIONS[kind]) for p in c.__dict__.get("needs", ()) if p.name in mine)
 
 
 def one_of(kind: str) -> tuple[str, ...]:
@@ -239,7 +283,7 @@ def _tree(cls: type[Agent], depth: int = 0) -> list[str]:
     bits = ([f"properties: {', '.join(others)}"] if others else []) + ([f"credentials: {', '.join(creds)}"] if creds else [])
     if cls.__dict__.get("drops"): bits.append(f"not: {', '.join(cls.drops)}")
     out = [f"{line:<16}{'; '.join(bits) or '(nothing more)'}"]
-    for child in (c for c in DECLARATIONS.values() if _parent(c) is cls):
+    for child in (c for c in CLASSES if _parent(c) is cls):
         out += _tree(child, depth + 1)
     return out
 
@@ -302,9 +346,10 @@ def markdown() -> str:
         "| (empty) | fixed: a skillset cannot set it (kind, code, instructions) |", "",
         "Notes added by a skillset role follow the standard instructions; they never replace them.", "",
     ]
-    for cls in (Agent, *DECLARATIONS.values()):
+    for cls in (Agent, *CLASSES):
         parent = _parent(cls)
-        title = "Agent (every role)" if cls is Agent else f"{cls.__name__} (kind `{cls.kind}`)"
+        title = ("Agent (every role)" if cls is Agent else f"{cls.__name__} (kind `{cls.kind}`)" if cls.kind
+                 else f"{cls.__name__} (the base of the classes below it)")
         out += [f"## {title}", ""]
         if parent is not None:
             out += [f"Everything of {parent.__name__}" + (f" except {', '.join(f'`{n}`' for n in cls.drops)}" if cls.__dict__.get("drops") else "")
@@ -319,7 +364,7 @@ def markdown() -> str:
         "| a parameter of type `secret` | any role | its `default=@name`, else the same name |",
         "| `connection` | SQL | the name the role gives |",
         "| `llm_key` | LLM, Loop, SQL, Web | `llm_key` |",
-        "| `auth_token` | Web (an endpoint, a search, or a site search that lists its sites) | `<role>_auth_token`: one per role |",
+        "| `auth_token` | Web (an endpoint, a search, or a site search that lists its sites), API (`auth` other than none) | `<role>_auth_token`: one per role |",
         "",
         "`auth_token` can only be pointed by a skillset role, so one token never reaches two services.", "",
     ]
@@ -328,7 +373,8 @@ def markdown() -> str:
 
 # the fields of a parsed skill that hold a property (the others every kind has)
 _SKILL_FIELDS = ("handler", "tools", "worker", "check", "max_rounds", "database", "connection", "table", "sites", "search",
-                 "max_requests", "endpoint", "auth_header", "llm_model", "llm_key")
+                 "max_requests", "endpoint", "auth_header", "llm_model", "llm_key", "auth", "auth_name", "auth_user", "operations",
+                  "max_bytes", "store", "files")
 
 
 def undeclared(skill, supports) -> list[str]:

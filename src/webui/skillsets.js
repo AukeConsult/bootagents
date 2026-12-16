@@ -46,8 +46,16 @@ function allowList(label, items, describe, onchange = () => {}) {
 // and only what differs: a subset of that role, pointed at its own database, API or token. Which fields a card has comes from
 // the server, which reads them from the declaration of the base role's kind; it refuses anything more on save.
 const TEXTS = ['name', 'description', 'use_when', 'avoid_when'];      // their own rows, the same for every kind
-const LISTS = ['table', 'tools', 'sites', 'credentials'];
-const shown = v => Array.isArray(v) ? v.join(', ') : v == null ? '' : String(v);
+const LISTS = ['table', 'tools', 'sites', 'credentials', 'files'];
+// An api role's own operations are an object of name and line, shown one per line; a list is names to keep.
+const shown = v => Array.isArray(v) ? v.join(', ') : v == null ? ''
+  : typeof v === 'object' ? Object.entries(v).map(([name, line]) => `${name}: ${line}`).join('\n') : String(v);
+
+function operationsValue(text) {
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  if (!lines.some(l => l.includes(':'))) return csv(lines.join(','));
+  return Object.fromEntries(lines.map(l => { const at = l.indexOf(':'); return at < 0 ? [l, ''] : [l.slice(0, at).trim(), l.slice(at + 1).trim()]; }));
+}
 
 function overlayCard(def, f) {
   const values = {...def};                                            // what was typed survives a change of base role
@@ -58,6 +66,13 @@ function overlayCard(def, f) {
     return el;
   };
   const row = (label, el, hint) => h('label', {class: 'row'}, h('span', {}, label), el, hint && h('small', {}, hint));
+  const lines = (key, label) => {                                      // one per line
+    const el = h('textarea', {rows: 3, class: 'code', spellcheck: false, 'aria-label': label,
+      placeholder: 'empty: as the standard role\nfind_customer: GET /customers?name={name}'});
+    el.value = shown(values[key]);
+    el.oninput = () => { values[key] = el.value; };
+    return el;
+  };
   const base = h('select', {'aria-label': 'based on'}, ...options.roles.map(r => h('option', {value: r.name}, `${r.name} (${r.kind})`)));
   if (def.role && !options.roles.some(r => r.name === def.role)) base.append(h('option', {value: def.role}, `${def.role} (not found)`));
   base.value = def.role || options.roles[0].name;
@@ -71,9 +86,12 @@ function overlayCard(def, f) {
   let keys = [];                                                      // the properties the base role lets a skillset set
   const build = () => {
     const role = options.roles.find(r => r.name === base.value);
-    const fields = (role ? role.settable : []).filter(p => !TEXTS.includes(p.name) && p.name !== 'param');
+    const fields = (role ? role.settable : []).filter(p => !TEXTS.includes(p.name) && p.name !== 'param')
+      .sort((a, b) => (a.name === 'operations') - (b.name === 'operations'));          // the large box last
     keys = fields.map(p => p.name);
-    own.replaceChildren(...fields.map(p => row(p.label, input(p.name, p.label, p.group === 'credential' && p.name !== 'credentials' ? '@name' : ''), p.text)),
+    const secret = p => (p.group === 'credential' && p.name !== 'credentials') || (role.kind === 'files' && p.name === 'endpoint');
+    own.replaceChildren(...fields.map(p => row(p.label, p.name === 'operations' && role.kind === 'api' ? lines(p.name, p.label)
+        : input(p.name, p.label, secret(p) ? '@name' : ''), p.text)),
       h('small', {}, 'Each field takes a value or @name, a value in .env; a secret one only @name.'));
     tag.textContent = `based on ${base.value}`;
     title.textContent = name.value.trim() || '(no name yet)';
@@ -98,7 +116,7 @@ function overlayCard(def, f) {
       for (const key of ['description', 'use_when', 'avoid_when', ...keys, 'notes']) {
         const v = values[key];
         const text = shown(v).trim();
-        if (text) out[key] = LISTS.includes(key) ? csv(text) : text;
+        if (text) out[key] = key === 'operations' ? operationsValue(text) : LISTS.includes(key) ? csv(text) : text;
       }
       if (def.params) out.params = def.params;                        // parameter values are kept as they are
       return out;
@@ -117,7 +135,7 @@ function overlayCard(def, f) {
 function addRole(f, role) {
   const found = options.roles.find(r => r.name === role) || options.roles[0];
   const taken = new Set([...options.roles.map(x => x.name), ...f.own.map(c => c.name())]);
-  const stem = ({web: 'my_api', sql: 'my_database'}[found.kind] || `my_${found.name}`).slice(0, 36);
+  const stem = ({web: 'my_site', api: 'my_api', files: 'my_files', sql: 'my_database'}[found.kind] || `my_${found.name}`).slice(0, 36);
   let name = stem;
   for (let i = 0; taken.has(name) && i < 26; i++) name = `${stem}_${String.fromCharCode(97 + i)}`;
   const card = overlayCard({name, role: found.name, open: true}, f);
@@ -227,12 +245,14 @@ function buildForm() {
   f.own = [];                                                   // the roles this skillset defines: cards, see overlayCard
   f.ownList = h('div', {});
   const addApi = h('button', {type: 'button'}, 'Add an API');
-  addApi.onclick = () => addRole(f, 'web_reader');
+  addApi.onclick = () => addRole(f, 'api_reader');
+  const addFiles = h('button', {type: 'button'}, 'Add a file share');
+  addFiles.onclick = () => addRole(f, 'file_reader');
   const addDatabase = h('button', {type: 'button'}, 'Add a database');
   addDatabase.onclick = () => addRole(f, 'sql');
   f.ownEl = h('div', {class: 'c ownbox'}, h('h3', {}, 'Roles in this skillset'),
-    h('small', {}, 'Your own roles, each based on a standard one and never able to do more than it: add several for several APIs or databases. They exist only for sessions under this skillset, are stored in its file and are allowed by it (the refused-roles list still refuses them). The "+ own" button on a role above adds one based on it.'),
-    h('div', {class: 'btns'}, addApi, addDatabase),
+    h('small', {}, 'Your own roles, each based on a standard one and never able to do more than it: add several for several APIs, databases or folders. They exist only for sessions under this skillset, are stored in its file and are allowed by it (the refused-roles list still refuses them). The "+ own" button on a role above adds one based on it.'),
+    h('div', {class: 'btns'}, addApi, addDatabase, addFiles),
     f.ownList);
   f.showOwn = () => { f.ownList.replaceChildren(...f.own.map(c => c.el), ...(f.own.length ? [] : [h('small', {class: 'none'}, 'None yet.')])); };
   f.tools = allowList('Tools that may be called', o.tools.map(t => ({value: t})), t => h('code', {}, t.value));

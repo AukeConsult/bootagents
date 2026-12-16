@@ -94,6 +94,8 @@ with good and bad answers.
 | lead | loop | 2 | picks the right role; one merged answer |
 | refine | repeat | 2 | reaches the bar; gives up after three rounds |
 | web_reader | web | 2 | reads a public page; cannot read a local address |
+| api_reader | api | 3 | not set up; a sentence instead of a call; climbing out of the address (no request is sent) |
+| file_reader | files | 3 | not set up; folder missing; a sentence instead of a call (no case reads a file) |
 | web_researcher | web | 2 | names its source; says when the pages do not answer |
 | site_searcher | web | 2 | searches a site; asks which site |
 

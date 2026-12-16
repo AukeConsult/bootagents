@@ -1,11 +1,12 @@
 """The standard agent process. Started on demand by its caller:
     python -m bootagents.worker <role> <port> [--depth N] [--budget N] [--parent-port P]
 It reads the role's `kind` from the skill catalog (src/skills) and runs as that type of agent:
-plain (a Python function, no LLM), llm (an LLM conversation with tools), loop (an LLM loop that can start sub-agents) or
-repeat (runs a worker role until a checker role says the task is done). The other two types run in their own executables:
+plain (a Python function, no LLM), llm (an LLM conversation with tools), loop (an LLM loop that can start sub-agents),
+repeat (runs a worker role until a checker role says the task is done), or api and files (the connectors: one call to one
+configured API or file store, no LLM). The other two types run in their own executables:
 bootagents.sql_worker (sql: an LLM that reads and writes the SQL tables its skill describes) and bootagents.web_worker (web: an
 LLM that reads web pages and searches the web); both are this class with a different `kinds`. The lifecycle (Agent) and the
-base classes (PlainAgent, LLMAgent, LoopAgent, RepeatAgent, SQLAgent, WebAgent) live in functions.core."""
+base classes (PlainAgent, LLMAgent, LoopAgent, RepeatAgent, SQLAgent, WebAgent, ConnectorAgent) live in functions.core."""
 import skills
 from functions.core.runnable import Runnable
 
@@ -14,7 +15,7 @@ class Worker(Runnable):
     """Entry point for every agent process; builds the agent that matches the role's kind."""
     default_role: str | None = None
     default_port: int | None = None
-    kinds: tuple[str, ...] = ("plain", "llm", "loop", "repeat")     # the kinds of role this runnable (this build) can run
+    kinds: tuple[str, ...] = ("plain", "llm", "loop", "repeat", "api", "files")   # the kinds of role this runnable (this build) can run
 
     @classmethod
     def agent_class(cls, kind: str):
@@ -32,6 +33,10 @@ class Worker(Runnable):
             from functions.core.repeat_agent import RepeatAgent as agent
         elif kind == "sql":
             from functions.core.sql_agent import SQLAgent as agent
+        elif kind == "api":
+            from functions.core.api_agent import APIAgent as agent
+        elif kind == "files":
+            from functions.core.file_agent import FileStoreAgent as agent
         else:
             from functions.core.web_agent import WebAgent as agent
         return agent

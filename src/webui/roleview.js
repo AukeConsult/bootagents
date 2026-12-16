@@ -8,6 +8,8 @@ const SHOWN = [['description', 'What it is for'], ['use_when', 'Use when'], ['av
                ['asks_user', 'Asks the user'], ['input', 'Input'], ['output', 'Output'], ['tools', 'Tools'], ['handler', 'Handler'],
                ['database', 'Database'], ['connection', 'Connection'], ['table', 'Table(s)'], ['sites', 'Sites'], ['search', 'Search'],
                ['worker', 'Worker role'], ['check', 'Check role'], ['max_rounds', 'Max rounds'], ['max_requests', 'Max requests'], ['endpoint', 'Endpoint'], ['auth_header', 'Token header'],
+               ['auth', 'Authentication'], ['auth_name', 'Key name'], ['auth_user', 'User name'], ['operations', 'Operations'],
+               ['store', 'Store'], ['files', 'Files'], ['max_bytes', 'Max bytes'],
                ['llm_model', 'Model'], ['llm_key', 'Model key'],
                ['credentials', 'Credentials (names only)'], ['spawnable', 'May be a sub-agent']];
 
@@ -35,9 +37,11 @@ export async function showRole(name) {
   if (!box.open) box.showModal();
   const sk = await find(name);
   if (!sk) { box.replaceChildren(h('h3', {}, name), h('p', {class: 'e'}, 'There is no skill with this name (it may be an agent that is not a role of the catalog).'), close); return; }
-  const f = sk.fields || {};
+  const f = {...sk.fields};
+  const calls = Object.entries(f).filter(([k]) => k.startsWith('operation.')).map(([k, v]) => `${k.slice(10)}: ${v}`);
+  if (calls.length) f.operations = calls;
   const rows = SHOWN.filter(([key]) => f[key] !== undefined && f[key] !== '' && f[key] !== null && !(Array.isArray(f[key]) && !f[key].length))
-    .map(([key, label]) => h('tr', {}, h('th', {}, label), h('td', {}, Array.isArray(f[key]) ? f[key].join(', ') : String(f[key]))));
+    .map(([key, label]) => h('tr', {}, h('th', {}, label), h('td', {}, Array.isArray(f[key]) ? f[key].join(key === 'operations' && calls.length ? '\n' : ', ') : String(f[key]))));
   box.replaceChildren(
     h('h3', {}, f.name || name, f.kind && h('span', {class: 'tag'}, f.kind)),
     h('table', {class: 'roledef'}, ...rows),

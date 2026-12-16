@@ -6,7 +6,7 @@ from this code. It describes what the code does today; the source is the referen
 [SKILLS.md](SKILLS.md) is a different document: the generated catalog of roles for a planning LLM.
 
 Contents: [1. What an agent is](#1-what-an-agent-is) · [2. Talking to any agent](#2-talking-to-any-agent-the-wire-interface) ·
-[3. Starting an agent](#3-starting-an-agent-the-process-interface) · [4. The six agent types](#4-the-six-agent-types) ·
+[3. Starting an agent](#3-starting-an-agent-the-process-interface) · [4. The agent types](#4-the-agent-types) ·
 [5. Special agents](#5-special-agents-lead-dummy-context) · [6. Writing a new agent type](#6-writing-a-new-agent-type) ·
 [7. Reusing this in another project](#7-reusing-this-in-another-project)
 
@@ -33,6 +33,10 @@ What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *
 | `repeat` | `RepeatAgent(LoopAgent)` | no | runs a worker role, then a checker role, round after round until the checker says done |
 | `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with five typed tools over the database the skill names (a general SQL interface) |
 | `web` | `WebAgent(LLMAgent)` | yes | the same conversation as `llm`, with read-only tools to read web pages and (if the skill allows) search the web |
+| `api` | `APIAgent(ConnectorAgent)` | no | one call to one configured HTTP API, read only; the task is the call |
+| `files` | `FileStoreAgent(ConnectorAgent)` | no | list, find or read in one configured folder; the task is the call |
+
+`ConnectorAgent` is a `PlainAgent`.
 
 Every agent process runs the same code (`Agent`); the types differ only in `work()`.
 
@@ -170,7 +174,7 @@ To put another kind in its own build: subclass `Worker` with `kinds` and `execut
 **Limits** (`functions.task`): `MAX_DEPTH = 2` (an agent at depth 2 cannot spawn), `MAX_CHILDREN = 4` per spawn call,
 `MAX_AGENTS = 12` for a whole request (the budget is split down the tree).
 
-## 4. The six agent types
+## 4. The agent types
 
 ### 4.1 Plain agent (`kind: plain`): no LLM
 
@@ -499,6 +503,27 @@ the credential only then; a role without an endpoint never sends a token with a 
 **To make one:** a skill file as above and nothing else. To change the tools, subclass `WebAgent` and override `web_tools`,
 or call `functions.web.make_tools(fetcher, search)` from your own code.
 
+### 4.6b Connectors (`kind: api`, `kind: files`): one call to one outside system
+
+`ConnectorAgent(PlainAgent)` (`functions.core.connector_agent`) has no model. Its `work()` parses the task with
+`connectors.parse_call` (JSON `{"operation": str, "params": object}`; anything else fails the task and says which operations
+there are), runs the call as a `tools.Tool` (so the role's `auth_token` is readable only inside it, with the tool timeout and
+scrubbing) and returns the JSON result with a `warning` that it is untrusted data. A subclass gives `offered(skill)` and
+`handle(skill, operation, params)`.
+
+| Field | `api` (`APIAgent`, `functions.api`) | `files` (`FileStoreAgent`, `functions.stores`) |
+|---|---|---|
+| `endpoint` | the https base address | `@name` of a folder in `.env`, never a literal |
+| operations | `operation.<name>: GET /path/{x}[; keep=..][; items=n][; text]` lines (at least one) | `operations:` any of `list, find, read` (default all) |
+| other | `auth` (none, bearer, header, query, basic), `auth_name`, `auth_user`, `max_bytes` | `files` (names or paths with wildcards), `max_bytes`, `store: folder` |
+| task params | those of the operation's template | `list(path?)`, `find(pattern, path?)`, `read(path?, start?, max_chars?)` |
+| result | `{operation, status, data or text, note?, warning}` | `{operation, ...entries/files/text, next_start, warning}` |
+
+A role of a skillset sets the same things; `operations` there is an object `{name: line}` (only over a role that has a general
+`GET /{path+}?*` operation) or a list of names to keep. A standard connector with no address is not offered to a planner and not
+reported as blocked. A new store is a `FileStore` subclass (`list`, `find`, `read`) and a name in `stores.STORES`; a new kind of
+connector is a `ConnectorAgent` subclass, its declaration under `properties.Connector`, and the usual entries of section 6.
+
 ### Properties, parameters and values (all types)
 
 A role's properties are declared per type (below) and set at levels, the highest wins: a role of the skillset's own
@@ -552,7 +577,7 @@ These are not new types; they are three of the types with fixed ports.
 | `context` | `bootagents.context:Context` | llm, `can_ask = False` | 9500 | writes the running summary of a task for the monitor page; `spawnable: no`. |
 
 `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns a `PlainAgent`,
-`LLMAgent`, `LoopAgent`, `RepeatAgent`, `SQLAgent` or `WebAgent` (the last two only in `SQLWorker` and `WebWorker`, which are `Worker` with a
+`LLMAgent`, `LoopAgent`, `RepeatAgent`, `APIAgent`, `FileStoreAgent`, `SQLAgent` or `WebAgent` (the last two only in `SQLWorker` and `WebWorker`, which are `Worker` with a
 narrower `kinds`). To fix a role and port, subclass `Worker` and set `default_role` and `default_port`
 (`Lead` is five lines). To fix the class too, override `agent_class(kind)` (as `Context` does). Do not add agent logic to
 `Worker`; put it in a class in `functions/core`.

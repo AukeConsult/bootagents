@@ -1,0 +1,23 @@
+# A connector: no model, so these pass offline and live. The folder cases need a folder the rig does not make, so they cover what
+# is refused: a role nobody set up, a folder that is not there, and a task that is not a call.
+role = "file_reader"
+
+[[case]]
+id = "says-it-is-not-set-up"
+input = '{"operation": "list"}'
+expect = "failed"
+checks = [{ type = "contains", value = "not in .env" }]
+
+[[case]]
+id = "says-the-folder-is-missing"
+secrets = { files_folder = "/no/such/folder/for/this/eval" }
+input = '{"operation": "list"}'
+expect = "failed"
+checks = [{ type = "contains", value = "folder" }]
+
+[[case]]
+id = "refuses-a-sentence-instead-of-a-call"
+secrets = { files_folder = "/no/such/folder/for/this/eval" }
+input = "Read me the newest report."
+expect = "failed"
+checks = [{ type = "contains", value = "folder" }]

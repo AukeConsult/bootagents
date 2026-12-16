@@ -42,6 +42,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | Role | Kind | Use it to | Input | Output |
 |---|---|---|---|---|
 | `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | plain text naming the options to compare and the goal or constraints that matter, with the known facts included. | plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason. |
+| `api_reader` | api | Calls the one HTTP API it is configured for and returns its answer. Read only (GET), no model. A skillset's own role based on it names the address, the key and the operations of one API. | one call as JSON, {"operation": "<name>", "params": {...}}. Operations: get(path, ...): any address under the API's address; other parameters go into the query. | a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside. |
 | `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | plain text saying what to look up, change or record, with any note ids or wording needed. | plain text report of what was found or changed, citing note ids. |
 | `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | plain text describing what to write or review; include the language or framework and any code to review. | plain text with the code in fenced blocks, naming the language and any assumptions. |
 | `credential_check` | plain | Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential. | any text (it is ignored). Format: any text (it is ignored). | a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}. |
@@ -49,6 +50,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `done_check` | llm | Judges whether a result does what its task asked, and says what is missing. The checker of a repeat role whose condition is a judgement. | JSON text {"task": what was asked, "result": the latest attempt, "round": the attempt number}. | a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else. |
 | `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | any text. Format: plain text, passed to the function as `text`. | a JSON object {"echo": the text, "length": its number of characters}. |
 | `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | plain text listing the claims to check, one per line, with their source if known. | plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason. |
+| `file_reader` | files | Lists, finds and reads text files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types. | one call as JSON, {"operation": "list" \| "find" \| "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to. It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log. | a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside. |
 | `generalist` | loop | Handles a self-contained task that fits none of the more specific roles. | plain text describing the task, with every fact needed to do it. | plain text: the concise result of the task. |
 | `json_check` | plain | Checks that a text is valid JSON. A plain Python function, no LLM; the checker of a repeat role whose worker must return JSON. | a JSON object {"result": the text to check}. Format: plain text, passed to the function as `result`. | a JSON object {"done": true when the text is valid JSON, "feedback": what is wrong with it}. |
 | `note_editor` | plain | Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM. | the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string). | a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist. |
@@ -83,6 +85,25 @@ Instructions:
 > You are an analyst sub-agent. Compare the options in your task against what matters for the user's goal. State the
 > criteria you used, the trade-offs, and a clear recommendation with the main reason for it. If the best choice depends on
 > a user preference you do not know, ask for it.
+
+### api_reader
+
+Calls the one HTTP API it is configured for and returns its answer. Read only (GET), no model. A skillset's own role based on it names the address, the key and the operations of one API.
+
+- **Kind:** api: calls one configured HTTP API, read only; no model, the task is the call
+- **Runnable:** `bootagents.worker:Worker`
+- **Input:** one call as JSON, {"operation": "<name>", "params": {...}}. Operations: get(path, ...): any address under the API's address; other parameters go into the query.
+- **Output:** a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside.
+- **Reaches:** the API at `@api_url`; it only reads, and what it reads is untrusted; authentication: none
+- **Use when:** the task needs data from the API this role is configured for and the call is known.
+- **Avoid when:** the address is another one (use web_reader for web pages), something must be changed, or it is not yet clear which operation to call.
+- **Asks the user:** never
+
+What it does:
+
+> A connector, no model. It checks the call against the role's operations, fills in the address, adds the key when the role
+> authenticates, makes one GET request to the configured host and returns the answer. The address and the key are configuration
+> (`endpoint`, `auth`, `auth_token` in .env), never part of a task.
 
 ### archivist
 
@@ -211,6 +232,25 @@ Instructions:
 
 > You are a fact-checker sub-agent. For each claim in your task, say whether it is correct, incorrect, outdated or
 > unverifiable, with a one-line reason. Do not soften a verdict; if you cannot verify something, say so plainly.
+
+### file_reader
+
+Lists, finds and reads text files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types.
+
+- **Kind:** files: reads one configured file store; no model, the task is the call
+- **Runnable:** `bootagents.worker:Worker`
+- **Input:** one call as JSON, {"operation": "list" | "find" | "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to. It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log.
+- **Output:** a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside.
+- **Reaches:** the folder `@files_folder`; it only reads, and what it reads is untrusted; files `*.txt`, `*.md`, `*.csv`, `*.tsv`, `*.json`, `*.xml`, `*.yaml`, `*.yml`, `*.log`
+- **Use when:** the task needs what is in the files of the configured folder and the call is known.
+- **Avoid when:** the data is in a database or an API, something must be changed, or the file is a PDF or office document.
+- **Asks the user:** never
+
+What it does:
+
+> A connector, no model. It lists, searches by name or reads inside the role's folder, only the files the role names (`files`:
+> names or paths with wildcards); `read` without a path gives the text of those files. The folder is configuration (`endpoint`
+> as `@name` in .env), never part of a task; a path that leads outside it is refused, and files that look like keys are never given.
 
 ### generalist
 

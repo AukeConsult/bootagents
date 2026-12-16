@@ -149,8 +149,9 @@ class Fetcher:
     shared by its calls. `transport` and `resolve` let a test stand in for the network."""
 
     def __init__(self, sites: tuple[str, ...], transport=None, resolve=None, interval: float = INTERVAL, sleep=time.sleep,
-                 exact: bool = False):
+                 exact: bool = False, max_bytes: int = MAX_BYTES):
         self.sites, self.transport, self.interval, self.sleep = sites, transport, interval, sleep
+        self.max_bytes = min(max_bytes, MAX_BYTES)       # a role may lower it, never raise it
         self.exact = exact                  # only the hosts listed, not their subdomains (a role pointed at an endpoint)
         self.resolve = resolve or (lambda host, port: [i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)])
         self.robots: dict[str, RobotFileParser | None] = {}
@@ -198,8 +199,8 @@ class Fetcher:
                     body, truncated = b"", False
                     for chunk in r.iter_bytes():
                         body += chunk
-                        if len(body) > MAX_BYTES:
-                            body, truncated = body[:MAX_BYTES], True
+                        if len(body) > self.max_bytes:
+                            body, truncated = body[:self.max_bytes], True
                             break
                     return Reply(r.status_code, dict(r.headers), body, r.encoding or "utf-8", truncated)
             except httpx.HTTPError as e:

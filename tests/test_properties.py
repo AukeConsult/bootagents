@@ -11,7 +11,7 @@ from functions.core.agent import Agent
 
 ROOT = Path(__file__).resolve().parent.parent
 CANARY = "LITERAL-KEY-9f3a2b7c"
-KINDS = ("plain", "llm", "loop", "repeat", "sql", "web")
+KINDS = ("plain", "llm", "loop", "repeat", "sql", "web", "api", "files")
 COMMON_NEEDED = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output")
 COMMON_ACCEPTED = ("kind", "credentials", "spawnable", "param")
 
@@ -23,12 +23,17 @@ EXPECTED = {
     "repeat": (("worker", "check"), (), ("max_rounds",)),
     "sql": ((), ("database", "connection"), ("tools", "table", "llm_model", "llm_key")),
     "web": (("sites",), (), ("tools", "search", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key")),
+    "api": (("endpoint", "operations"), (), ("auth", "auth_token", "auth_name", "auth_user", "max_bytes")),
+    "files": (("endpoint",), (), ("store", "files", "operations", "max_bytes")),
 }
 MODEL = {"llm_model": "@llm_model", "llm_key": "@llm_key"}
 DEFAULTS = {
     "plain": {}, "llm": {"tools": (), **MODEL}, "loop": {"tools": (), **MODEL}, "repeat": {"max_rounds": 3},
     "sql": {"tools": (), "table": (), **MODEL},
     "web": {"tools": (), "search": "", "max_requests": 10, "endpoint": "", "auth_header": "", "auth_token": "@{role}_auth_token", **MODEL},
+    "api": {"auth": "none", "auth_name": "", "auth_user": "", "auth_token": "@{role}_auth_token", "max_bytes": 2_000_000},
+    "files": {"store": "folder", "files": "*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log",
+              "operations": "list, find, read", "max_bytes": 2_000_000},
 }
 COMMON_DEFAULTS = {"kind": "llm", "credentials": (), "spawnable": "yes"}
 SETTABLE_COMMON = ("name", "description", "use_when", "avoid_when", "credentials", "param")
@@ -36,10 +41,13 @@ SETTABLE = {
     "plain": (), "llm": ("tools", "llm_model", "llm_key"), "loop": ("tools", "llm_model", "llm_key"), "repeat": ("max_rounds",),
     "sql": ("tools", "database", "connection", "table", "llm_model", "llm_key"),
     "web": ("tools", "sites", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key"),
+    "api": ("endpoint", "operations", "auth", "auth_name", "auth_user", "auth_token", "max_bytes"),
+    "files": ("endpoint", "operations", "files", "max_bytes"),
 }
 GROUPS = {
     "credential": {"credentials", "connection", "auth_token", "llm_key"},
-    "setting": {"param", "max_rounds", "database", "table", "sites", "max_requests", "endpoint", "auth_header", "llm_model"},
+    "setting": {"param", "max_rounds", "database", "table", "sites", "max_requests", "endpoint", "auth_header", "llm_model",
+                "auth", "auth_name", "auth_user", "operations", "max_bytes", "files"},
 }
 
 
@@ -135,12 +143,15 @@ MINIMAL = {
     "repeat": dict(kind="repeat", runnable="bootagents.worker:Worker", worker="writer", check="done_check"),
     "sql": dict(kind="sql", runnable="bootagents.sql_worker:SQLWorker", database="x.db"),
     "web": dict(kind="web", runnable="bootagents.web_worker:WebWorker", sites="api.example.com"),
+    "api": {"kind": "api", "runnable": "bootagents.worker:Worker", "endpoint": "https://api.example.com/v1", "operation.get": "GET /x"},
+    "files": dict(kind="files", runnable="bootagents.worker:Worker", endpoint="@files_folder"),
 }
 # a value each property would be accepted with, on a role whose kind declares it
 SAMPLE = {
     "handler": "handlers.text:word_stats", "tools": "note_list", "credentials": "demo_token", "worker": "writer", "check": "done_check",
     "max_rounds": "2", "database": "y.db", "connection": "@my_db", "llm_model": "claude-x", "llm_key": "@llm_key_x", "table": "people", "sites": "example.com", "search": "brave",
     "max_requests": "5", "endpoint": "https://api.example.com/v1", "auth_header": "X-API-Key",
+    "auth": "bearer", "auth_name": "X-API-Key", "auth_user": "ann", "max_bytes": "100", "store": "folder", "files": "*.md",
 }
 
 
@@ -159,6 +170,10 @@ def test_a_minimal_role_of_each_kind_gets_the_declared_defaults(kind):
     for name, value in P.defaults(kind).items():
         if name in ("kind", "credentials", "spawnable", "auth_token", "llm_model", "llm_key"):
             continue
+        if kind == "files" and name == "files":
+            value = tuple(value.split(", "))
+        if kind == "files" and name == "operations":
+            value = tuple((n, "") for n in value.split(", "))
         assert getattr(s, name) == value, name
     assert s.llm_model == "" and s.llm_key == ""                              # empty: the class default is read when it is used
     assert requirements.check(s) == []
@@ -176,11 +191,17 @@ def test_a_skill_file_may_set_only_what_its_kind_declares(kind, name):
     extra = {name: value}
     if name == "auth_header": extra["endpoint"] = SAMPLE["endpoint"]
     if name == "connection": extra["database"] = ""
-    if name == "endpoint": extra["sites"] = "api.example.com"
+    if name == "endpoint" and kind not in P.CONNECTORS: extra["sites"] = "api.example.com"
+    if name == "endpoint" and kind == "files": extra[name] = "@other_folder"           # a folder is only ever a name in .env
+    if name == "auth_name": extra["auth"] = "header"
+    if name == "auth_user": extra["auth"] = "basic"
     declared = name in P.names(kind)
     if declared and name != "sites":
         s = skills.parse(minimal(kind, **extra))
-        assert getattr(s, name) not in ("", (), 0, None)
+        if (kind, name) == ("files", "endpoint"):
+            assert s.refs == (("endpoint", "@other_folder"),) and s.endpoint == ""
+        else:
+            assert getattr(s, name) not in ("", (), 0, None)
     elif not declared:
         with pytest.raises(ValueError):
             skills.parse(minimal(kind, **extra))
@@ -207,6 +228,8 @@ def user_role(kind: str, **more):
         "repeat": dict(max_rounds="4", credentials="demo_token, other_token"),
         "sql": dict(table="people, codes", credentials="demo_token, other_token"),
         "web": dict(sites="example.com, example.org", max_requests="8", credentials="demo_token, other_token"),
+        "api": dict(auth="bearer", credentials="demo_token, other_token", **{"operation.get": "GET /{path+}?*", "operation.one": "GET /one"}),
+        "files": dict(files="*.md, *.txt", max_bytes="1000", credentials="demo_token, other_token"),
     }[kind]
     fields = {"name": f"base_{kind}", **COMMON_FIELDS, **MINIMAL[kind], **full, "param.tone": "choice; choices=short|long; default=short; t",
               **more}
@@ -225,7 +248,9 @@ def test_an_overlay_that_only_describes_keeps_everything_else_of_the_standard_ro
     base = skills.get(f"base_{kind}") if f"base_{kind}" in skills.load() else None
     assert (s.name, s.based_on, s.description, s.kind) == ("mine", f"base_{kind}", "my own", kind)
     changed = {f.name for f in dataclasses.fields(s) if getattr(s, f.name) != getattr(base, f.name)}
-    assert changed == {"name", "based_on", "description"}
+    # a role of a skillset holds no @name of its own: one of its standard role that is not in .env is noted as missing on it
+    unset = {"refs", "absent"} if kind == "files" else set()
+    assert changed == {"name", "based_on", "description"} | unset
 
 
 # property: (a value an overlay may lay over `user_role`, what the role then has)
@@ -243,6 +268,12 @@ NARROWED = {
     "endpoint": ("https://api.example.com/v2", ("endpoint", "https://api.example.com/v2")),
     "auth_header": ("X-API-Key", ("auth_header", "X-API-Key")),
     "auth_token": ("@my_key", None),
+    "auth": ("basic", ("auth", "basic")),
+    "auth_name": ("X-Key", ("auth_name", "X-Key")),
+    "auth_user": ("ann", ("auth_user", "ann")),
+    "operations": (["read"], ("operations", (("read", ""),))),
+    "files": (["*.md"], ("files", ("*.md",))),
+    "max_bytes": (100, ("max_bytes", 100)),
 }
 TOOLS_OF = {"sql": ["sql_describe", "sql_select"], "web": ["web_fetch"]}
 
@@ -253,15 +284,24 @@ def test_an_overlay_may_set_only_what_the_kind_lets_a_skillset_set(kind, name):
     value, expect = NARROWED[name]
     if name == "tools" and kind in TOOLS_OF:
         value, expect = TOOLS_OF[kind], ("keep_tools", tuple(TOOLS_OF[kind]))
+    if name == "operations" and kind == "api":
+        value, expect = ["one"], ("operations", (("one", "GET /one"),))
+    if name == "endpoint" and kind == "files":
+        value, expect = "@my_folder", None
     d = {name: value}
-    if name in ("auth_header", "auth_token"): d["endpoint"] = "https://api.example.com/v2"
+    if (name == "auth_header" and kind != "files") or (name == "auth_token" and kind == "web"): d["endpoint"] = "https://api.example.com/v2"
+    if kind == "api" and name == "auth_name": d["auth"] = "header"
+    if kind == "api" and name == "auth_user": d["auth"] = "basic"
+    if kind == "api" and name == "auth": d["auth_user"] = "ann"
     if name not in P.settable(kind):
-        with pytest.raises(ValueError, match="only for a role based on|sends no token"):
+        with pytest.raises(ValueError, match="only for a role based on|sends no token|has no"):
             overlay(kind, **d)
         return
     s = overlay(kind, **d)
     if expect:
         assert getattr(s, expect[0]) == expect[1]
+    elif name == "endpoint":
+        assert s.absent == (("endpoint", "my_folder"),) and s.endpoint == ""       # read from .env, which has no such line
     else:
         assert params.target(s, "auth_token") == "my_key"
 

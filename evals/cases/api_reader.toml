@@ -1,0 +1,23 @@
+# A connector: no model, so these pass offline and live. No case reaches a real API: a role nobody set up, and calls that are
+# refused before anything is sent.
+role = "api_reader"
+
+[[case]]
+id = "says-it-is-not-set-up"
+input = '{"operation": "get", "params": {"path": "status"}}'
+expect = "failed"
+checks = [{ type = "contains", value = "not in .env" }]
+
+[[case]]
+id = "refuses-a-sentence-instead-of-a-call"
+secrets = { api_url = "https://api.example.com/v1" }
+input = "Fetch the customers for me."
+expect = "failed"
+checks = [{ type = "contains", value = "JSON object" }]
+
+[[case]]
+id = "refuses-to-climb-out-of-the-api"
+secrets = { api_url = "https://api.example.com/v1" }
+input = '{"operation": "get", "params": {"path": "../admin"}}'
+expect = "failed"
+checks = [{ type = "contains", value = "cannot be" }]

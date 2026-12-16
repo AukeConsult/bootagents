@@ -84,7 +84,7 @@ def test_a_separate_exe_takes_the_main_folder_as_its_root(tmp_path):
 
 
 def test_a_worker_refuses_the_kinds_that_run_in_another_exe():
-    with pytest.raises(SystemExit, match="runs plain/llm/loop/repeat roles, not a web role.*bootagents.web_worker:WebWorker"):
+    with pytest.raises(SystemExit, match="runs plain/llm/loop/repeat/api/files roles, not a web role.*bootagents.web_worker:WebWorker"):
         Worker.from_argv(["web_reader", "9400"])
     with pytest.raises(SystemExit, match="not a sql role.*bootagents.sql_worker:SQLWorker"):
         Worker.from_argv(["sql", "9400"])
