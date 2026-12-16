@@ -127,7 +127,7 @@ def test_the_tools_a_skillset_can_name_include_the_web_and_registered_ones():
 
 def test_skillsets_are_saved_listed_read_and_deleted(tmp_path):
     ss.save(READONLY)
-    assert (tmp_path / "works" / "skillsets" / "ro.md").is_file()
+    assert (tmp_path / "works" / "skillsets" / "ro.json").is_file()
     assert ss.get("ro") == READONLY and ss.get("default").is_open
     assert [x["name"] for x in ss.listing()] == ["default", "ro"] and ss.listing()[1]["error"] == ""
     ss.save(ss.Skillset(name="ro", description="changed"))                              # replaces

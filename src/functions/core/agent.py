@@ -95,6 +95,7 @@ class Job:
         self.phase = None                      # None between rounds, "work" or "check" while that sub-agent runs
         self.last, self.feedback = "", ""      # the worker's latest result, and what the checker said was missing
         self.requests = 0                      # web requests made so far (web agents)
+        self.site_tools = None                 # the tools bound to the site the task names (a site-search web agent, built on first use)
 
 
 class Agent(Runnable, AgentExecutor):

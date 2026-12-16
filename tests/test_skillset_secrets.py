@@ -75,9 +75,9 @@ def test_a_secret_must_be_for_a_credential_of_the_catalog_and_one_line(tmp_path)
         ss.save(ss.Skillset(name="s", secrets={"demo_token": "a\nb"}, secret_names=frozenset({"demo_token"})))
     ss.save(ss.Skillset(name="s", secrets={"demo_token": CANARY}, secret_names=frozenset({"demo_token"})))
     assert ss.secrets_of("s") == {"demo_token": CANARY}
-    assert (tmp_path / "works" / "skillsets" / "s.md").read_text(encoding="utf-8").count(CANARY) == 1
+    assert (tmp_path / "works" / "skillsets" / "s.json").read_text(encoding="utf-8").count(CANARY) == 1
     if os.name != "nt":
-        assert (tmp_path / "works" / "skillsets" / "s.md").stat().st_mode & 0o077 == 0     # owner only
+        assert (tmp_path / "works" / "skillsets" / "s.json").stat().st_mode & 0o077 == 0     # owner only
 
 
 def test_secrets_of_never_raises_and_never_reads_outside_the_skillsets_folder(tmp_path):

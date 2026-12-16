@@ -28,6 +28,7 @@ from functions import task as task_module
 from functions.env import WORKS_VAR, works_dir               # works_dir lives in env (skillsets and skills need it too)
 from functions import tokens as token_counts
 
+MAX_FILE = 20_000_000                                 # a saved session larger than this is not opened
 MAX_LINES = 300                                       # log lines kept per task
 NAME = re.compile(r"^\w[\w .-]{0,79}$")               # letters (any language), digits, _ space . -
 RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
@@ -187,6 +188,73 @@ class Session:
         if old is not None and old.exists():
             os.replace(old, new)
         self.name = name
+
+    # --- the saved sessions
+    @staticmethod
+    def summary(name: str, doc: dict, at: float, current: bool) -> dict:
+        """One line of the session list: what a session is about, without its steps."""
+        steps = doc.get("steps") or []
+        inputs = [s for s in steps if s.get("type") == "input"]
+        done = {s["task_id"]: s for s in steps if s.get("type") == "result"}
+        ruled = ((doc.get("settings") or {}).get("skillset") or {}).get("name") or skillset.DEFAULT
+        return {"name": name, "current": current, "tasks": len(inputs), "failed": sum(1 for r in done.values() if not r.get("ok")),
+                "unfinished": sum(1 for i in inputs if i["task_id"] not in done),
+                "first": (inputs[0].get("text") or "")[:160] if inputs else "", "last": (inputs[-1].get("text") or "")[:160] if inputs else "",
+                "at": max([s.get("at") or 0 for s in steps] + [0]) or at, "skillset": ruled,
+                "service_id": (doc.get("settings") or {}).get("service_id")}
+
+    def listing(self) -> list[dict]:
+        """The sessions saved in the store plus this one (if it is not saved yet), newest first. A file that cannot be read is
+        listed with an `error` instead of leaving the list out."""
+        out, seen = [], set()
+        if self.store and self.store.is_dir():
+            for path in self.store.glob("*.json"):
+                name = path.stem
+                seen.add(name)
+                try:
+                    if path.stat().st_size > MAX_FILE:
+                        raise ValueError("the file is too large")
+                    doc = self.to_json() if name == self.name else json.loads(path.read_text(encoding="utf-8"))
+                    if not isinstance(doc, dict) or not isinstance(doc.get("steps"), list):
+                        raise ValueError("not a session file")
+                    out.append(self.summary(name, doc, path.stat().st_mtime, name == self.name))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+                    out.append({"name": name, "current": name == self.name, "error": f"cannot be read: {e}", "at": path.stat().st_mtime})
+        if self.name not in seen:
+            out.append(self.summary(self.name, self.to_json(), time.time(), True))
+        return sorted(out, key=lambda s: (not s["current"], -s.get("at", 0)))
+
+    def open(self, name: str) -> None:
+        """Make a saved session the current one, to send more tasks in it. The tasks that never finished (the monitor was stopped
+        while they ran) are marked as failed, since nothing is running them. LookupError if there is no such session, ValueError if
+        the file is not a usable session (or its skillset snapshot is not). The session as it was stays as it is on disk."""
+        name = clean_name(name)
+        path = self.path(name)
+        if path is None or not path.is_file():
+            raise LookupError(name)
+        if path.stat().st_size > MAX_FILE:
+            raise ValueError("the session file is too large to open")
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise ValueError(f"the session file cannot be read: {e}") from None
+        steps = doc.get("steps") if isinstance(doc, dict) else None
+        if not isinstance(steps, list) or not all(isinstance(s, dict) and isinstance(s.get("task_id"), str) and s.get("type") in
+                                                  ("input", "log", "result", "context") for s in steps):
+            raise ValueError("the file is not a session")
+        settings = doc.get("settings") if isinstance(doc.get("settings"), dict) else {}
+        try:
+            policy = (settings.get("skillset") or {}).get("policy")
+            if policy is None:                                          # an older session, from before skillsets: it ran under the default
+                settings = {**self.fresh_settings(skillset.DEFAULT), "service_id": settings.get("service_id")}
+            else:
+                skillset.from_dict(policy)                              # checked now, so a task is never sent under rules that do not parse
+        except (ValueError, TypeError, KeyError, AttributeError) as e:
+            raise ValueError(f"the session's skillset is not usable: {e}") from None
+        self.steps, self.name, self.error, self.settings = steps, name, None, settings
+        for step in [s for s in steps if s["type"] == "log" and not self.find(s["task_id"], "result")]:
+            self.finish(step["task_id"], "interrupted: this run was not finished when the session was last open", ok=False)
+        self.save()
 
     # --- reading it
     def to_json(self) -> dict:

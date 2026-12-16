@@ -3,28 +3,53 @@
 import {$, h} from './dom.js';
 import {getSettings} from './api.js';
 
-export const PAGES = [
-  {href: './', label: 'Tasks'},        // the send form and the session
-  {href: 'agents', label: 'Agents'},   // the agent processes
-  {href: 'roles', label: 'Roles'},     // every agent role and its skill definition
-  {href: 'skills', label: 'Skills'},   // the roles you write yourself: the editor
-  {href: 'workers', label: 'Workers'},   // the bare worker implementations, one class per kind of agent
-  {href: 'skillsets', label: 'Skillsets'},   // the documents that say which roles, tools and credentials a session may use
-  {href: 'interfaces', label: 'Interfaces'},   // how agents talk to each other
+// The pages are grouped in four sections; the menu shows the sections, and under it the pages of the one you are in.
+export const SECTIONS = [
+  {label: 'Work', pages: [
+    {href: './', label: 'Tasks'},                        // send a task, and the session it is in
+    {href: 'sessions', label: 'Sessions'},               // start a session or open a saved one to go on in
+    {href: 'run', label: 'Run'},                         // one run, live, with its result
+  ]},
+  {label: 'Skillsets', pages: [
+    {href: 'skillsets', label: 'Suggest and edit'},      // the editor, and the draft from a description
+    {href: 'saved-skillsets', label: 'Saved'},           // the skillsets there are
+  ]},
+  {label: 'Roles', pages: [
+    {href: 'roles', label: 'Catalog'},                   // every agent role and its skill definition
+    {href: 'skills', label: 'My skills'},                // the roles you write yourself: the editor
+  ]},
+  {label: 'System', pages: [
+    {href: 'agents', label: 'Agents'},                   // the agent processes
+    {href: 'workers', label: 'Workers'},                 // the bare worker implementations, one class per kind of agent
+    {href: 'interfaces', label: 'Interfaces'},           // how agents talk to each other
+  ]},
 ];
+export const PAGES = SECTIONS.flatMap(s => s.pages);
+
+const here = href => { const link = h('a', {href}); return link.pathname === location.pathname; };
 
 export function mountMenu() {
   const nav = $('menu');
   nav.setAttribute('aria-label', 'Pages');
   const service = h('span', {class: 'service', title: 'the service id this stack runs for (BOOTAGENTS_SERVICE_ID); it is stamped on every message'});
+  const current = SECTIONS.find(s => s.pages.some(p => here(p.href))) || SECTIONS[0];
   nav.replaceChildren(
     h('strong', {class: 'brand'}, 'Agent monitor'),
-    ...PAGES.map(p => {
-      const link = h('a', {href: p.href}, p.label);
-      if (link.pathname === location.pathname) { link.classList.add('current'); link.setAttribute('aria-current', 'page'); }
+    ...SECTIONS.map(s => {
+      const link = h('a', {href: s.pages[0].href}, s.label);
+      if (s === current) { link.classList.add('current'); link.setAttribute('aria-current', 'true'); }
       return link;
     }),
     service);
+  if (current.pages.length > 1) {                          // the tabs of the section, in their own row under the menu
+    const sub = h('nav', {id: 'submenu', 'aria-label': current.label},
+      ...current.pages.map(p => {
+        const link = h('a', {href: p.href}, p.label);
+        if (here(p.href)) { link.classList.add('current'); link.setAttribute('aria-current', 'page'); }
+        return link;
+      }));
+    nav.after(sub);
+  }
   showService(service);
 }
 

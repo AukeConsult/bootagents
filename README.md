@@ -243,6 +243,28 @@ act. Rules that are in the code, not left to the model (`functions/web.py`):
 - **Search privacy.** A `web_search` query goes to the search provider, so the skill tells the model not to put anything private
   in it. The key is a credential (`BRAVE_API_KEY` in `secrets.env`, see Credentials) read only inside the tool.
 
+**Searching one site (`search: site`).** `site_searcher` finds information on a single website by using that site's own
+search, which is what to use when the answer is on a known site (documentation, a shop, a wiki, a knowledge base). Its task
+starts with the site's address (`https://docs.example.com`) followed by what to find. Instead of the tools above it has
+`site_find_search` (opens a page and lists the search forms it finds: the field to fill, what the form sends besides, an
+example address), `site_search` (finds the best search form, fills the field with the query like a browser would and returns
+the result page with its links) and `site_read` (reads a result or any other page of that site). The form is found without
+JavaScript: a `GET` form with a search-like text field (`type=search`, a field named `q`/`s`/`query`..., a label that says
+search, `role=search`), else the site's OpenSearch description (`<link rel="search">`). A `POST` form is never submitted
+(a search that changes something is not a search), and a search box that only works through JavaScript is reported rather
+than guessed; the role then tries a likely address (`/search?q=...`) with `site_read`. All its requests stay on the site's
+domain (the site named in the task and its subdomains, `www.` ignored) and go through the same fetcher as above (public
+addresses, robots.txt, limits). The address is taken from the task text, which is fixed when the task arrives, so a page cannot
+change it.
+
+An **optional bearer key** for a site that wants one: the credential `site_bearer_token`, sent as `Authorization: Bearer ...`.
+It is sent only to the exact host the task names, only over https, and only by a role whose `sites` list **names that site**:
+a role with `sites: *` (the built-in `site_searcher`) never sends it, because a poisoned task or page could otherwise name any
+site and collect the key. So to use a key: in **Skills** make a role with *Copy from* `site_searcher`, put the site in *Sites*
+(`docs.example.com`), and give the value as `site_bearer_token` in `secrets.env` or in a skillset (see Credentials and
+Skillsets). The role then shows the credential, the key is never in a task, a log or a model query, and a `401`/`403` answer
+tells the model what is missing. One value is used for every site such a role lists.
+
 Respect the sites you read: the pacing and robots.txt are the floor, not permission to scrape what a site's terms forbid.
 
 ### Writing a plain agent or a tool
@@ -602,8 +624,10 @@ reason, at the top of the Skills page, and never stops an agent from starting. `
 ### Skillsets
 
 A **skillset** is a document that follows a session and says which roles, tools and credentials its agents may use, and some limits.
-It only narrows what the catalog offers; it grants nothing. It is a Markdown file in `works/skillsets/<name>.md` (the **Skillsets**
-page writes them; the built-in `default` allows everything and cannot be changed):
+It only narrows what the catalog offers; it grants nothing. It is stored as a **JSON file** in `works/skillsets/<name>.json` (the
+**Skillsets** page writes them; the built-in `default` allows everything and cannot be changed) and can be shown and exchanged in two
+forms, JSON and Markdown (below). Files in the older form, `works/skillsets/<name>.md`, are still read (the list marks them) and are
+replaced by a `.json` file the next time they are saved. The **Markdown** form, which is also what you can write by hand and import:
 
 ```
 ---
@@ -644,13 +668,42 @@ the file later never changes a session that already ran. The rules are enforced,
 A skillset that does not parse fails the task; it never means "everything". To apply one to the whole stack, set
 `BOOTAGENTS_SKILLSET` in `.env` (new sessions start under it and every agent applies it besides the task's own: what both allow).
 
+#### The Skillsets pages: suggest, edit, run, saved list
+
+The pages are grouped in four menu sections (Work, Skillsets, Roles, System) with the pages of a section as tabs. **Skillsets** (`/skillsets`) is the
+clean working page: *1. Suggest* (draft from a description), *2. Edit* (`?name=<skillset>` opens a saved one) and *3. Use*, a link to **Sessions**
+(`/sessions`), where you start a session under a skillset or open a saved session to go on in it (refused while a task of the current session
+is running); tasks are then sent from the **Tasks** page, which has the skillset select, the session id and a live status of the agents; **Saved skillsets** (`/saved-skillsets`) lists the skillsets there are, with a filter, links to edit or run each and the downloads;
+**Run** (`/run?id=<task id>`, without an id the newest run of the session) is where a run opens: live log, an agent's question to answer,
+the result and its tokens, and the session's `.md`/`.json`.
+
+- **Three views of one skillset.** The editor has tabs: the **Form**, the **JSON** document (what is stored: `format`, `name`,
+  `description`, the `roles`/`tools`/`credentials` lists with `null` for "everything", the `deny_` lists, the limits and `text`) and the
+  **Markdown** document (the frontmatter form above). The JSON and Markdown views show what a save would write, rendered by the
+  server from the form; edit one, press **Apply to form** (the server reads it, nothing is saved) and review it, **Undo my edits**,
+  **Copy** or **Download**. **Save** is held back while a view has edits that were not applied.
+- **Downloads.** Every skillset in the list has a `JSON` and a `.md` link (`GET /api/skillsets/<name>/json` and `/md`, with
+  `?download=1` for a file), and **Download all (JSON)** gives `{"format": 1, "skillsets": [...]}` (`GET /api/skillset-export`).
+- **Import.** **Import a file...** reads a JSON or a Markdown document into the form (`POST /api/skillset-import`); nothing is saved
+  until you press Save.
+- **No view, download, export or import ever has a secret value**: they have the credential *names* (`secret_names` in JSON, `secret.<name>: (hidden)` in
+  Markdown), and a value in an imported file is not loaded (type it again in the form). Only the stored file holds values.
+- **Draft from a description.** Describe what sessions are for ("a read-only research assistant that looks things up on the web and
+  summarizes, and never changes any data") and **Suggest a skillset** asks the `skillset_designer` role (`POST /api/skillset-draft`).
+  It is given the whole catalog (every role with what it is for, whether it can **change data**, its tools, credentials and the sites
+  it reads), the tools, credentials and limits, and proposes the few roles the purpose needs (least privilege: no role that can change
+  data unless asked, no credential no allowed role uses), the limits, rules for the planner and an explanation. What it answers is
+  cleaned (names that do not exist are dropped and said so, numbers are clamped, the name is made a free one) and checked like a
+  hand-made file; the page puts it in the form, unsaved, with what it can change and what to check. The description and the catalog of
+  roles go to the model, never a secret value; without an API key a rule-based stand-in drafts from the words of the description.
+
 #### Secrets in a skillset
 
 A skillset can hold the values of the credentials its roles need, so one document says what a session may use *and* gives it the
 keys. The Skillsets page shows, for every credential that a role the skillset lets run uses, a masked input (what it is used by,
 whether it is required, and whether `secrets.env` or the environment already has one). In the file each is a line
-`secret.<credential name>: <value>` (for example `secret.brave_api_key: ...`), next to the `credentials:` list that says what is
-handed down. The values are in that file only (`works/skillsets/`, git-ignored, and owner-only on Linux), so anyone who can read
+`secret.<credential name>: <value>` in the Markdown form, or `"secrets": {"brave_api_key": "..."}` in the JSON file, next to the
+`credentials` list that says what is handed down. The values are in that file only (`works/skillsets/`, git-ignored, and owner-only on Linux), so anyone who can read
 the folder can read them: they are as safe as `secrets.env`, not safer.
 
 Everything that travels has them stripped. The session snapshot, the message metadata, the registry, the logs, the session download

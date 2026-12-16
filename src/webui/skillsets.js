@@ -1,17 +1,25 @@
-// The Skillsets page: the skillsets in works/skillsets (and the built-in default), and a form to create, edit, duplicate and
-// delete them. Everything the form offers (roles, tools, credentials, limits) comes from the server, so only things that exist can
-// be ticked; the server checks every save again, like a file edited by hand.
+// The Skillsets page: a clean page to suggest, edit and run a skillset (the saved ones are listed on the Saved skillsets page, saved.js).
+// Three steps: draft one from a description, edit it (create, edit, duplicate, delete), use it (a link to the Sessions page, which starts the session). Everything the form offers (roles, tools, credentials, limits) comes from the server, so only
+// things that exist can be ticked; the server checks every save again, like a file edited by hand.
+//
+// The editor has three views of one skillset: the Form, the JSON document and the Markdown document. JSON and Markdown are shown as
+// what a save would write (rendered by the server from the form); each can be edited, then applied to the form (the server reads it,
+// nothing is saved until Save), copied and downloaded. The list has a download link per skillset, an import of a JSON or Markdown
+// file, and a download of all of them. "Draft from a description" asks a model for a proposal and puts it in the form.
 //
 // Secrets: for every credential a role the skillset lets run uses, the form has a masked input for its value. A value is sent to
-// the server when saved and is written to the skillset file; it is never sent back (the page only learns that one is set), the
-// field is emptied after every save, and a blank field keeps what is stored. Where a credential's value would come from otherwise
-// (secrets.env, the environment) is shown as yes/no only.
+// the server when saved and is written to the skillset file; it is never sent back (the page only learns that one is set), so no
+// view, download or import has a value, the field is emptied after every save, and a blank field keeps what is stored. Where a
+// credential's value would come from otherwise (secrets.env, the environment) is shown as yes/no only.
 import {$, h} from './dom.js';
-import {getSkillsets, getSkillsetOptions, getSkillset, saveSkillset, deleteSkillset, newSession, getSettings} from './api.js';
+import {getSkillsets, getSkillsetOptions, getSkillset, saveSkillset, deleteSkillset,
+        previewSkillset, importSkillset, draftSkillset} from './api.js';
 
 let options = null;          // what the form offers
 let form = null;             // the form's parts, once built: {fields..., fill(sk), read()}
 let loadedName = null;       // the skillset being edited, null for a new one
+let knownNames = new Set();  // the names that are saved (the list)
+let openSelect = null;       // the "open a saved skillset" select
 
 const csv = text => text.split(',').map(s => s.trim()).filter(Boolean);
 
@@ -41,6 +49,53 @@ function number(min, max, placeholder) {
 
 const numberOrNull = el => el.value === '' ? null : Number(el.value);
 
+// A view of the skillset as a document: a text area with what a save would write, and buttons to apply an edit of it to the form,
+// undo the edit, copy it and download it. `key` is the field of the server's preview that holds the text.
+function textView(f, key, label, media, extension, intro) {
+  const area = h('textarea', {class: 'code', rows: 22, spellcheck: false, 'aria-label': label});
+  const note = h('small', {});
+  const apply = h('button', {type: 'button', disabled: true}, 'Apply to form');
+  const reset = h('button', {type: 'button', disabled: true}, 'Undo my edits');
+  const copy = h('button', {type: 'button'}, 'Copy');
+  const down = h('button', {type: 'button'}, 'Download');
+  const view = {key, label, shown: '', dirty: false, el: h('div', {}, h('p', {class: 'note'}, intro), area, h('div', {class: 'btns'}, apply, reset, copy, down, note))};
+  const mark = () => { view.dirty = area.value !== view.shown; apply.disabled = reset.disabled = !view.dirty; f.syncSave(); };
+  area.oninput = () => { note.className = ''; note.textContent = view.dirty || area.value !== view.shown ? 'edited: Apply to form to use it' : ''; mark(); };
+  view.refresh = async () => {                                  // what saving the form now would write
+    note.className = ''; note.textContent = '';
+    if (!f.name.value.trim()) { area.value = view.shown = ''; mark(); note.textContent = 'give the skillset a name (in the Form view) to see its document'; return; }
+    const r = await previewSkillset(f.body());
+    if (!r.ok) { area.value = view.shown = ''; note.className = 'e'; note.textContent = r.error; mark(); return; }
+    area.value = view.shown = r.data[key];
+    mark();
+    if (r.data.problems.length) { note.className = 'e'; note.textContent = 'cannot be saved yet: ' + r.data.problems.join(' · '); }
+  };
+  view.reset = () => { area.value = view.shown; note.textContent = ''; mark(); };
+  reset.onclick = view.reset;
+  apply.onclick = async () => {
+    const r = await importSkillset(area.value);
+    if (!r.ok) { note.className = 'e'; note.textContent = r.error; return; }
+    const sk = r.data.skillset;
+    f.fill({...sk, secret_names: sk.name === loadedName ? [...f.stored] : []});    // (the stored secrets of the skillset being edited stay)
+    f.msg.className = '';
+    f.msg.textContent = 'applied to the form: review it and Save' + (r.data.secret_names_in_document.length ? ` · values for ${r.data.secret_names_in_document.join(', ')} are never loaded from a document: type them in the form` : '');
+    if (r.data.problems.length) { f.msg.className = 'e'; f.msg.textContent += ' · ' + r.data.problems.join(' · '); }
+  };
+  copy.onclick = async () => { try { await navigator.clipboard.writeText(area.value); note.className = ''; note.textContent = 'copied'; } catch { note.className = 'e'; note.textContent = 'the browser did not allow copying: select the text and copy it'; } };
+  down.onclick = () => saveText(area.value, media, `${f.name.value.trim() || 'skillset'}.${extension}`);
+  return view;
+}
+
+// Download a text the page holds (what the editor shows) as a file.
+function saveText(text, media, filename) {
+  const url = URL.createObjectURL(new Blob([text], {type: `${media};charset=utf-8`}));
+  const a = h('a', {href: url, download: filename});
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
 function buildForm() {
   const o = options;
   const f = {};
@@ -56,7 +111,7 @@ function buildForm() {
   f.stored = new Set();                                         // the credentials this skillset holds a value for (names only)
   f.secretRows = buildSecretRows(o, f);
   f.secretsEl = h('div', {class: 'c secretsbox'}, h('h3', {}, 'Secrets'),
-    h('small', {}, 'Values for the credentials the roles above need. They are kept in this skillset\'s file (works/skillsets/), never shown again, and handed to the agents the way secrets.env values are. A blank field keeps what is stored; a value here wins over secrets.env.'),
+    h('small', {}, 'Values for the credentials the roles above need. They are kept in this skillset\'s file (works/skillsets/), never shown again (not in the JSON or Markdown view, a download or an export), and handed to the agents the way secrets.env values are. A blank field keeps what is stored; a value here wins over secrets.env.'),
     h('div', {}, ...f.secretRows.map(r => r.el)), h('small', {class: 'none'}, ''));
   f.max_depth = number(0, o.limits.max_depth, `${o.limits.max_depth} (standard)`);
   f.max_agents = number(0, o.limits.max_agents, `${o.limits.max_agents} (standard)`);
@@ -64,7 +119,6 @@ function buildForm() {
   f.max_tokens = number(o.limits.max_tokens[0], o.limits.max_tokens[1], 'no limit');
   f.text = h('textarea', {rows: 5, maxLength: o.text_chars, placeholder: 'Rules for the agents, added to the planner\'s prompt: for example "Research only. Cite a source for every claim."'});
   f.msg = h('span', {class: 'e'});
-  f.file = h('pre', {class: 'l'});
   f.report = h('div', {class: 'report', hidden: true});
   f.save = h('button', {type: 'submit'}, 'Save');
   f.dup = h('button', {type: 'button'}, 'Duplicate');
@@ -72,7 +126,7 @@ function buildForm() {
   f.fresh = h('button', {type: 'button'}, 'New');
 
   const row = (label, el, hint) => h('label', {class: 'row'}, h('span', {}, label), el, hint && h('small', {}, hint));
-  $('skform').replaceChildren(
+  const rows = h('div', {},
     row('Name', f.name, 'a file name: letters, digits, spaces, . - _'),
     row('Description', f.description),
     f.roles.el, row('Refused roles', f.deny_roles),
@@ -83,12 +137,28 @@ function buildForm() {
       row('Max agents', f.max_agents, 'sub-agents for the whole request'),
       row('Max children', f.max_children, 'per spawn call'),
       row('Max tokens', f.max_tokens, 'per agent, its sub-agents counted as they report')),
-    h('label', {}, 'Rules for the planner', f.text),
-    h('div', {class: 'btns'}, f.save, f.dup, f.del, f.fresh, f.msg), f.report,
-    h('details', {}, h('summary', {}, 'the file this makes'), f.file));
+    h('label', {}, 'Rules for the planner', f.text));
+
+  f.views = [textView(f, 'json', 'JSON', 'application/json', 'json',
+                      'The skillset as the JSON document that is stored (works/skillsets/<name>.json), without secret values. Edit it and press Apply to form, or copy or download it.'),
+             textView(f, 'md', 'Markdown', 'text/markdown', 'md',
+                      'The same skillset as a Markdown document (a frontmatter block, then the rules for the planner), without secret values. Edit it and press Apply to form, or copy or download it.')];
+  const tabs = [{key: 'form', label: 'Form', el: rows}, ...f.views.map(v => ({key: v.key, label: v.label, el: v.el}))];
+  for (const t of tabs) t.btn = h('button', {type: 'button', role: 'tab'}, t.label);
+  f.show = async key => {
+    for (const t of tabs) { t.btn.classList.toggle('on', t.key === key); t.el.hidden = t.key !== key; }
+    const view = f.views.find(v => v.key === key);
+    if (view && !view.dirty) await view.refresh();               // show what a save would write now
+  };
+  for (const t of tabs) t.btn.onclick = () => f.show(t.key);
+  f.body = () => { const secrets = f.readSecrets(); return {...f.read(), ...(Object.keys(secrets).length ? {secrets} : {})}; };
+  f.syncSave = () => { f.save.disabled = f.builtin || f.views.some(v => v.dirty); f.save.title = f.views.some(v => v.dirty) ? 'apply or undo your edits in the JSON or Markdown view first' : ''; };
+
+  $('skform').replaceChildren(h('div', {class: 'tabs', role: 'tablist'}, ...tabs.map(t => t.btn)), ...tabs.map(t => t.el),
+    h('div', {class: 'btns'}, f.save, f.dup, f.del, f.fresh, f.msg), f.report);
 
   const locked = on => {
-    for (const el of [f.name, f.description, f.deny_roles, f.deny_tools, f.max_depth, f.max_agents, f.max_children, f.max_tokens, f.text, f.save]) el.disabled = on;
+    for (const el of [f.name, f.description, f.deny_roles, f.deny_tools, f.max_depth, f.max_agents, f.max_children, f.max_tokens, f.text]) el.disabled = on;
     f.roles.lock(on); f.tools.lock(on); f.credentials.lock(on);
     for (const r of f.secretRows) r.input.disabled = r.remove.disabled = on;
   };
@@ -100,20 +170,25 @@ function buildForm() {
     f.credentials.set(sk.credentials);
     for (const k of ['max_depth', 'max_agents', 'max_children', 'max_tokens']) f[k].value = sk[k] == null ? '' : sk[k];
     f.text.value = sk.text || '';
-    f.file.textContent = sk.file || '';
     f.msg.className = 'e';
     f.msg.textContent = (sk.warnings || []).join(' · ');            // what it takes away from the roles it allows
     f.stored = new Set(sk.secret_names || []);
     for (const r of f.secretRows) { r.input.value = ''; r.remove.checked = false; }
     f.report.hidden = true;
     f.refreshSecrets();
-    loadedName = sk.name || null;
-    $('skhead').textContent = !sk.name ? 'New skillset' : sk.builtin ? `Skillset ${sk.name} (built in, read only)` : `Edit skillset ${sk.name}`;
-    locked(!!sk.builtin);
-    f.save.hidden = !!sk.builtin;
-    f.del.hidden = !sk.name || !!sk.builtin;
-    f.dup.hidden = !sk.name;
+    const exists = knownNames.has(sk.name);
+    loadedName = exists ? sk.name : null;
+    $('skhead').textContent = '2. Edit: ' + (!sk.name ? 'a new skillset' : sk.builtin ? `${sk.name} (built in, read only)` : exists ? sk.name : `${sk.name} (not saved yet)`);
+    history.replaceState(null, '', exists ? `skillsets?name=${encodeURIComponent(sk.name)}` : 'skillsets');
+    showUse(sk.name, exists);
     f.builtin = !!sk.builtin;
+    locked(f.builtin);
+    for (const v of f.views) { v.dirty = false; v.shown = ''; }
+    f.syncSave();
+    f.save.hidden = f.builtin;
+    f.del.hidden = !exists || f.builtin;
+    f.dup.hidden = !sk.name;
+    f.show('form');
   };
   f.read = () => ({
     name: f.name.value.trim(), description: f.description.value.trim(), text: f.text.value,
@@ -124,11 +199,10 @@ function buildForm() {
 
   $('skform').onsubmit = async ev => {
     ev.preventDefault();
-    const secrets = f.readSecrets();
-    const r = await saveSkillset({...f.read(), ...(Object.keys(secrets).length ? {secrets} : {})});
+    const r = await saveSkillset(f.body());
     f.msg.textContent = r.ok ? '' : r.error;
     if (r.ok) {
-      await edit(r.data.name); await loadSkillsets();               // (the form is filled again: the secret fields are empty)
+      await loadSkillsets(); await edit(r.data.name, false);               // (the form is filled again: the secret fields are empty)
       f.msg.className = '';
       f.msg.textContent = 'saved';
       showReport(f, r.data);
@@ -145,7 +219,7 @@ function buildForm() {
     if (!loadedName || !confirm(`Delete the skillset ${loadedName}? Sessions that used it keep their snapshot.`)) return;
     const r = await deleteSkillset(loadedName);
     f.msg.className = 'e'; f.msg.textContent = r.ok ? '' : r.error;
-    if (r.ok) { f.fill(null); await loadSkillsets(); }
+    if (r.ok) { await loadSkillsets(); f.fill(null); }
   };
   f.fresh.onclick = () => f.fill(null);
   return f;
@@ -214,36 +288,94 @@ function showReport(f, r) {
   f.report.hidden = false;
 }
 
-async function edit(name) {
+async function edit(name, scroll = true) {
   const r = await getSkillset(name).catch(err => { form.msg.className = 'e'; form.msg.textContent = String(err.message); return null; });
-  if (r) { form.fill(r); $('skform').scrollIntoView({behavior: 'smooth', block: 'start'}); }
+  if (r) { form.fill(r); if (scroll) $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'}); }
 }
 
-function card(s, current) {
-  const use = h('button', {type: 'button', title: 'start an empty session that runs under this skillset'}, 'start a session with it');
-  use.onclick = async () => {
-    const r = await newSession(null, s.name);
-    use.nextSibling.textContent = r.ok ? ` now in session ${r.data.name}` : ' ' + r.error;
+// "Draft a skillset from a description": the model's proposal goes into the form (unsaved), with its explanation and what it changed.
+function buildDraft() {
+  const area = h('textarea', {rows: 4, maxLength: 2000, 'aria-label': 'what the skillset is for',
+    placeholder: 'What are sessions under this skillset for? For example: "A read-only research assistant that looks things up on the web and summarizes what it finds, and never changes any data."'});
+  const go = h('button', {type: 'button'}, 'Suggest a skillset');
+  const status = h('span', {class: 'e'});
+  const out = h('div', {class: 'report', hidden: true});
+  go.onclick = async () => {
+    if (!area.value.trim()) { status.className = 'e'; status.textContent = 'describe what the skillset is for'; return; }
+    go.disabled = true; status.className = ''; status.textContent = 'asking the model... (this can take half a minute)'; out.hidden = true;
+    const r = await draftSkillset(area.value);
+    go.disabled = false;
+    if (!r.ok) { status.className = 'e'; status.textContent = r.error; return; }
+    const d = r.data;
+    status.textContent = '';
+    form.fill(d.skillset);
+    form.msg.className = ''; form.msg.textContent = 'a draft: not saved yet. Read it, change what you want, then Save';
+    const items = [];
+    if (d.explanation) items.push(h('p', {}, d.explanation));
+    const list = (title, texts, bad) => texts.length && items.push(h('div', {}, h('b', {}, title), h('ul', {class: bad ? 'e' : ''}, ...texts.map(t => h('li', {}, t)))));
+    list('Cannot be saved yet', d.problems, true);
+    list('Worth checking', d.warnings, false);
+    list('Changed from the model\'s answer', d.notes, false);
+    out.replaceChildren(h('b', {}, d.source === 'model' ? 'Draft from the model, loaded in the form below.' : 'Draft from the offline stand-in (no API key), loaded in the form below.'), ...items);
+    out.hidden = false;
+    $('skform').scrollIntoView({behavior: 'smooth', block: 'start'});
   };
-  return h('div', {class: 'c'},
-    h('h3', {}, s.name,
-      s.builtin && h('span', {class: 'tag', title: 'part of the code: always there, cannot be changed or deleted'}, 'built in'),
-      s.name === current && h('span', {class: 'tag root', title: 'the skillset of the current session'}, 'current session'),
-      s.error && h('span', {class: 'tag root'}, 'cannot be used')),
-    s.description && h('p', {class: 'desc'}, s.description),
-    s.error ? h('p', {class: 'e'}, s.error) : h('small', {}, s.summary),
-    h('div', {class: 'btns'}, h('button', {type: 'button', onclick: () => edit(s.name)}, s.builtin ? 'view' : 'edit'),
-      !s.error && use, h('span', {})));
+  $('skdraftbody').replaceChildren(area, h('div', {class: 'btns'}, go, status), out);
+}
+
+// The toolbar: open a saved skillset, start a new one, import a file.
+function buildTools() {
+  openSelect = h('select', {'aria-label': 'open a saved skillset', title: 'open a saved skillset in the editor below'});
+  openSelect.onchange = () => { if (openSelect.value) edit(openSelect.value); };
+  const fresh = h('button', {type: 'button'}, 'New skillset');
+  fresh.onclick = () => { form.fill(null); openSelect.value = ''; $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'}); form.name.focus(); };
+  const msg = h('span', {class: 'e'});
+  const file = h('input', {type: 'file', accept: '.json,.md,.txt,application/json,text/markdown', hidden: true, 'aria-label': 'a skillset file to import'});
+  const imp = h('button', {type: 'button', title: 'read a skillset from a JSON or Markdown file into the form; nothing is saved until you press Save'}, 'Import a file...');
+  imp.onclick = () => file.click();
+  file.onchange = async () => {
+    const chosen = file.files[0];
+    file.value = '';
+    if (!chosen) return;
+    if (chosen.size > 200000) { msg.className = 'e'; msg.textContent = 'the file is too large for a skillset'; return; }
+    const r = await importSkillset(await chosen.text());
+    if (!r.ok) { msg.className = 'e'; msg.textContent = `${chosen.name}: ${r.error}`; return; }
+    form.fill(r.data.skillset);
+    form.msg.className = ''; form.msg.textContent = `read from ${chosen.name} (${r.data.format}): not saved yet` +
+      (r.data.secret_names_in_document.length ? ` · values for ${r.data.secret_names_in_document.join(', ')} are not loaded from a file: type them in the form` : '') +
+      (r.data.problems.length ? ' · ' + r.data.problems.join(' · ') : '');
+    if (r.data.problems.length) form.msg.className = 'e';
+    msg.textContent = '';
+    $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'});
+  };
+  $('sktools').replaceChildren(h('label', {}, h('small', {}, 'Open '), openSelect), fresh, imp, file, msg);
+}
+
+// The last step: a saved skillset is used from the Sessions page, which starts a session under it and goes on with tasks there.
+function showUse(name, exists) {
+  const box = $('skuse');
+  if (!name || !exists) { box.replaceChildren(h('small', {}, name ? 'Save the skillset to use it in a session.' : '')); return; }
+  box.replaceChildren(h('a', {class: 'btn', href: `sessions?skillset=${encodeURIComponent(name)}`}, `Start a session with ${name}`),
+                      h('small', {}, ' opens the Sessions page, where you start a session under this skillset and run tasks in it.'));
 }
 
 export async function loadSkillsets() {
-  if (!options) {
-    options = await getSkillsetOptions();
+  const first = !options;
+  if (first) options = await getSkillsetOptions();
+  const list = await getSkillsets();
+  knownNames = new Set(list.filter(s => !s.error).map(s => s.name));
+  const names = list.filter(s => !s.error).map(s => s.name);
+  if (first) {
     form = buildForm();
-    form.fill(null);
+    buildTools();
+    buildDraft();
+    const wanted = new URLSearchParams(location.search).get('name');
+    if (wanted && knownNames.has(wanted)) await edit(wanted, false); else form.fill(null);
   }
-  const [list, settings] = await Promise.all([getSkillsets(), getSettings()]);
-  const current = settings.skillset && settings.skillset.name;
-  $('sknow').textContent = current ? `The current session runs under the skillset ${current}.` : '';
-  $('sklist').replaceChildren(...list.map(s => card(s, current)));
+  const mine = loadedName || '';
+  if (openSelect.dataset.names !== names.join('\n')) {                    // only rebuilt when the files changed (the page is read again now and then)
+    openSelect.dataset.names = names.join('\n');
+    openSelect.replaceChildren(h('option', {value: ''}, 'a saved skillset...'), ...names.map(n => h('option', {value: n}, n)));
+  }
+  if (document.activeElement !== openSelect) openSelect.value = names.includes(mine) ? mine : '';
 }

@@ -24,7 +24,7 @@ function rows(s) {
   }
   if (s.kind === 'web') {
     add('Web', `may read ${s.sites.includes('*') ? 'any public site' : s.sites.join(', ')}; ` +
-               (s.search ? `may search the web (${s.search}); ` : 'cannot search; ') + `at most ${s.max_requests} requests per task; read only`);
+               (s.search === 'site' ? 'searches the one site the task names; ' : s.search ? `may search the web (${s.search}); ` : 'cannot search; ') + `at most ${s.max_requests} requests per task; read only`);
   }
   if (s.kind === 'sql') {
     add('Database', s.connection

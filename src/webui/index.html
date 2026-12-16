@@ -11,7 +11,12 @@
 
 <h1>Send a task</h1>
 <form id="sendform" class="c wide">
-  <select id="who"></select> <small id="hint"></small>
+  <div class="sendrow">
+    <label><small>to</small> <select id="who" aria-label="the agent that gets the task"></select></label>
+    <label title="the rules for the agents of this task: roles, tools, credentials, limits"><small>skillset</small> <select id="dskill" aria-label="skillset of the session"></select></label>
+    <small id="hint"></small>
+  </div>
+  <div class="sessline"><small id="sessline"></small></div>
   <textarea id="txt" rows="3" placeholder="What should the agent do?"></textarea>
   <div class="sendrow">
     <button>Send</button>
@@ -21,10 +26,12 @@
   </div>
 </form>
 
+<h1>Agents</h1>
+<div class="c wide" id="astatus"></div>
+
 <h1>Session</h1>
 <div class="c wide docbox">
   <input id="dname" size="34" aria-label="session name"> <button id="dnew" type="button">new session</button>
-  <label><small>skillset</small> <select id="dskill" aria-label="skillset of the session"></select></label>
   <small>download <a href="api/session.md">.md</a> · <a href="api/session.json">.json</a></small>
   <div><small id="dfile"></small> <span id="dmsg" class="e"></span></div>
   <div><small id="dctx"></small></div>

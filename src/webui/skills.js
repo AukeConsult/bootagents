@@ -116,7 +116,7 @@ function buildSkillForm() {
   F.database = h('input', {type: 'text', maxLength: 64, placeholder: 'contacts.db'});
   F.connection = h('input', {type: 'text', maxLength: 64, placeholder: 'sales_db_url'});
   F.sites = h('input', {type: 'text', placeholder: '* or example.org, docs.example.org'});
-  F.search = h('select', {}, h('option', {value: ''}, 'no web search'), ...o.search.map(s => h('option', {value: s}, s)));
+  F.search = h('select', {}, h('option', {value: ''}, 'no web search'), ...o.search.map(s => h('option', {value: s}, s === 'site' ? 'site: search the one site the task names' : s === 'brave' ? 'brave: search the web' : s)));
   F.max_requests = h('input', {type: 'number', min: 1, max: 200});
   F.spawnable = h('input', {type: 'checkbox', checked: true});
   F.instructions = h('textarea', {rows: 8, placeholder: 'The instructions of the agent (what it is for, how it answers).'});

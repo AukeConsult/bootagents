@@ -29,8 +29,10 @@ input, output. Optional:
             (`sqlite:///<file>`). The value is never in the skill file, a task or a log; the role also needs the credential held
             to work. Exactly one of `database` and `connection`
   sites, search, max_requests   a web role only: the domains it may read (a site and its subdomains, comma-separated) or `*`
-            for any public site; optionally a search provider (brave: needs the credential brave_api_key); and the most
-            web requests one task may make (1 to 50, default 10)
+            for any public site; optionally `search`: brave (a web search; needs the credential brave_api_key) or site (searches
+            the one site whose address the task names, with that site's own search; if `sites` lists the site by name it also
+            sends the optional credential site_bearer_token to it as a bearer key); and the most web requests one task may make
+            (1 to 50, default 10)
   worker, check, max_rounds   a repeat role only: the roles run each round, and the most rounds to run (1 to
             functions.task.MAX_ROUNDS, default functions.task.DEFAULT_ROUNDS). The checker is given the JSON text
             {"task", "result", "round"} (a plain checker only the fields its handler declares) and answers
@@ -164,8 +166,8 @@ def parse(text: str) -> Skill:
         raise ValueError("only a sql skill has a database or a connection")
     if kind == "web":
         search = meta.get("search", "")
-        if search and search not in web.PROVIDERS:
-            raise ValueError(f"search must be one of {', '.join(web.PROVIDERS)}, not {search!r}")
+        if search and search not in web.SEARCHES:
+            raise ValueError(f"search must be one of {', '.join(web.SEARCHES)}, not {search!r}")
         requests = meta.get("max_requests") or "10"
         if not (requests.isdigit() and 1 <= int(requests) <= 50):
             raise ValueError("max_requests must be a number from 1 to 50")
@@ -406,7 +408,8 @@ def credentials_of(s: Skill) -> tuple[str, ...]:
     for t in s.tools: names |= set(tools.get(t).credentials)
     for role in (s.worker, s.check):                                     # a repeat role hands these down to its sub-agents
         if role: names |= set(credentials_of(get(role)))
-    if s.search: names.add(web.PROVIDERS[s.search])                      # the key of the search service a web role uses
+    if s.search in web.PROVIDERS: names.add(web.PROVIDERS[s.search])     # the key of the search service a web role uses
+    if s.search == "site" and "*" not in s.sites: names.add(web.SITE_CREDENTIAL)   # the bearer key of the sites it lists (never sent by a `*` role)
     if s.connection: names.add(s.connection)                             # the connection string of a sql role
     return tuple(sorted(names))
 
@@ -494,7 +497,8 @@ def _role_section(s: Skill) -> list[str]:
                    "until the check says it is done; it fails if it never is")
     if s.kind == "web":
         out.append(f"- **Web:** may read {'any public site' if '*' in s.sites else ', '.join(s.sites)}; "
-                   + (f"may search the web ({s.search}); " if s.search else "cannot search; ")
+                   + ("searches the one site the task names, with the site's own search; " if s.search == "site"
+                      else f"may search the web ({s.search}); " if s.search else "cannot search; ")
                    + f"at most {s.max_requests} web requests per task; it only reads, and what it reads is untrusted")
     if s.kind == "sql":
         out.append((f"- **Database:** the connection string held as the credential `{s.connection}` (SQLite)" if s.connection else f"- **Database:** `{s.database}` (SQLite)") + "; the agent can only do what each table's `Allow` says")

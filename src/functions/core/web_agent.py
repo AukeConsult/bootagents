@@ -5,7 +5,10 @@ provider it may use (needs that provider's key among its credentials) and how ma
 that this agent builds the tools of functions.web (`web_fetch`, `web_tables`, and `web_search`) and offers them to the model
 next to any `tools:` the skill lists. Every request goes through the locked-down fetcher there: allowed sites, public addresses
 only, robots.txt, paced, size-limited. The agent only reads; what it returns is untrusted text from the internet. The
-conversation, step cap, questions to the human and errors are LLMAgent's."""
+conversation, step cap, questions to the human and errors are LLMAgent's.
+
+A skill with `search: site` is a site-search role: instead of those tools it offers `site_find_search`, `site_search` and
+`site_read`, bound for each task to the site whose address the task text names (see web.SiteSearch)."""
 import functools
 import skills
 from functions import agents, web
@@ -23,14 +26,24 @@ class WebAgent(LLMAgent):
         s = skills.get(self.role)
         return web.make_tools(web.Fetcher(s.sites), s.search or None)
 
+    def tools_for(self, job) -> dict:
+        """The web tools of this task: the same for every task, except that a site-search role's are bound to the task's site."""
+        s = skills.get(self.role)
+        if s.search != "site":
+            return self.web_tools
+        if job.site_tools is None:
+            job.site_tools = web.make_site_tools(job.task.text, s.sites, lambda scope: web.Fetcher(scope))
+        return job.site_tools
+
     def extra_tools(self, job):
-        return [t.spec() for t in self.web_tools.values()]
+        return [t.spec() for t in self.tools_for(job).values()]
 
     async def run_call(self, job, up, call):
-        if call.name not in self.web_tools:
+        mine = self.tools_for(job)
+        if call.name not in mine:
             return await super().run_call(job, up, call)
         limit = skills.get(self.role).max_requests
         job.requests += 1
         if job.requests > limit:
             return Result(f"request limit reached: at most {limit} web requests per task. Answer with what you have.", error=True)
-        return await self.run_tool(up, self.web_tools[call.name], call)
+        return await self.run_tool(up, mine[call.name], call)

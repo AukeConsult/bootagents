@@ -9,19 +9,37 @@
 <nav id="menu"></nav>
 <div id="mode"></div>
 
-<h1>Skillsets</h1>
-<p class="note wide">A skillset is a document that follows a session and says which roles, tools and credentials its agents may use, and some
-limits. It only narrows what the <a href="skills">skill catalog</a> offers, and every agent applies it: a role, tool or credential it does not
-allow is refused, and each sub-agent is handed the same rules with its task. A session keeps a snapshot of its skillset, so editing one later
-never changes a session that already used it. They are files in <code>works/skillsets/</code>; the one called <code>default</code> is built in and allows everything.</p>
-<p class="note wide">A skillset can also hold the <b>secrets</b> (passwords, tokens, keys) its roles need. They are written to its file only: they are never
-sent with a task, never in a session, a log or this page again. The agent that runs a task under the skillset reads them from the file and hands
-each sub-agent only what its role declares, the same way it hands down the values of <code>secrets.env</code>.</p>
-<small id="sknow"></small>
-<div class="g" id="sklist"></div>
+<div class="pagehead">
+  <h1>Skillsets</h1>
+</div>
+<p class="note wide">A skillset says which roles, tools and credentials the agents of a session may use, and some limits. Describe what you
+need and let a model suggest one, or write one yourself; then start a session under it on the Sessions page. The skillsets you have are under the <b>Saved</b> tab.</p>
+<details class="wide about">
+  <summary>How skillsets work</summary>
+  <p class="note">A skillset only narrows what the <a href="skills">skill catalog</a> offers, and every agent applies it: a role, tool or credential it
+  does not allow is refused, and each sub-agent is handed the same rules with its task. A session keeps a snapshot of its skillset, so editing one
+  later never changes a session that already used it. They are JSON files in <code>works/skillsets/</code>; the one called <code>default</code> is built
+  in and allows everything.</p>
+  <p class="note">A skillset can also hold the <b>secrets</b> (passwords, tokens, keys) its roles need. They are written to its file only: they are never
+  sent with a task, never in a session, a log, a view or a download. The agent that runs a task under the skillset reads them from the file and hands
+  each sub-agent only what its role declares, the same way it hands down the values of <code>secrets.env</code>.</p>
+</details>
 
-<h1 id="skhead">New skillset</h1>
+<div class="toolbar" id="sktools"></div>
+
+<h2>1. Suggest</h2>
+<div class="c wide draftbox">
+  <p class="note">Say what sessions under the skillset are for. A model reads every role of the catalog (what it is for, what it can change, its
+  tools, credentials and sites) and proposes the few that the purpose needs. The draft is only put in the form below for you to read, change and
+  save. The description and the catalog of roles are sent to the model (when an API key is set), so never put a secret in the description.</p>
+  <div id="skdraftbody"></div>
+</div>
+
+<h2 id="skhead">2. Edit</h2>
 <form id="skform" class="c wide f"></form>
+
+<h2>3. Use</h2>
+<div class="c wide" id="skuse"></div>
 
 <div id="skillsets"></div>
 <script type="module" src="static/app.js"></script>

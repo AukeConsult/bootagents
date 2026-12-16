@@ -33,14 +33,14 @@ function tokenLine(t) {
     + (t.estimated ? ' · estimated' : '') + (roles ? ' · ' + roles : ''));
 }
 
-function cardChildren(g, run) {
+export function cardChildren(g, run) {
   const input = g.input, lines = g.log ? g.log.lines : [], state = stateOf(g, run), result = g.result;
   const open = input.task_id in opened ? opened[input.task_id] : !result;
   return [
     h('h3', {},
       h('span', {class: 'd ' + (state === 'completed' ? 'up' : state === 'failed' ? 'down' : 'busy')}),
       input.role,
-      h('small', {}, state + (result && result.secs != null ? ` · ${result.secs}s` : ''))),
+      h('small', {}, state + (result && result.secs != null ? ` · ${result.secs}s` : '') + ` · task ${input.task_id}`)),
     h('div', {class: 'din'}, h('b', {}, 'Input'), h('pre', {}, input.text)),
     contextBlock(g.contexts || []),
     h('details', {dataset: {id: input.task_id}, open},
@@ -55,7 +55,7 @@ function cardChildren(g, run) {
 }
 
 // Group the session's steps by task: {input, log, result, contexts: [...]}, in the order the tasks were sent.
-function groupSteps(steps) {
+export function groupSteps(steps) {
   const groups = {}, order = [];
   for (const s of steps) {
     const g = groups[s.task_id] || (order.push(s.task_id), groups[s.task_id] = {});
@@ -67,16 +67,43 @@ function groupSteps(steps) {
 // The skillset select: the skillsets there are, with the session's chosen. It can be changed until the session has its first
 // task (then the rules stay as the record of what ran under them; "new session" starts one under whichever is chosen).
 let skillsetNames = '';
+let chosen = null;           // a skillset picked in the select that is not the session's (a session with tasks keeps its own): Send starts a new session under it
 async function showSkillset(doc) {
   const sel = $('dskill'), mine = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
+  const started = doc.steps.length > 0;
+  if (chosen === mine || !started) chosen = null;
   if (document.activeElement !== sel) {
     const list = (await getSkillsets()).filter(s => !s.error).map(s => s.name);
     if (!list.includes(mine)) list.push(mine);               // a skillset deleted since: still shown, as what the session ran under
     if (list.join('\n') !== skillsetNames) { skillsetNames = list.join('\n'); sel.replaceChildren(...list.map(n => h('option', {value: n}, n))); }
-    sel.value = mine;
+    sel.value = chosen && list.includes(chosen) ? chosen : mine;
   }
-  const started = doc.steps.length > 0;
-  sel.title = started ? 'this session has tasks, so its skillset is fixed: choose one and press "new session" to use it' : 'the rules for this session';
+  sel.title = chosen ? `Send starts a new session under ${chosen}` : started ? 'this session has tasks, so it keeps its skillset: pick another and Send starts a new session under it' : 'the rules for the agents of this session';
+  return {mine, started};
+}
+
+// Before a task is sent: if the skillset picked is not the session's, make it so (an empty session is changed, a session with tasks is
+// replaced by a new one, since it keeps the rules it ran under). Returns an error text, or '' when the session is ready.
+export async function applyChosenSkillset() {
+  const want = $('dskill').value, doc = await getSession();
+  const mine = doc.settings && doc.settings.skillset ? doc.settings.skillset.name : 'default';
+  if (!want || want === mine) return '';
+  const r = doc.steps.length ? await newSession(null, want) : await setSessionSkillset(want);
+  chosen = null;
+  return r.ok ? '' : r.error;
+}
+
+// Show one task in its card: rebuilt only when something in it changed, so a half-typed answer stays put.
+export function fillCard(card, g, run) {
+  const lastLine = g.log && g.log.lines.length ? g.log.lines[g.log.lines.length - 1].at : 0;
+  const sig = JSON.stringify([g.log ? g.log.lines.length : 0, lastLine, !!g.result, run && run.state, run && run.question,
+                              (g.contexts || []).length]);
+  if (card.dataset.sig === sig) return;
+  const old = card.querySelector('.ans'), typed = old ? old.value : '', focused = old && document.activeElement === old;
+  card.replaceChildren(...cardChildren(g, run).filter(Boolean));
+  card.dataset.sig = sig;
+  const input = card.querySelector('.ans');
+  if (input) { input.value = typed; if (focused) input.focus(); }
 }
 
 export async function refreshSession(force) {
@@ -86,7 +113,8 @@ export async function refreshSession(force) {
   if (force || document.activeElement !== name) name.value = doc.name;      // do not overwrite a name being typed
   const service = doc.settings && doc.settings.service_id ? ' · service ' + doc.settings.service_id : '';
   $('dfile').textContent = (doc.file ? 'saved as ' + doc.file : 'saved when the first task is sent') + service;
-  await showSkillset(doc);
+  const {mine} = await showSkillset(doc);
+  $('sessline').textContent = `session id: ${doc.name} · skillset ${chosen || mine}` + (chosen ? ' (a new session starts when you send)' : '') + service;
   if (doc.error) $('dmsg').textContent = doc.error;
 
   const {groups, order} = groupSteps(doc.steps);
@@ -96,23 +124,26 @@ export async function refreshSession(force) {
     const g = groups[id], run = byId[id];
     let card = cards[id];
     if (!card) { card = cards[id] = h('div', {class: 'c'}); $('doc').prepend(card); }    // newest on top
-    const lastLine = g.log && g.log.lines.length ? g.log.lines[g.log.lines.length - 1].at : 0;
-    const sig = JSON.stringify([g.log ? g.log.lines.length : 0, lastLine, !!g.result, run && run.state, run && run.question,
-                                (g.contexts || []).length]);
-    if (card.dataset.sig === sig) continue;
-    const old = card.querySelector('.ans'), typed = old ? old.value : '', focused = old && document.activeElement === old;
-    card.replaceChildren(...cardChildren(g, run).filter(Boolean));
-    card.dataset.sig = sig;
-    const input = card.querySelector('.ans');
-    if (input) { input.value = typed; if (focused) input.focus(); }
+    fillCard(card, g, run);
   }
 }
 
-async function answer(button) {
+async function answer(button, refresh) {
   const input = button.parentElement.querySelector('.ans');
   await answerTask(button.dataset.id, input.value);
   input.value = '';
-  refreshSession();
+  refresh();
+}
+
+// Make the cards inside `root` work: remember which logs were opened or closed, and send an answer to an agent's question.
+export function wireCards(root, refresh) {
+  root.addEventListener('toggle', ev => {                 // remember which logs the user opened or closed (toggle does not bubble)
+    if (ev.target.dataset && ev.target.dataset.id) opened[ev.target.dataset.id] = ev.target.open;
+  }, true);
+  root.onclick = ev => { if (ev.target.classList.contains('sendans')) answer(ev.target, refresh); };
+  root.onkeydown = ev => {
+    if (ev.key === 'Enter' && ev.target.classList.contains('ans')) answer(ev.target.parentElement.querySelector('.sendans'), refresh);
+  };
 }
 
 export function initSession() {
@@ -123,20 +154,16 @@ export function initSession() {
     refreshSession(true);
   };
   $('dskill').onchange = async () => {
-    const r = await setSessionSkillset($('dskill').value);        // refused (409) once the session has tasks
-    $('dmsg').textContent = r.ok ? '' : r.error;
+    chosen = $('dskill').value;                                   // an empty session takes it now; one with tasks, when Send starts a new session
+    const doc = await getSession();
+    if (!doc.steps.length) { const r = await setSessionSkillset(chosen); $('dmsg').textContent = r.ok ? '' : r.error; }
     refreshSession(true);
   };
   $('dnew').onclick = async () => {
     const r = await newSession(null, $('dskill').value);
+    chosen = null;
     $('dmsg').textContent = r.ok ? '' : r.error;
     refreshSession(true);
   };
-  doc.addEventListener('toggle', ev => {                 // remember which logs the user opened or closed (toggle does not bubble)
-    if (ev.target.dataset && ev.target.dataset.id) opened[ev.target.dataset.id] = ev.target.open;
-  }, true);
-  doc.onclick = ev => { if (ev.target.classList.contains('sendans')) answer(ev.target); };
-  doc.onkeydown = ev => {
-    if (ev.key === 'Enter' && ev.target.classList.contains('ans')) answer(ev.target.parentElement.querySelector('.sendans'));
-  };
+  wireCards(doc, refreshSession);
 }

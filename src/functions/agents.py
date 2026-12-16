@@ -32,6 +32,8 @@ AGENTS: dict[str, str] = {
     "word_counter":     "bootagents.worker:Worker",
     "web_reader":       "bootagents.web_worker:WebWorker",
     "web_researcher":   "bootagents.web_worker:WebWorker",
+    "skillset_designer": "bootagents.worker:Worker",
+    "site_searcher":    "bootagents.web_worker:WebWorker",
     "writer":           "bootagents.worker:Worker",
 }
 
@@ -70,7 +72,9 @@ IMPLEMENTATIONS: dict[str, dict] = {
     "web": dict(
         cls="functions.core.web_agent:WebAgent", base="LLMAgent", build="bootagents-web",
         about="An llm worker whose tools only read the web: web_fetch, web_tables and, if its skill names a search provider, "
-              "web_search. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
+              "web_search. A skill with `search: site` instead searches the one site its task names: it finds the site's search form, "
+              "fills it in and reads the results (site_find_search, site_search, site_read), and may send an optional bearer key to "
+              "a site the skill lists by name. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
               "only, robots.txt, size, time and rate limits, at most `max_requests` per task). What it reads is untrusted text, and "
               "it has no tool that writes. Cap: 10 steps. Runs in its own executable."),
 }

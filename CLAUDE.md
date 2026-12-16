@@ -34,7 +34,7 @@ with one result. See README.md for the full description.
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
-  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Skillsets at `/skillsets` and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (start a session under a skillset, `?skillset=` preselects one, or open a saved one: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to Sessions; `?name=` opens one, `skillsets.js`), Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -62,7 +62,12 @@ with one result. See README.md for the full description.
   resolves to, re-checked on each redirect: all agents listen unauthenticated on 127.0.0.1, so a web agent that could fetch
   loopback would let a page drive them; there is deliberately no switch for it), the `sites` list, robots.txt, size/time/rate
   limits, and `job.requests` against `max_requests`. Page text is untrusted: keep the `warning` on results and keep web agents
-  without any tool that writes. The search key is a credential (`brave_api_key`). **`sql` and `web` roles run in their own
+  without any tool that writes. The search key is a credential (`brave_api_key`). `search: site` (role `site_searcher`) swaps those
+  tools for `web.make_site_tools` (`site_find_search`, `site_search`, `site_read`), bound per task by `WebAgent.tools_for` to the site named
+  in the task text (`web.site_of`: the task is fixed at intake, a page cannot change it), with the fetcher limited to that domain; it finds a
+  GET search form without JavaScript and never submits a POST. Its optional bearer key (`site_bearer_token`) goes only to the exact host the
+  task names, over https, and only when the skill's `sites` lists that site by name (`credentials_of` declares it only then; a `*` role never
+  sends it): keep it so, a `*` role plus a key would let any page-chosen site collect it. `tests/test_site_search.py` covers it. **`sql` and `web` roles run in their own
   executables**: their skill's `runnable` must be `bootagents.sql_worker:SQLWorker` / `bootagents.web_worker:WebWorker`
   (`skills.KIND_RUNNABLE`, enforced by the parser), `Worker.kinds` says which kinds a runnable hosts and `Worker.agent_class`
   imports the classes lazily, so the main build never imports `core.web_agent`/`core.sql_agent` (a test checks it). A new type
@@ -95,8 +100,14 @@ with one result. See README.md for the full description.
   `functions.agents.IMPLEMENTATIONS` (one entry per kind: class, what it extends, build, text; nothing imported there, so the
   monitor can list the sql/web classes without importing them), every agent puts it in its registry entry and the monitor shows it.
   `tests/test_agents_list.py` checks each entry against the class it names. A new agent type adds its entry and `about = agents.about(kind)`.
-- **Skillsets** (`functions.skillset`; README "Skillsets"): a Markdown+frontmatter document in `works/skillsets/<name>.md`
-  (built-in read-only `default` = everything) that only narrows the catalog: allow/deny lists of roles, tools and credentials
+- **Skillsets** (`functions.skillset`; README "Skillsets"): stored as JSON in `works/skillsets/<name>.json` (`dump_json`/`parse_json`/
+  `to_document`; the older `<name>.md` is still read and replaced on the next save; `parse_any` reads either form, a document shown or
+  downloaded has `secret_names` and never a value: `dump_json(mask=True)`/`dump(mask=True)`, and `HIDDEN` is never read back as a value). Routes:
+  `/api/skillsets/{name}/json|md` (`?download=1`), `/api/skillset-export`, `/api/skillset-preview`, `/api/skillset-import` (none saves; all behind
+  `local_only`). `functions.skillset_draft` drafts one from a description with the role `skillset_designer` (spawnable no; offline stand-in
+  when there is no model): the model only gets the catalog text and answers by calling `propose_skillset`, whose answer is cleaned
+  (unknown names dropped, numbers clamped, a free name) and validated, never saved, never given a secret. A skillset (built-in read-only `default` = everything)
+  only narrows the catalog: allow/deny lists of roles, tools and credentials
   plus `max_depth/max_agents/max_children/max_tokens` and a text for the planner. A `Session` has one (`settings["skillset"]` =
   `skillset.snapshot`, the policy itself, so the session survives edits of the file; `set_skillset` only while it has no steps,
   `new(name, skillset)`), `Runs.drive` passes `session.rules()` to `send_task(skillset=)`, and it travels in message metadata

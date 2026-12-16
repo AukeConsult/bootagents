@@ -483,6 +483,14 @@ robots.txt obeyed (unreadable because of a server error: the site is not read); 
 `max_requests` per task. A `web_search` query leaves the machine, so the skill body must tell the model to keep private
 information out of it.
 
+**Site search (`search: site`).** The skill gets the tools `site_find_search` (optional `page`), `site_search` (`query`, optional
+`page`, `form`) and `site_read` (`url`, optional `start`, `max_chars`) instead of the three above (`functions.web.make_site_tools`,
+bound per task by `WebAgent.tools_for` to the first http(s) address in the task text, kept as `job.site_tools`). They read only
+the site's own domain, find a `GET` search form (or the OpenSearch description) without running JavaScript, and never submit a
+`POST` form. The optional credential `site_bearer_token` is declared (`skills.credentials_of`) only by a role whose `sites` list
+names its site, and is sent as a bearer key only to the exact host the task names, over https (`Fetcher.get(bearer=)`; not on
+robots.txt, not to a redirect's other host). A role with `sites: *` never sends it.
+
 **Its own executable.** The web agent (and, later, a browser) lives in the `bootagents-web` build. A web skill must name
 `runnable: bootagents.web_worker:WebWorker` (the parser checks it), and `WebWorker` is `Worker` with `kinds = ("web",)` and
 `executable = "bootagents-web"`; see "Separate executables" in 3 for how that is started. The plain `Worker` refuses a web role.

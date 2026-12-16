@@ -59,7 +59,7 @@ KINDS = {
                       "connection": "only a sql skill has a database or a connection"},
                 one_of=("database", "connection"), body="a `## Tables` section naming each table, its fields and its key field (the column flagged `key`)"),
     "web": dict(required=(Field("sites", "Sites", "* or the domains it may read"),),
-                optional=(Field("search", "Search", "the search provider, if it may search the web"),
+                optional=(Field("search", "Search", "brave (a web search) or site (searches the one site the task names), if it may search"),
                           Field("max_requests", "Max requests", "web requests one task may make"),
                           Field("tools", "Tools", "names of registered tools it may call")),
                 only={"sites": "only a web skill has sites, search and max_requests",
@@ -228,7 +228,7 @@ def skillset_warnings(rules) -> list[str]:
     """What a skillset takes away from the roles it allows, for the page that edits it: a refused credential a role cannot work
     without, and tools a role is built on."""
     import skills
-    from functions import sql
+    from functions import sql, web
     out = []
     for s in skills.load().values():
         if not s.spawnable or not rules.allows_role(s.name):
@@ -240,7 +240,7 @@ def skillset_warnings(rules) -> list[str]:
         if s.kind == "sql":
             listed |= {f"{t.name}_{op}" for t in s.tables for op in t.allow}
         if s.kind == "web":
-            listed |= {"web_fetch", "web_tables"} | ({"web_search"} if s.search else set())
+            listed |= set(web.SITE_TOOLS) if s.search == "site" else {"web_fetch", "web_tables"} | ({"web_search"} if s.search else set())
         refused = sorted(t for t in listed if not rules.allows_tool(t))
         if refused:
             out.append(f"{s.name} loses the tool(s) {', '.join(refused)}")

@@ -76,6 +76,28 @@ function agentCard(a) {
   return h('div', {class: 'c', style: {marginLeft: (a.depth || 0) * 28 + 'px'}}, ...kids);
 }
 
+// The live status of the agent processes, compact: one line per agent (sub-agents indented under the one that started them) with what
+// it is working on and for how long. A busy agent is marked, so a run can be followed here. Empty text when no agent is up.
+function statusRow(a) {
+  const running = (a.recent || []).find(r => r.state === 'running' || r.state === 'input-required');
+  const asking = running && running.state === 'input-required';
+  const dot = !a.up ? 'down' : a.active ? 'busy' : 'up';
+  const what = !a.up ? 'not responding' : running ? `${asking ? 'waiting for an answer' : 'working'} (${running.secs}s): ${running.input}` : 'idle';
+  return h('div', {class: 'arow' + (a.active ? ' busy' : ''), style: {marginLeft: (a.depth || 0) * 22 + 'px'}},
+    h('span', {class: 'd ' + dot}), h('b', {}, a.name), h('small', {}, a.kind || ''),
+    h('span', {class: 'what' + (asking ? ' r' : '')}, what),
+    h('small', {class: 'cnt'}, `done ${a.completed || 0}` + (a.errors ? ` · errors ${a.errors}` : '') + ` · :${a.port}`));
+}
+
+function updateStatus() {
+  const box = $('astatus');
+  if (!box) return;
+  const busy = agents.filter(a => a.active).length;
+  box.replaceChildren(
+    h('small', {}, agents.length ? `${agents.length} agent${agents.length === 1 ? '' : 's'} up, ${busy} busy` : 'no agent is running: start bootagents-server'),
+    ...agents.map(statusRow));
+}
+
 export function initAgents() {
   if ($('g')) {
     $('g').addEventListener('toggle', ev => {             // toggle does not bubble; remember what the user opened
@@ -91,5 +113,6 @@ export function updateAgents(list) {
   updateTargets();
   updateBanner();
   updateContextHint();
+  updateStatus();
   if ($('g')) $('g').replaceChildren(...agents.map(agentCard));
 }

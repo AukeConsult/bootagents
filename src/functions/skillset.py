@@ -1,7 +1,9 @@
 """Skillsets: a document that follows a session and says which roles, tools and credentials its agents may use.
 
-A skillset only ever narrows what the skill catalog offers; it grants nothing. It is a Markdown file with a frontmatter
-block, in the work area (`works/skillsets/<name>.md`, see `skillsets_dir`), written by hand or by the Skillsets page:
+A skillset only ever narrows what the skill catalog offers; it grants nothing. It is stored as a JSON file in the work area
+(`works/skillsets/<name>.json`, see `skillsets_dir` and `dump_json`) and can be shown, downloaded and imported as JSON or as a
+Markdown document with a frontmatter block (`dump` / `parse`, below). Files in the older form, `<name>.md`, are still read, and are
+replaced by a `.json` file the next time the skillset is saved. The Markdown form, written by hand or by the Skillsets page:
 
     ---
     name: readonly-research
@@ -53,6 +55,8 @@ INTS = ("max_depth", "max_agents", "max_children", "max_tokens")
 LISTS = ("roles", "deny_roles", "tools", "deny_tools", "credentials")
 KEYS = ("name", "description", *LISTS, *INTS)
 SECRET = "secret."                 # the prefix of a secret line in the file: `secret.brave_api_key: <value>`
+FORMAT = 1                         # the version of the JSON document (`format` in it)
+HIDDEN = "(hidden)"                # what a shown or downloaded copy has in place of a secret value (never read back as one)
 MAX_SECRET = 4_096                 # characters of one value
 _COPY = re.compile(r"_\d+$")       # 'critic_2' is the second 'critic' of a spawn call
 
@@ -205,7 +209,8 @@ def parse(text: str) -> Skillset:
                 raise ValueError(f"the secret for {name} is given twice")
             if not value:
                 raise ValueError(f"the secret for {name} is empty (remove the line instead)")
-            secrets[name] = value
+            if value != HIDDEN:                                  # a shown copy has no value: nothing to keep
+                secrets[name] = value
             continue
         if not sep or key not in KEYS:
             raise ValueError(f"unknown skillset field {key!r}" if sep else f"not a 'key: value' line: {line.strip()[:40]!r}")
@@ -247,11 +252,62 @@ def dump(sk: Skillset, mask: bool = False) -> str:
     for k in INTS:
         if getattr(sk, k) is not None: lines.append(f"{k}: {getattr(sk, k)}")
     for name in sorted(sk.secrets if not mask else sk.secret_names):
-        value = "(hidden)" if mask else sk.secrets[name]
+        value = HIDDEN if mask else sk.secrets[name]
         if "\n" in value or "\r" in value:
             raise ValueError(f"the secret for {name} must be one line")
         lines.append(f"{SECRET}{name}: {value}")
     return "\n".join([*lines, "---", sk.text.strip(), ""])
+
+
+def to_document(sk: Skillset, mask: bool = False) -> dict:
+    """The JSON document of a skillset: its data form with `format`, and the secrets: the values for the file, or with `mask` (for
+    a screen or a download, which never has a value) only their names in `secret_names`."""
+    d = sk.to_dict()
+    doc = {"format": FORMAT, **{k: d[k] for k in ("name", "description", *LISTS, *INTS)}, "text": d["text"]}
+    if mask:
+        if sk.secret_names: doc["secret_names"] = sorted(sk.secret_names)
+    elif sk.secrets:
+        doc["secrets"] = {n: sk.secrets[n] for n in sorted(sk.secrets)}
+    return doc
+
+
+def dump_json(sk: Skillset, mask: bool = False) -> str:
+    """The JSON text of a skillset (the file, or with `mask` the copy for a screen or a download); parse_json(dump_json(s)) is s."""
+    return json.dumps(to_document(sk, mask), indent=2, ensure_ascii=False) + "\n"
+
+
+def parse_json(text: str) -> Skillset:
+    """A skillset from its JSON document. ValueError says what is wrong, and never quotes a secret value."""
+    try:
+        doc = json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"not valid JSON: {getattr(e, 'msg', 'error')} (line {getattr(e, 'lineno', '?')}, column {getattr(e, 'colno', '?')})") from None
+    if not isinstance(doc, dict):
+        raise ValueError("a skillset is a JSON object")
+    doc = dict(doc)
+    if doc.pop("format", FORMAT) != FORMAT:
+        raise ValueError(f"unknown skillset format: this code reads format {FORMAT}")
+    secrets = doc.pop("secrets", None) or {}
+    doc.pop("secret_names", None)                                 # a copy that was shown: the names come from the values
+    if not isinstance(secrets, dict):
+        raise ValueError('secrets must be {"credential name": "value"}')
+    kept = {}
+    for name, value in secrets.items():
+        if not (isinstance(name, str) and vault.valid_name(name)):
+            raise ValueError(f"secrets: {str(name)[:40]!r} is not a credential name (lowercase letters, digits and _)")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"the secret for {name} must be a non-empty text")
+        if value != HIDDEN:
+            kept[name] = value
+    sk = from_dict(doc)
+    return replace(sk, secrets=kept, secret_names=frozenset(kept)) if kept else sk
+
+
+def parse_any(text: str) -> Skillset:
+    """A skillset from a document in either form: JSON (starts with `{`) or Markdown with a frontmatter block."""
+    if not isinstance(text, str):
+        raise ValueError("a skillset document is text")
+    return parse_json(text) if text.lstrip("\ufeff \t\r\n").startswith("{") else parse(text)
 
 
 # ---------------------------------------------------------------- the catalog of skillsets
@@ -264,10 +320,11 @@ def skillsets_dir() -> Path:
     return env.works_dir() / "skillsets"
 
 
-def path_of(name: str) -> Path:
-    """The file of a skillset by name; ValueError if the name could be anything but a plain file name."""
+def path_of(name: str, extension: str = "json") -> Path:
+    """The file of a skillset by name (`.json`; the older `.md` with extension="md"); ValueError if the name could be anything
+    but a plain file name."""
     from functions.session import clean_name
-    return skillsets_dir() / f"{clean_name(name)}.md"
+    return skillsets_dir() / f"{clean_name(name)}.{extension}"
 
 
 def get(name: str) -> Skillset:
@@ -276,11 +333,13 @@ def get(name: str) -> Skillset:
         return builtin()[name]
     try:
         p = path_of(name)
+        if not p.is_file():
+            p = path_of(name, "md")                           # a file written before skillsets were JSON
     except ValueError:
         raise LookupError(f"no skillset {name!r}") from None
     if not p.is_file():
         raise LookupError(f"no skillset {name!r}")
-    sk = parse(p.read_text(encoding="utf-8"))
+    sk = (parse_json if p.suffix == ".json" else parse)(p.read_text(encoding="utf-8"))
     if sk.name != p.stem:
         raise ValueError(f"{p.name}: the name inside ({sk.name!r}) must match the file name")
     return sk
@@ -339,14 +398,18 @@ def credential_status(sk: Skillset) -> list[dict]:
 
 def listing() -> list[dict]:
     """Every skillset for the page: name, description, whether it is built in, a one-line summary or the error that makes it unusable."""
-    out = [{"name": n, "description": s.description, "builtin": True, "summary": s.summary(), "error": ""} for n, s in builtin().items()]
+    out = [{"name": n, "description": s.description, "builtin": True, "summary": s.summary(), "error": "", "secret_names": [], "stored_as": "code"}
+           for n, s in builtin().items()]
     d = skillsets_dir()
-    for p in sorted(d.glob("*.md")) if d.is_dir() else []:
+    stems = sorted({p.stem for p in [*d.glob("*.json"), *d.glob("*.md")]}) if d.is_dir() else []
+    for stem in stems:
+        stored = "json" if (d / f"{stem}.json").is_file() else "md"
         try:
-            sk = get(p.stem)
-            out.append({"name": sk.name, "description": sk.description, "builtin": False, "summary": sk.summary(), "error": ""})
+            sk = get(stem)
+            out.append({"name": sk.name, "description": sk.description, "builtin": False, "summary": sk.summary(), "error": "",
+                        "secret_names": sorted(sk.secret_names), "stored_as": stored})        # names only, never a value
         except (ValueError, OSError, LookupError) as e:
-            out.append({"name": p.stem, "description": "", "builtin": False, "summary": "", "error": str(e)})
+            out.append({"name": stem, "description": "", "builtin": False, "summary": "", "error": str(e), "secret_names": [], "stored_as": stored})
     return out
 
 
@@ -355,7 +418,7 @@ def known_tools() -> list[str]:
     import skills
     from functions import sql, tools, web
     tools.ensure_loaded()
-    names = set(tools._REGISTRY) | {"web_fetch", "web_tables", "web_search"}
+    names = set(tools._REGISTRY) | {"web_fetch", "web_tables", "web_search", *web.SITE_TOOLS}
     for s in skills.load().values():
         if s.kind == "sql":
             try: names |= set(sql.make_tools(sql.database_path(s.database), s.tables))
@@ -414,20 +477,24 @@ def save(sk: Skillset) -> Path:
     p = path_of(sk.name)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")                     # write, then replace: never a half-written file
-    tmp.write_text(dump(sk), encoding="utf-8")
+    tmp.write_text(dump_json(sk), encoding="utf-8")
     if sk.secrets and os.name != "nt":
         tmp.chmod(0o600)                                   # a file with values in it is for its owner only (Windows has no such bit)
     os.replace(tmp, p)
+    old = path_of(sk.name, "md")
+    if old.is_file():                                      # the older form of this skillset is now replaced
+        old.unlink()
     return p
 
 
 def delete(name: str) -> None:
     if name in builtin():
         raise ValueError(f"{name!r} is built in and cannot be deleted")
-    p = path_of(name)
-    if not p.is_file():
+    files = [p for p in (path_of(name), path_of(name, "md")) if p.is_file()]
+    if not files:
         raise LookupError(f"no skillset {name!r}")
-    p.unlink()
+    for p in files:
+        p.unlink()
 
 
 def snapshot(sk: Skillset) -> dict:

@@ -26,6 +26,8 @@ export const getSkillOptions = () => get('api/skill-options');         // what t
 export const getSkillTemplate = name => get(`api/skills/${encodeURIComponent(name)}/template`);   // {fields, instructions} of any role, to copy
 export const getSkillSource = name => get(`api/skills/${encodeURIComponent(name)}/source`);   // {fields, instructions} of a user skill
 export const getTasks = () => get('api/tasks');            // the runs: {id, state, question, ...}
+export const getSessions = () => get('api/sessions');      // the saved sessions, newest first: {name, current, tasks, first, last, at, skillset, ...}
+export const openSession = name => post('api/session/open', {name});   // make a saved session the current one (409 while a task runs)
 export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context ...]}
 
 export const sendTask = (port, text, options = {}) => post('api/tasks', {port, text, ...options});   // options: {context: bool, history: number}
@@ -34,6 +36,11 @@ export const renameSession = name => post('api/session/name', {name});
 export const newSession = (name, skillset) => post('api/session/new', {...(name ? {name} : {}), ...(skillset ? {skillset} : {})});
 export const setSessionSkillset = name => post('api/session/skillset', {name});   // only while the session has no task
 export const saveSkillset = sk => post('api/skillsets', sk);
+export const previewSkillset = sk => post('api/skillset-preview', sk);         // {json, md, problems, warnings, status} of what a save would write; saves nothing
+export const importSkillset = text => post('api/skillset-import', {text});     // a JSON or Markdown document -> {skillset, format, secret_names_in_document, problems}; saves nothing
+export const draftSkillset = description => post('api/skillset-draft', {description});   // {skillset, explanation, notes, problems, warnings, source}: a model's proposal; saves nothing
+export const skillsetFileUrl = (name, kind, download = true) => `api/skillsets/${encodeURIComponent(name)}/${kind}${download ? '?download=1' : ''}`;   // kind: json | md
+export const skillsetsExportUrl = 'api/skillset-export?download=1';             // every skillset in one JSON document (secret names, never values)
 export const deleteSkillset = name => post(`api/skillsets/${encodeURIComponent(name)}/delete`, {});
 export const saveSkill = (fields, instructions) => post('api/skills', {fields, instructions});
 export const deleteSkill = name => post(`api/skills/${encodeURIComponent(name)}/delete`, {});

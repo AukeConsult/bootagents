@@ -26,6 +26,7 @@ MAX_SUBAGENTS = MAX_CHILDREN
 LEAD = "lead"
 SPAWN = "spawn_subagents"
 ASK = "ask_user"
+DESIGNER = "skillset_designer"           # the role that drafts a skillset from a description (functions.skillset_draft)
 
 
 @dataclass
@@ -117,15 +118,15 @@ def _call_turn(name: str, args: dict) -> Turn:
     return _turn([{"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex[:12], "name": name, "input": args}])
 
 
-async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = "", skillset=None) -> Turn:
+async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = "", skillset=None, max_tokens: int = 1024) -> Turn:
     """One model turn. messages is the history (the first message is the task); tools are the specs the agent offers;
     brief is what the caller said came before the task (live Claude gets it in the system prompt; the offline stand-in
     works from the task alone); skillset (functions.skillset), when the session has one, narrows the roles in the prompt
-    and adds its text (the tools and the spawn roles it allows are already in `tools`)."""
+    and adds its text (the tools and the spawn roles it allows are already in `tools`). `max_tokens` caps the answer."""
     if LIVE:
         can_spawn = any(t["name"] == SPAWN for t in tools)
         can_ask = any(t["name"] == ASK for t in tools)
-        kw = dict(model=MODEL, max_tokens=1024, system=system_prompt(role, can_spawn, can_ask, brief, skillset), messages=messages)
+        kw = dict(model=MODEL, max_tokens=max_tokens, system=system_prompt(role, can_spawn, can_ask, brief, skillset), messages=messages)
         if tools: kw["tools"] = tools
         r = await (await _client()).messages.create(**kw)
         turn = _turn([{"type": "text", "text": b.text} if b.type == "text" else
@@ -164,6 +165,8 @@ async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> T
     task, last = messages[0]["content"], messages[-1]
     if role == CONTEXT:
         return _text_turn(offline_summary(task))
+    if role == DESIGNER:                                            # drafts a skillset: functions.skillset_draft has the offline rules
+        return _text_turn("(offline stand-in) no model: the caller drafts from the description")
     results = last["content"] if last["role"] == "user" and isinstance(last["content"], list) else []
     if results:                                                     # the tools ran: finish
         called = {b["id"]: b for m in messages if m["role"] == "assistant" for b in m["content"] if b["type"] == "tool_use"}
