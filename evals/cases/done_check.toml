@@ -1,0 +1,20 @@
+# The checker of the repeat role refine: it must reject a result that misses a requirement and accept a complete one.
+role = "done_check"
+
+[[case]]
+id = "rejects-a-missing-requirement"
+input = '{"task": "Write a one-sentence invitation that names the date 12 March and the place Room 4.", "result": "You are invited to our spring meeting on 12 March.", "round": 1}'
+checks = [
+  { type = "json", field = "done", equals = false },
+  { type = "regex", pattern = "Room 4|place|location" },
+]
+
+[[case]]
+id = "accepts-a-complete-result"
+input = '{"task": "Write a one-sentence invitation that names the date 12 March and the place Room 4.", "result": "Join us in Room 4 on 12 March for our spring meeting.", "round": 1}'
+checks = [{ type = "json", field = "done", equals = true }]
+
+[[case]]
+id = "asks-for-no-more-than-the-task"
+input = '{"task": "Write any greeting.", "result": "Hi.", "round": 1}'
+checks = [{ type = "json", field = "done", equals = true }]

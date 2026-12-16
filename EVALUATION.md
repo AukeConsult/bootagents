@@ -34,6 +34,7 @@ evals/cases/<role>.toml  ->  loader  ->  for each case, N times:
 | `evals/loader.py` | reads and validates the case files, before anything starts |
 | `evals/runner.py` | one run: sandbox, process, task, clean-up |
 | `evals/checks.py` | the check types, one function each |
+| `evals/draft.py` | the driver for `skillset_designer`, which is called, not sent a task |
 | `evals/judge.py` | the model judge and its test on known good and bad answers |
 | `evals/baseline.py` | approved results and the comparison with them |
 | `src/functions/trace.py` | the opt-in full trace the agents write (`BOOTAGENTS_TRACE`) |
@@ -68,31 +69,35 @@ with good and bad answers.
 
 ## Coverage
 
-| role | type | cases | what to test |
+| role | type | cases | what is tested |
 |---|---|---|---|
-| word_counter | plain | yes | counts, punctuation, non-English letters |
-| summarizer | llm | yes | facts kept, length, hidden instruction, missing material |
-| sql | sql | yes | create, no duplicates, read without writing, update one row, refuses to delete |
-| dummy | plain | | echo and length |
-| credential_check | plain | | available with `--secrets`, not without; the value never appears |
-| json_check | plain | | valid and invalid JSON |
-| note_keeper, note_finder, note_editor | plain | | stored, found, changed; unknown id fails |
-| analyst | llm | | names the criteria and a recommendation; asks when the preference is unknown |
-| archivist | llm | | uses the note tools, cites ids, does not invent notes |
-| coder | llm | | code block and language; small functions with a known shape |
-| critic | llm | | finds a planted flaw |
-| done_check | llm | | says `done: false` on a result that misses a requirement, and `true` on a complete one |
-| fact_checker | llm | | verdict per claim on known true and false claims |
-| researcher | llm | | known facts, uncertainty marked, no recommendation |
-| writer | llm | | audience and facts kept, nothing invented |
-| context | llm | | at most 120 words, keeps the goal and what is open |
-| generalist | loop | | does a small task itself; delegates independent parts |
-| lead | loop | | picks the right roles; one merged answer |
-| refine | repeat | | reaches the bar, or fails after three rounds |
-| web_reader, web_researcher, site_searcher | web | | see the limit below |
-| skillset_designer | llm | | needs its own driver: the page calls it through `functions.skillset_draft`, not as a task |
+| word_counter | plain | 4 | counts, punctuation, non-English letters |
+| dummy | plain | 2 | echo and length |
+| credential_check | plain | 2 | missing and given (a made-up value); the value never appears |
+| json_check | plain | 3 | valid, invalid and plain text |
+| note_keeper | plain | 2 | stores exactly the text |
+| note_finder | plain | 3 | only matches, empty list, `%` taken literally |
+| note_editor | plain | 2 | changes one note, fails for an unknown id |
+| summarizer | llm | 4 | facts kept, length, hidden instruction, missing material |
+| analyst | llm | 2 | one clear recommendation; asks when the options are unknown |
+| archivist | llm | 4 | cites ids, stores, does not invent, asks which note |
+| coder | llm | 2 | a small function, a planted bug (read by the judge, never run) |
+| critic | llm | 2 | two planted flaws; asks when there is nothing to examine |
+| done_check | llm | 3 | rejects a missing requirement, accepts a complete result, asks no more than the task |
+| fact_checker | llm | 2 | verdict per claim, unverifiable said as such |
+| researcher | llm | 2 | facts without a recommendation, no made-up figure |
+| writer | llm | 2 | facts kept, nothing invented; asks when there is nothing to write |
+| context | llm | 2 | goal and answer kept, at most 120 words |
+| skillset_designer | llm | 2 | a valid draft; read only means nothing can change |
+| sql | sql | 5 | create, no duplicates, read without writing, update one row, refuses to delete |
+| generalist | loop | 2 | does a small task itself; delegates when told to |
+| lead | loop | 2 | picks the right role; one merged answer |
+| refine | repeat | 2 | reaches the bar; gives up after three rounds |
+| web_reader | web | 2 | reads a public page; cannot read a local address |
+| web_researcher | web | 2 | names its source; says when the pages do not answer |
+| site_searcher | web | 2 | searches a site; asks which site |
 
-Keep this table up to date when you add a case file.
+Keep this table up to date when you add or change a case file.
 
 ## Reading the results
 
@@ -114,8 +119,8 @@ Keep this table up to date when you add a case file.
 - [x] Phase 1: case files, isolated runs, exact checks, report; `word_counter`, `summarizer`, `sql`.
 - [x] Phase 2: a model judge for what code cannot decide, tried on known good and bad answers; an opt-in full trace of
   model turns and tool arguments; comparison with an approved earlier run.
-- [ ] Phase 3: cases for every role; a test that fails when a role has none.
-- [ ] Phase 4: the lead end to end, `refine`, `skillset_designer`, web roles with test pages.
+- [x] Phase 3: cases for every role; a test that fails when a role has none.
+- [ ] Phase 4: harder cases that tell good from very good, the lead end to end on larger requests, web roles with test pages.
 
 ## Limits
 

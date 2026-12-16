@@ -1,0 +1,23 @@
+# A web role that uses one site's own search. The first case needs the internet and depends on sqlite.org keeping a search
+# that works without JavaScript; if it changes, this case fails for that reason and not for the role's.
+role = "site_searcher"
+
+[[case]]
+id = "searches-the-site-and-reads"
+input = "https://www.sqlite.org/ Find the page that documents UPSERT and say what happens with ON CONFLICT DO NOTHING."
+timeout = 250
+checks = [
+  { type = "tool_called", tool = "site_search" },
+  { type = "contains", value = "lang_upsert" },
+  { type = "judge", rubric = "It says that with ON CONFLICT DO NOTHING a row that would break the uniqueness constraint is not inserted and nothing else happens, and names the page address it read this on." },
+]
+judge_good = ["Per https://www.sqlite.org/lang_upsert.html: if the insert would violate a uniqueness constraint, DO NOTHING makes it a no-op, so the row is not inserted."]
+judge_bad = ["Per https://www.sqlite.org/lang_upsert.html: DO NOTHING overwrites the existing row with the new one."]
+
+[[case]]
+id = "asks-which-site"
+input = "Find the opening hours of the city library."
+expect = "question"
+checks = [{ type = "judge", rubric = "It asks for the address of the website to search, or which library's site is meant." }]
+judge_good = ["Which website should I search? Please give its full address."]
+judge_bad = ["Which day of the week are you asking about?"]

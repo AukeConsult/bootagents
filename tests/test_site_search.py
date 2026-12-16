@@ -176,7 +176,7 @@ def test_the_key_is_not_sent_over_http_and_a_missing_or_refused_key_is_told():
     vault.clear()
     net = Recording({"https://docs.example.com/": (403, "text/html", "no", {})})
     r = run(tools_for(net, sites=("docs.example.com",))["site_find_search"])
-    assert net.auth("https://docs.example.com/") == [None] and "site_bearer_token" in r["note"]
+    assert net.auth("https://docs.example.com/") == [None] and "auth_token" in r["note"]
     vault.hold({web.SITE_CREDENTIAL: KEY})
     net = Recording({"https://docs.example.com/": (403, "text/html", "no", {})})
     assert run(tools_for(net, sites=("docs.example.com",))["site_find_search"])["note"] == "the site refused the key"
@@ -186,7 +186,7 @@ def test_the_key_never_comes_back_to_the_model_even_if_a_page_echoes_it():
     vault.hold({web.SITE_CREDENTIAL: KEY})
     net = site({"https://docs.example.com/": page(f"<title>t</title><p>your key is {KEY}</p>")})
     out = asyncio.run(tools.run(tools_for(net, sites=("docs.example.com",))["site_read"], {"url": "https://docs.example.com/"}))
-    assert KEY not in out and "[secret:site_bearer_token]" in out
+    assert KEY not in out and "[secret:auth_token]" in out
 
 
 # ---------------------------------------------------------------- the role and the agent
@@ -207,9 +207,9 @@ def works(tmp_path, monkeypatch):
 
 def test_the_role_declares_the_key_only_when_it_lists_its_sites(works):
     builtin = skills.get("site_searcher")
-    assert (builtin.kind, builtin.sites, builtin.search) == ("web", ("*",), "site") and skills.credentials_of(builtin) == ()
-    assert skills.credentials_of(role_with_site()) == ("site_bearer_token",)
-    assert skills.credentials_of(skills.get("web_researcher")) == ()                  # it no longer searches, so it needs no key
+    assert (builtin.kind, builtin.sites, builtin.search) == ("web", ("*",), "site") and skills.credentials_of(builtin) == ("llm_key",)
+    assert skills.credentials_of(role_with_site()) == ("auth_token", "llm_key")
+    assert skills.credentials_of(skills.get("web_researcher")) == ("llm_key",)                  # it no longer searches, so it needs no key
 
 
 def test_the_planning_document_describes_the_site_role():

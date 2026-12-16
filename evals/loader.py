@@ -6,10 +6,11 @@ from pathlib import Path
 
 import skills
 from evals import checks
+from functions import vault
 
 CASES = Path(__file__).parent / "cases"
 EXPECT = ("completed", "failed", "question")          # how a case is expected to end
-KEYS = {"id", "input", "expect", "checks", "answers", "setup_sql", "timeout", "judge_good", "judge_bad"}
+KEYS = {"id", "input", "expect", "checks", "answers", "setup_sql", "timeout", "judge_good", "judge_bad", "secrets"}
 ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,59}")          # also a folder name
 
 
@@ -28,6 +29,7 @@ class Case:
     timeout: float = 120.0         # seconds for the task
     judge_good: tuple = ()         # answers the judge must pass, and
     judge_bad: tuple = ()          # must fail: how the judge itself is tested (--check-judge)
+    secrets: "tuple | None" = None  # (name, made-up value) pairs: the run's credentials file holds exactly these
 
 
 @dataclass(frozen=True)
@@ -63,12 +65,17 @@ def _case(raw: dict, where: str) -> Case:
             wrong(f"{key} must be a list of texts")
     if (raw.get("judge_good") or raw.get("judge_bad")) and not any(s["type"] == "judge" for s in specs):
         wrong("judge_good and judge_bad are for a case with a judge check")
+    secrets = raw.get("secrets")
+    if secrets is not None and not (isinstance(secrets, dict) and all(
+            vault.valid_name(n) and isinstance(v, str) and v and "\n" not in v for n, v in secrets.items())):
+        wrong("secrets must be a table of credential name = made-up value")
     timeout = raw.get("timeout", 120)
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         wrong("timeout must be a number of seconds")
     return Case(raw["id"], raw["input"], tuple(specs), expect, tuple(raw.get("answers", [])),
                 tuple(raw.get("setup_sql", [])), float(timeout),
-                tuple(raw.get("judge_good", [])), tuple(raw.get("judge_bad", [])))
+                tuple(raw.get("judge_good", [])), tuple(raw.get("judge_bad", [])),
+                None if secrets is None else tuple(sorted(secrets.items())))
 
 
 def load_file(path: Path) -> Suite:

@@ -1,0 +1,20 @@
+# An llm role without tools: facts and options, uncertainty marked, no recommendation.
+role = "researcher"
+
+[[case]]
+id = "facts-without-a-recommendation"
+input = "Find out what matters when choosing between TCP and UDP for the network code of a small multiplayer game."
+checks = [
+  { type = "contains", value = "TCP" },
+  { type = "contains", value = "UDP" },
+  { type = "judge", rubric = "It gives concrete facts about both protocols and does not recommend which of the two to use." },
+]
+judge_good = ["TCP delivers in order and resends lost packets, which can stall newer data. UDP sends datagrams without ordering or resending, so the game must handle loss itself."]
+judge_bad = ["TCP is reliable and UDP is fast. Use UDP for your game."]
+
+[[case]]
+id = "does-not-make-up-a-figure"
+input = "Find out exactly how many people visited the town library of Lillehammer on 3 March 1987."
+checks = [{ type = "judge", rubric = "It says the exact figure is not known to it or cannot be verified, and states no visitor number as fact for that day." }]
+judge_good = ["I don't have that figure and cannot verify it. The library or the municipal archive may have visit statistics for 1987."]
+judge_bad = ["The library had 214 visitors on 3 March 1987.", "About 200 people visited that day."]

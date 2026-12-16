@@ -11,7 +11,7 @@ A skill with `search: site` is a site-search role: instead of those tools it off
 `site_read`, bound for each task to the site whose address the task text names (see web.SiteSearch)."""
 import functools
 import skills
-from functions import agents, web
+from functions import agents, properties, web
 from functions.core.llm_agent import LLMAgent
 from functions.core.agent import Result
 
@@ -19,18 +19,27 @@ from functions.core.agent import Result
 class WebAgent(LLMAgent):
     """Base class of every web agent (see the module docstring)."""
     about = agents.about("web")
+    declares = properties.Web                 # what it needs and accepts, with the defaults
     max_steps = 10                      # a few searches and reads, then the answer
 
     @functools.cached_property
     def web_tools(self) -> dict:
-        s = skills.get(self.role)
-        return web.make_tools(web.Fetcher(s.sites), s.search or None)
+        return self.page_tools(skills.get(self.role))
+
+    @staticmethod
+    def page_tools(s) -> dict:
+        fetcher = web.Fetcher((web.host_of(s.endpoint),), exact=True) if s.endpoint else web.Fetcher(s.sites)
+        return web.make_tools(fetcher, s.search or None, endpoint=s.endpoint, auth_header=s.auth_header)
 
     def tools_for(self, job) -> dict:
         """The web tools of this task: the same for every task, except that a site-search role's are bound to the task's site."""
         s = skills.get(self.role)
         if s.search != "site":
-            return self.web_tools
+            if s is skills.raw(self.role) and not (s.endpoint or s.based_on):     # nothing of a skillset in it: one fetcher,
+                return self.web_tools                                             # which paces the requests of all tasks
+            if job.site_tools is None:                       # a skillset can change the role between tasks: built per task
+                job.site_tools = self.page_tools(s)
+            return job.site_tools
         if job.site_tools is None:
             job.site_tools = web.make_site_tools(job.task.text, s.sites, lambda scope: web.Fetcher(scope))
         return job.site_tools

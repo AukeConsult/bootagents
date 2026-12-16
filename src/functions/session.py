@@ -17,6 +17,7 @@ The session has a name and, when it has a store folder, is written to `<store>/<
 monitor's store is `sessions_dir()`, the `sessions` folder of the work area `works_dir()`: BOOTAGENTS_WORKS in the
 environment or .env, default `works` in the project, so `works/sessions/<name>.json`). Without a store it lives in memory only. Events for a task that is not in the session (it was sent before
 `new()`) are ignored."""
+import dataclasses
 import json
 import os
 import re
@@ -74,8 +75,14 @@ class Session:
         return {"service_id": task_module.service_id() or None, "skillset": skillset.snapshot(sk)}
 
     def rules(self):
-        """The skillset of this session as an object (the snapshot's policy), the rules its tasks are sent under."""
-        return skillset.from_dict(self.settings["skillset"]["policy"])
+        """The skillset of this session as an object, the rules its tasks are sent under: the snapshot's policy, with the names of
+        the values its file has now (those are set at any time and read when a task arrives)."""
+        rules = skillset.from_dict(self.settings["skillset"]["policy"])
+        if rules.name == skillset.DEFAULT:
+            return rules
+        try: now = skillset.get(rules.name)
+        except (LookupError, ValueError, OSError): return rules
+        return dataclasses.replace(rules, value_names=now.value_names)
 
     def set_skillset(self, name: str) -> None:
         """Change the skillset of a session that has no task yet (after the first task the rules stay, as the record of what

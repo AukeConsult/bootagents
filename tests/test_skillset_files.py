@@ -1,5 +1,5 @@
 """Skillsets as JSON files with a Markdown and a JSON view, downloads, an export, a preview and an import (nothing in any of them has a
-secret value), and the drafting of a skillset from a description (functions.skillset_draft)."""
+value of .env in it), and the drafting of a skillset from a description (functions.skillset_draft)."""
 import asyncio, json
 import pytest
 from starlette.testclient import TestClient
@@ -15,7 +15,6 @@ LOCAL = "http://127.0.0.1:9000"
 @pytest.fixture(autouse=True)
 def work_area(tmp_path, monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path / "works"))
-    monkeypatch.setenv(vault.PATH_VAR, str(tmp_path / "no-secrets.env"))
     monkeypatch.delenv("BOOTAGENTS_SKILLSET", raising=False)
     skills.refresh()
     vault.clear()
@@ -37,23 +36,23 @@ def folder(tmp_path):
 
 
 def vaulted(**kw):
-    return ss.Skillset(name="vaulted", description="d", text="Be careful.", roles=frozenset({"critic", "credential_check"}),
-                       secrets={"demo_token": CANARY}, secret_names=frozenset({"demo_token"}), **kw)
+    """A skillset that points a credential slot at a value of .env."""
+    return ss.from_dict({"name": "vaulted", "description": "d", "text": "Be careful.", "roles": ["credential_check", "critic"],
+                         "values": {"demo_token": "@main_token"}, **kw}, files=True)
 
 
 # ---------------------------------------------------------------- the JSON document
 
-def test_the_json_document_round_trips_and_a_shown_copy_has_no_value():
+def test_the_json_and_markdown_documents_round_trip_with_their_values():
     sk = vaulted(max_tokens=5000)
     text = ss.dump_json(sk)
     doc = json.loads(text)
-    assert doc["format"] == 1 and doc["secrets"] == {"demo_token": CANARY} and doc["roles"] == ["credential_check", "critic"] and doc["max_tokens"] == 5000
+    assert doc["format"] == 1 and doc["values"] == {"demo_token": "@main_token"} and doc["max_tokens"] == 5000
+    assert doc["roles"] == ["credential_check", "critic"]
     back = ss.parse_json(text)
-    assert back == sk and back.secrets == sk.secrets
-    shown = ss.dump_json(sk, mask=True)
-    assert CANARY not in shown and json.loads(shown)["secret_names"] == ["demo_token"] and "secrets" not in json.loads(shown)
-    assert ss.parse_json(shown).secrets == {} and ss.parse_any(ss.dump(sk, mask=True)).secrets == {}           # a shown copy brings back no value
-    assert ss.parse_any(text) == back and ss.parse_any(ss.dump(sk)).secrets == sk.secrets                     # either form, by what it starts with
+    assert back == sk and back.value_names == {"demo_token"}
+    assert "value.demo_token: @main_token" in ss.dump(sk)
+    assert ss.parse_any(text) == back and ss.parse_any(ss.dump(sk)) == sk                     # either form, by what it starts with
 
 
 @pytest.mark.parametrize("text, message", [
@@ -61,38 +60,39 @@ def test_the_json_document_round_trips_and_a_shown_copy_has_no_value():
     ("[1]", "a skillset is a JSON object"),
     ('{"format": 9, "name": "x"}', "unknown skillset format"),
     ('{"name": "x", "colour": 1}', "unknown skillset field 'colour'"),
-    ('{"name": "x", "secrets": ["a"]}', "secrets must be"),
-    ('{"name": "x", "secrets": {"Bad Name": "v"}}', "is not a credential name"),
-    ('{"name": "x", "secrets": {"demo_token": 5}}', "non-empty text"),
-    ('{"name": "x", "secrets": {"demo_token": "  "}}', "non-empty text"),
+    ('{"name": "x", "secrets": {"demo_token": "CANARY-77d0c2e1a9"}}', "no longer holds secret values"),
+    ('{"name": "x", "params": {"demo_token": "CANARY-77d0c2e1a9"}}', "now 'values'"),
+    ('{"name": "x", "values": {"llm_key": "CANARY-77d0c2e1a9"}}', "never the value itself"),
+    ('{"name": "x", "values": {"connection": "CANARY-77d0c2e1a9"}}', "never the value itself"),
+    ('{"name": "x", "values": {"auth_token": "@t"}}', "each role's own"),
+    ('{"name": "x", "values": ["a"]}', "values is an object"),
 ])
 def test_a_bad_document_says_what_is_wrong_and_never_quotes_a_value(text, message):
     with pytest.raises(ValueError, match=message) as e:
-        ss.parse_json(text.replace("demo_token", "demo_token"))
+        ss.parse_json(text)
     assert CANARY not in str(e.value)
     with pytest.raises(ValueError, match="not valid JSON") as e:
-        ss.parse_json('{"secrets": {"demo_token": "' + CANARY)
+        ss.parse_json('{"values": {"llm_key": "' + CANARY)
     assert CANARY not in str(e.value)
 
 
 # ---------------------------------------------------------------- the files
 
-def test_a_skillset_is_saved_as_json_with_its_secrets_in_that_file_only(tmp_path):
+def test_a_skillset_is_saved_as_json(tmp_path):
     ss.save(vaulted())
     d = tmp_path / "works" / "skillsets"
-    assert [p.name for p in d.iterdir()] == ["vaulted.json"] and json.loads((d / "vaulted.json").read_text(encoding="utf-8"))["secrets"] == {"demo_token": CANARY}
-    assert ss.get("vaulted") == vaulted() and ss.secrets_of("vaulted") == {"demo_token": CANARY}
+    assert [p.name for p in d.iterdir()] == ["vaulted.json"] and ss.get("vaulted") == vaulted()
     listed = next(s for s in ss.listing() if s["name"] == "vaulted")
-    assert listed["stored_as"] == "json" and listed["secret_names"] == ["demo_token"] and CANARY not in json.dumps(ss.listing())
+    assert listed["stored_as"] == "json" and "values for: demo_token" in listed["summary"]
 
 
 def test_an_older_markdown_file_is_still_read_and_becomes_json_when_saved(tmp_path):
-    (folder(tmp_path) / "old.md").write_text(f"---\nname: old\nroles: critic\nsecret.demo_token: {CANARY}\n---\nOld rules.\n", encoding="utf-8")
-    assert ss.get("old").text == "Old rules." and ss.secrets_of("old") == {"demo_token": CANARY}
+    (folder(tmp_path) / "old.md").write_text("---\nname: old\nroles: critic\nvalue.llm_model: @cheap\n---\nOld rules.\n", encoding="utf-8")
+    assert ss.get("old").text == "Old rules." and ss.values_of("old") == {"llm_model": "@cheap"}
     assert next(s for s in ss.listing() if s["name"] == "old")["stored_as"] == "md"
     ss.save(ss.get("old"))
     names = sorted(p.name for p in folder(tmp_path).iterdir())
-    assert names == ["old.json"] and ss.secrets_of("old") == {"demo_token": CANARY}                         # the .md is replaced, the value kept
+    assert names == ["old.json"] and ss.values_of("old") == {"llm_model": "@cheap"}              # the .md is replaced
     assert next(s for s in ss.listing() if s["name"] == "old")["stored_as"] == "json"
 
 
@@ -115,11 +115,13 @@ def test_the_name_inside_a_json_file_must_match_its_file_name(tmp_path):
 
 # ---------------------------------------------------------------- the routes
 
-def test_the_views_and_downloads_have_the_document_and_never_a_value(client):
-    assert client.post("/api/skillsets", json={"name": "vaulted", "description": "Möte", "credentials": ["demo_token"], "text": "Rules.",
-                                               "secrets": {"demo_token": CANARY}}).status_code == 200
+def test_the_views_and_downloads_have_the_document_with_names_and_never_a_value(client, dotenv):
+    dotenv(main_token=CANARY)
+    assert client.post("/api/skillsets", json={"name": "vaulted", "description": "Möte", "credentials": ["main_token"], "text": "Rules.",
+                                               "values": {"demo_token": "@main_token"}}).status_code == 200
     j, m = client.get("/api/skillsets/vaulted/json"), client.get("/api/skillsets/vaulted/md")
-    assert json.loads(j.text)["secret_names"] == ["demo_token"] and "secret.demo_token: (hidden)" in m.text and j.headers["content-type"].startswith("application/json")
+    assert json.loads(j.text)["values"] == {"demo_token": "@main_token"} and "value.demo_token: @main_token" in m.text
+    assert j.headers["content-type"].startswith("application/json")
     assert "content-disposition" not in j.headers and j.headers["cache-control"] == "no-store"
     dj, dm = client.get("/api/skillsets/vaulted/json?download=1"), client.get("/api/skillsets/vaulted/md?download=1")
     assert "attachment; filename*=UTF-8''vaulted.json" in dj.headers["content-disposition"] and "vaulted.md" in dm.headers["content-disposition"]
@@ -139,25 +141,26 @@ def test_the_export_lists_a_file_that_cannot_be_read_instead_of_failing(client, 
 
 
 def test_a_preview_shows_what_a_save_would_write_without_writing_it(client, tmp_path):
-    r = client.post("/api/skillset-preview", json={"name": "draft one", "roles": ["critic"], "secrets": {"demo_token": CANARY}})
-    assert r.status_code == 200 and CANARY not in r.text
-    assert json.loads(r.json()["json"])["roles"] == ["critic"] and json.loads(r.json()["json"])["secret_names"] == ["demo_token"] and r.json()["md"].startswith("---\nname: draft one")
+    r = client.post("/api/skillset-preview", json={"name": "draft one", "roles": ["critic"], "values": {"llm_model": "claude-x"}})
+    assert r.status_code == 200
+    assert json.loads(r.json()["json"])["roles"] == ["critic"] and json.loads(r.json()["json"])["values"] == {"llm_model": "claude-x"}
+    assert r.json()["md"].startswith("---\nname: draft one")
     assert r.json()["problems"] == [] and not (tmp_path / "works" / "skillsets").exists()
     bad = client.post("/api/skillset-preview", json={"name": "x", "roles": ["no_such_role"]})
     assert bad.status_code == 200 and "no_such_role" in bad.json()["problems"][0]                          # shown, not an error: the person is still editing
     assert client.post("/api/skillset-preview", json={"name": "x", "colour": 1}).status_code == 400
+    typed = client.post("/api/skillset-preview", json={"name": "x", "values": {"llm_key": CANARY}})
+    assert typed.status_code == 400 and CANARY not in typed.text
 
 
-def test_an_import_reads_either_form_into_the_data_form_and_keeps_no_value(client, tmp_path):
+def test_an_import_reads_either_form_and_says_what_it_points_at(client, tmp_path):
     sk = vaulted()
     for text, kind in ((ss.dump_json(sk), "json"), (ss.dump(sk), "md")):
         r = client.post("/api/skillset-import", json={"text": text})
-        assert r.status_code == 200 and r.json()["format"] == kind and CANARY not in r.text
-        assert r.json()["skillset"]["roles"] == ["credential_check", "critic"] and r.json()["secret_names_in_document"] == ["demo_token"]
-        assert "secret_names" not in r.json()["skillset"] and r.json()["problems"] == []
+        assert r.status_code == 200 and r.json()["format"] == kind
+        assert r.json()["skillset"]["roles"] == ["credential_check", "critic"] and r.json()["skillset"]["values"] == {"demo_token": "@main_token"}
+        assert "every role: demo_token = @main_token" in r.json()["reaches"] and r.json()["problems"] == []
     assert not (tmp_path / "works" / "skillsets").exists()                                                  # reading saves nothing
-    shown = client.post("/api/skillset-import", json={"text": ss.dump_json(sk, mask=True)}).json()
-    assert shown["secret_names_in_document"] == []
     assert client.post("/api/skillset-import", json={"text": '{"name": "x", "roles": ["nope"]}'}).json()["problems"]
     for body in ({"text": ""}, {"text": 5}, {}, {"text": "{oops"}, {"text": "x" * 200_001}):
         assert client.post("/api/skillset-import", json=body).status_code == 400
@@ -214,7 +217,7 @@ def test_the_model_is_given_every_role_and_what_it_can_change_and_picks_from_nam
     spawnable = [s.name for s in skills.load().values() if s.spawnable]
     assert all(f"- {n} (" in call["prompt"] for n in spawnable) and "- lead (" not in call["prompt"]            # the roles a sub-agent may be
     assert "- sql (" in call["prompt"] and "can change data: database (sql_ensure_table, sql_insert, sql_update)" in call["prompt"] and "read only" in call["prompt"]
-    assert "reads the web" in call["prompt"] and "credentials: brave_api_key" in call["prompt"] and "Keep a contact list" in call["prompt"]
+    assert "reads the web" in call["prompt"] and "credentials: brave_searcher_auth_token" in call["prompt"] and "Keep a contact list" in call["prompt"]
     props = call["tools"][0]["input_schema"]["properties"]
     assert call["tools"][0]["name"] == "propose_skillset" and sorted(props["roles"]["items"]["enum"]) == sorted(spawnable)
     assert set(props["tools"]["items"]["enum"]) == set(ss.known_tools()) and CANARY not in json.dumps(call, default=str)
@@ -224,20 +227,20 @@ def test_what_the_model_proposes_is_cleaned_before_the_person_sees_it(monkeypatc
     ss.save(ss.Skillset(name="research"))
     ask_model(monkeypatch, {"name": "research", "description": "Looks things up", "text": "Cite sources.", "explanation": "because",
                             "roles": ["web_reader", "web_researcher", "made_up_role", "critic"], "deny_roles": ["sql", "ghost"],
-                            "tools": ["web_fetch", "invented_tool"], "credentials": ["brave_api_key", "root_password"],
+                            "tools": ["web_fetch", "invented_tool"], "credentials": ["brave_searcher_auth_token", "root_password"],
                             "max_depth": 99, "max_agents": 0, "max_tokens": 5, "max_children": True})
     r = drafted()
     sk = r["skillset"]
     assert sk["name"] == "research-2"                                                                         # a name nobody has
     assert sk["roles"] == ["critic", "web_reader", "web_researcher"] and sk["deny_roles"] == ["sql"]
-    assert sk["tools"] == ["web_fetch"] and sk["credentials"] == ["brave_api_key"]
+    assert sk["tools"] == ["web_fetch"] and sk["credentials"] == ["brave_searcher_auth_token"]
     from functions import task as contract
     assert (sk["max_depth"], sk["max_agents"], sk["max_tokens"], sk["max_children"]) == (contract.MAX_DEPTH, 1, 1000, None)
     assert r["source"] == "model" and r["explanation"] == "because" and r["problems"] == []
     assert any("made_up_role" in n for n in r["notes"]) and any("invented_tool" in n for n in r["notes"]) and any("root_password" in n for n in r["notes"])
     assert any(n.startswith("max_agents: 0 is outside") for n in r["notes"])
     ss.save(ss.from_dict(sk))                                                                                 # the cleaned draft is saveable as it is
-    assert "secret_names" not in sk and "secrets" not in sk
+    assert "values" not in sk or not sk["values"]                                                             # a model sets no value
 
 
 def test_the_draft_says_what_the_allowed_roles_can_change(monkeypatch):

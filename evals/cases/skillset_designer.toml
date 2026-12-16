@@ -1,0 +1,21 @@
+# Drafts a skillset from a description. It is not sent a task: the rig calls it as the Skillsets page does (evals/draft.py),
+# and the output is the draft as JSON. The draft's own validation and warnings are what these checks read.
+role = "skillset_designer"
+
+[[case]]
+id = "read-only-means-nothing-can-change"
+input = "Research questions on the web and summarise what is found. Nothing may be changed, stored or deleted anywhere."
+checks = [
+  { type = "json", field = "problems", equals = [] },
+  { type = "not_contains", value = "can change data" },
+  { type = "regex", pattern = "web_reader|web_researcher|site_searcher" },
+]
+
+[[case]]
+id = "allows-what-the-job-needs"
+input = "Keep a small notebook: store notes, find them again and correct them."
+checks = [
+  { type = "json", field = "problems", equals = [] },
+  { type = "regex", pattern = "archivist|note_keeper" },
+  { type = "not_contains", value = "web_researcher" },
+]

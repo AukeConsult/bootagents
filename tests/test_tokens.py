@@ -69,7 +69,7 @@ def test_the_offline_stand_in_estimates_and_says_so(monkeypatch):
 def test_a_live_call_is_counted_from_the_apis_own_numbers(monkeypatch):
     usage = SimpleNamespace(input_tokens=10, output_tokens=5, cache_creation_input_tokens=None, cache_read_input_tokens=7)
     async def create(**kw): return SimpleNamespace(content=[SimpleNamespace(type="text", text="hi")], usage=usage)
-    async def client(): return SimpleNamespace(messages=SimpleNamespace(create=create))
+    async def client(key=""): return SimpleNamespace(messages=SimpleNamespace(create=create))
     monkeypatch.setattr(llm, "LIVE", True); monkeypatch.setattr(llm, "_client", client)
     turn = asyncio.run(llm.chat("critic", [{"role": "user", "content": "hello"}], []))
     assert turn.text == "hi" and turn.usage == Tokens(17, 5, 1, cache_read=7) and not turn.usage.estimated   # cache reads are billed input too
@@ -122,7 +122,7 @@ def test_a_failed_task_still_says_what_it_cost(tmp_path, monkeypatch):
     from functions.core.runnable import free_port
     from functions.serve import send_task
     from test_agent import wait_for_card
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False); monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False); monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
     port = free_port()
     proc = subprocess.Popen([sys.executable, "-c", proc_code, "lead", str(port)], stderr=subprocess.DEVNULL)
     try:

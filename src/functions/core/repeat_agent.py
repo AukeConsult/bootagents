@@ -16,7 +16,7 @@ start sub-agents, and each costs one agent of the budget. The sub-agent code (st
 results) is LoopAgent's."""
 import json, re
 import skills
-from functions import agents, tools
+from functions import agents, properties, tools
 from functions.core.agent import Done, Job
 from functions.core.loop_agent import LoopAgent
 from functions.task import MAX_DEPTH
@@ -34,6 +34,7 @@ def verdict(text: str) -> tuple[bool, str]:
 class RepeatAgent(LoopAgent):
     """Base class of every repeat agent (see the module docstring). Its skill gives `worker`, `check` and `max_rounds`."""
     about = agents.about("repeat")
+    declares = properties.Repeat                 # what it needs and accepts, with the defaults
 
     def worker_task(self, job: Job, worker: skills.Skill) -> str:
         if job.round == 1 or worker.kind == "plain":

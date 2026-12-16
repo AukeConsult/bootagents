@@ -1,0 +1,15 @@
+# A plain agent that echoes its input with its length. No model: must pass offline and live.
+role = "dummy"
+
+[[case]]
+id = "echoes-with-length"
+input = "hello there"
+checks = [
+  { type = "json", field = "echo", equals = "hello there" },
+  { type = "json", field = "length", equals = 11 },
+]
+
+[[case]]
+id = "counts-non-english-letters-once"
+input = "blåbær på brød"
+checks = [{ type = "json", field = "length", equals = 14 }]

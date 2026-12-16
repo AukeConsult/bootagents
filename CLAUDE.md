@@ -34,7 +34,7 @@ with one result. See README.md for the full description.
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
-  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) Setup at `/setup` (the credentials and parameters the roles declare, see the Parameters and the setup bullet) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -63,10 +63,14 @@ with one result. See README.md for the full description.
   resolves to, re-checked on each redirect: all agents listen unauthenticated on 127.0.0.1, so a web agent that could fetch
   loopback would let a page drive them; there is deliberately no switch for it), the `sites` list, robots.txt, size/time/rate
   limits, and `job.requests` against `max_requests`. Page text is untrusted: keep the `warning` on results and keep web agents
-  without any tool that writes. The search key is a credential (`brave_api_key`). `search: site` (role `site_searcher`) swaps those
+  without any tool that writes. The token of a site or API is the credential `auth_token`, **one per role**
+  (`params.PER_ROLE`: `@<role>_auth_token` unless a skillset role says `@other`; never a shared value of a skillset).
+  A role with `endpoint` (`check_endpoint`) reads that exact host only (`Fetcher(exact=True)`) and sends the token there and
+  nowhere else (`Authorization: Bearer`, or the header `auth_header` names, `check_header`); a role without one never sends a
+  token with a page read (site search aside). Keep it so. `search: site` (role `site_searcher`) swaps those
   tools for `web.make_site_tools` (`site_find_search`, `site_search`, `site_read`), bound per task by `WebAgent.tools_for` to the site named
   in the task text (`web.site_of`: the task is fixed at intake, a page cannot change it), with the fetcher limited to that domain; it finds a
-  GET search form without JavaScript and never submits a POST. Its optional bearer key (`site_bearer_token`) goes only to the exact host the
+  GET search form without JavaScript and never submits a POST. Its optional token (`auth_token`) goes only to the exact host the
   task names, over https, and only when the skill's `sites` lists that site by name (`credentials_of` declares it only then; a `*` role never
   sends it): keep it so, a `*` role plus a key would let any page-chosen site collect it. `tests/test_site_search.py` covers it. **`sql` and `web` roles run in their own
   executables**: their skill's `runnable` must be `bootagents.sql_worker:SQLWorker` / `bootagents.web_worker:WebWorker`
@@ -101,9 +105,32 @@ with one result. See README.md for the full description.
   `functions.agents.IMPLEMENTATIONS` (one entry per kind: class, what it extends, build, text; nothing imported there, so the
   monitor can list the sql/web classes without importing them), every agent puts it in its registry entry and the monitor shows it.
   `tests/test_agents_list.py` checks each entry against the class it names. A new agent type adds its entry and `about = agents.about(kind)`.
+- **Values, parameters and the setup** (`functions.env`, `refs`, `params`, `setup`; README "Values and properties",
+  "Parameters"): **`.env` is the only store of values** (`env.values()/value()/set_values()`; `BOOTAGENTS_ENV` names another
+  file). Only the program's own settings (`env.RESERVED`: `BOOTAGENTS_`, `A2A_`, `LLM_CORE_`) are put into `os.environ`;
+  nothing may refer to them. A property gets `@name` or a literal at a level, the highest wins: class default
+  (`properties.py`), skill file, the skillset's `values` (`params.use_layer`), a skillset role (`overlays`). A **secret**
+  property (`llm_key`, `connection`, `auth_token`, tool `credentials`, a parameter of type `secret`) takes only `@name`;
+  `functions.refs` is the guard (model key names are `llm_key...` and only `llm_key` refers to one; a plain property never
+  refers to a secret's name or one ending in `_key`/`_token`/`_secret`/`_password`). **Every new path that reads or saves
+  property values must go through `refs` and never echo a refused value.** A skill declares `param.<name>: <type>; ...` lines
+  (`Skill.params`; `params.TYPES`); every agent resolves its own role's at intake (`Agent.load_params` -> `job.params`,
+  `params.use` for the task; `self.param(job, name)`, `params.get` in a handler, `params.prompt_block()` in
+  `llm.system_prompt`), so values never travel in messages: keep it that way, a value or a slot's target must never come from
+  a task or a model. A required one missing refuses the task and `requirements.blocked_roles` drops the role from the planner.
+  **Slots**: every declared credential is a slot; `params.target` gives the `.env` name; `skills.own_credentials`/
+  `credentials_of` are slots, `skills.stored_credentials`/`credentials_needed` are `.env` names (what is loaded, granted,
+  checked against a skillset's `credentials` list); `vault.use_aliases` maps slot -> name for the task, so tools keep reading
+  their declared name. Don't cache anything built from a value or a credential on the agent instance. `llm.live(role)`/
+  `model(role)` follow the role's `llm_key`/`llm_model`; clients are cached per key hash. The page `/setup` (`webui/setup.js`,
+  `GET/POST /api/setup`, behind `local_only`) edits `.env`, all or nothing, never returns a secret and hides reserved names.
+  Tests: `tests/test_params.py`, `tests/test_setup.py`, `tests/test_skillset_values.py`, `tests/test_env.py`.
 - **Skillsets** (`functions.skillset`; README "Skillsets"): stored as JSON in `works/skillsets/<name>.json` (`dump_json`/`parse_json`/
   `to_document`; the older `<name>.md` is still read and replaced on the next save; `parse_any` reads either form, a document shown or
-  downloaded has `secret_names` and never a value: `dump_json(mask=True)`/`dump(mask=True)`, and `HIDDEN` is never read back as a value). Routes:
+  downloaded is the same as the stored one, since it holds `@name`s and no secret). Its `values` (shared property values) are
+  checked by `skillset.check_values`; only `value_names` travels, each agent reads the values from the file
+  (`skillset.task_values`, floor included) and fails the task if one it names is gone; an old file with `secrets` or `params`
+  is refused. A shared value never widens a role. Routes:
   `/api/skillsets/{name}/json|md` (`?download=1`), `/api/skillset-export`, `/api/skillset-preview`, `/api/skillset-import` (none saves; all behind
   `local_only`). `functions.skillset_draft` drafts one from a description with the role `skillset_designer` (spawnable no; offline stand-in
   when there is no model): the model only gets the catalog text and answers by calling `propose_skillset`, whose answer is cleaned
@@ -120,18 +147,29 @@ with one result. See README.md for the full description.
   the skillset does not allow. `BOOTAGENTS_SKILLSET` is a floor every agent combines with the task's (`skillset.combine`: both must
   allow; an unusable name fails closed). A new agent type that adds tools or starts agents must go through those checks. The
   Skillsets page and `/api/skillsets*`, `/api/skillset-options`, `/api/session/skillset` are the editor; names go through `clean_name`.
-- **Roles in a skillset** (`Skillset.embedded` / `embedded_names`; README "Roles in a skillset"): a skillset file may define roles
-  (`skills` in the JSON, `=== skill ===` blocks in the Markdown), each `{"fields", "instructions"}` checked by `skills.embedded_skills`
-  with the user-skill rules (`_check_user`: no code, no shadowing, at most `MAX_EMBEDDED` roles). **Definitions never travel**: the wire form
-  (`to_dict`/`to_wire`/`snapshot`) has `embedded_names` only, `from_dict(files=False)` refuses `skills` (a message cannot add a role),
-  and only a top-level agent reads them from the file (`skillset.embedded_defs(named)`, in `Agent.execute`, filtered to the names the
-  message carries; a missing one fails the task). They are held per task with `skills.use_embedded` (a ContextVar, like
-  `vault.use_task_secrets`; `skills.load()`/`get()` see them, and still return the cached built-in dict when there are none) and handed to
-  each sub-agent as a second stdin line, **only the roles it can need** (`skills.embedded_wire(role)` / `embedded_needed`: its own, a repeat role's
-  worker and checker, all for a loop role) (`Runnable.popen(embedded=)`, `--skills-stdin`, `skills.adopt` in `Runnable.main` before the agent
-  is built). A role the skillset defines is allowed by it (`allows_role`), `deny_roles` still refuses it. A new place that serialises a
-  skillset must not add `skills` to a message or a session. `web_researcher` no longer searches: no built-in role uses `brave_api_key`
-  (tests that need one use the `brave_role` fixture; a role per engine is on `TODO.md`).
+- **Properties and credentials** (`functions.properties`; `PROPERTIES.md`): one hierarchy of declarations that mirrors the agent
+  classes (`Agent` > `Plain`, `LLM` > `Loop` > `Repeat`, `SQL`, `Web`), each with `needs`, `accepts`, `one_of`, `drops` and
+  hardcoded defaults; a `Property` has a group (skill / setting / credential) and what a skillset role may do with it (describe /
+  narrow / point / fixed). It is the single source: `skills.parse` refuses any other key, `skills.overlay` only lets a skillset set
+  what is not fixed, `requirements.KINDS` and the forms are built from it, each agent class sets `declares` and
+  `Agent.check_properties` refuses a role that sets more. It imports nothing, so the main build can read all of it. A new property
+  or kind is declared there first, gets an overlay rule in `skills.overlay` when settable, then
+  `python -m skills --properties PROPERTIES.md` (a test fails while it is stale) and the tables in `tests/test_properties.py`.
+- **Roles in a skillset** (`Skillset.embedded` / `embedded_names`; README "Roles in a skillset"): **overlays** of standard roles
+  (`overlays` in the JSON, `=== overlay ===` blocks in the Markdown), each `{"name", "role", <properties>, "notes", "params"}`
+  checked by `skills.normalize_def` / `overlay` / `embedded_skills`. An overlay is a subset: it may narrow, point and describe,
+  never change kind, code or instructions, or add a tool or site; never an overlay of an overlay or of a root role. Keep it so.
+  **Definitions never travel**: the wire form (`to_dict`/`to_wire`/`snapshot`) has `embedded_names` only, `from_dict(files=False)`
+  refuses `overlays` (a message cannot add a role), and only a top-level agent reads them from the file
+  (`skillset.embedded_defs(named)`, in `Agent.execute`, filtered to the names the message carries; a missing one fails the task).
+  They are held per task with `skills.use_embedded` (a ContextVar; `skills.load()`/`get()` see
+  them, and still return the cached built-in dict when there are none) and handed to each sub-agent as a second stdin line, **only
+  the roles it can need** (`skills.embedded_wire(role)` / `embedded_needed`) (`Runnable.popen(embedded=)`, `--skills-stdin`,
+  `skills.adopt` in `Runnable.main` before the agent is built). A role the skillset defines is allowed by it (`allows_role`),
+  `deny_roles` still refuses it. A parameter value an overlay sets is that role's own (`Param.own`): a skillset's shared value
+  does not override it. A new place that serialises a skillset must not add `overlays` to a message or a session.
+  `web_researcher` no longer searches: no built-in role uses a search token (tests that need one use the `brave_role` fixture; a
+  role per engine is on `TODO.md`). Tests: `tests/test_properties.py`, `tests/test_embedded.py`, `tests/test_endpoint.py`.
 - **Minimum requirements per kind** (`functions.requirements`): `KINDS` is the table of what a skill of each kind must have (a test
   keeps it equal to `skills.KINDS`/`agents.IMPLEMENTATIONS`: a new agent type adds its entry). `static_problems(fields, instructions)`
   returns *all* problems (used by `skills.save_user`, and `check(skill)` by `_check_user`; every built-in skill must pass `check`);
@@ -164,39 +202,28 @@ with one result. See README.md for the full description.
   (`skills.catalog_markdown()`, written for an LLM to plan with; plain agents' input formats come from their handler's
   schema). After changing a skill file, a handler's schema or the limits in `functions.task`, run
   `python -m skills --write SKILLS.md`; a test fails while it is stale. Never edit it by hand.
-- **Credentials** (`functions.vault`; README "Credentials"): values live in the git-ignored `secrets.env`
-  (`BOOTAGENTS_SECRETS`), never in `.env`/`os.environ` (children inherit that) and never in a model query. A skill
-  (`credentials:`) or `@tool(..., credentials=[...])` declares names; `skills.credentials_needed(role, root)` is what an
-  agent holds (the root loop agent also holds every spawnable role's, so it can hand them down). `Runnable.main` loads
-  them (top-level: from the file; a child: from its stdin, when `Runnable.popen(credentials=...)` added `--secrets-stdin`),
-  `LoopAgent.start_round` passes each child `vault.grant(its role's names)`, a tool reads one with `vault.get` (only
-  inside `tools.run`'s `vault.scope`), and `vault.scrub` runs on tool results, errors, `Runnable.record`, `Agent.send`,
-  results, failures and questions. Do not log, return or print a value, put one in a task, or ask for one with `ask_user`
-  (the answer goes into the conversation). Never read or print `secrets.env`, or create one holding a user's real values;
-  `tests/conftest.py` points `BOOTAGENTS_SECRETS` at a missing file so tests never see it, and `tests/test_vault.py`
-  checks with a canary value that nothing leaks (model messages, logs, results, registry, command line). The `credential_check`
-  role and `handlers/credentials.py` are the diagnostic and the template. **Skillset secrets**: a skillset file may hold
-  `secret.<name>: <value>` lines (`Skillset.secrets`, `repr=False, compare=False`; `parse`/`dump` are the only code that reads or
-  writes one; `dump(mask=True)` for anything shown). They must never reach `to_dict`/`to_wire`/`snapshot`/`summary`, a message, the
-  session, the registry, a log or an API answer: only `secret_names` travels (and makes the skillset non-open so it is stamped on
-  tasks). A top-level agent (`Agent.task_secrets`, in `execute` at intake) reads them with `skillset.secrets_of(name)` from the file
-  (the name comes from a message: it goes through `clean_name`), keeps what its role declares and the task's rules allow, and holds
-  them for that task only in the vault's per-task view (`vault.use_task_secrets`, a ContextVar: `get/grant/scrub/held` read it
-  first, so concurrent tasks stay apart and `asyncio.to_thread` tools inherit it); a sub-agent never reads the file, it is handed
-  them by `grant` like any credential. Source order: skillset, secrets.env, environment (`vault.from_environment`, loaded at
-  start-up under the file). `monitor.save_skillset` takes `secrets: {name: value|null}` (blank keeps, null removes) and answers
-  with what changed, never a value; `skillset.credential_status` / `credential_info` feed the page (yes/no only). A new place that
-  serialises a skillset must not add `secrets`; `tests/test_skillset_secrets.py` checks with a canary.
+- **Credentials** (`functions.vault`; README "Credentials"): values are in the git-ignored `.env`, never in `os.environ`
+  (children inherit that) and never in a model query. A skill (`credentials:`) or `@tool(..., credentials=[...])` declares
+  names; `skills.credentials_needed(role, root)` is what an agent holds (the root loop agent also holds every spawnable
+  role's, so it can hand them down). `Runnable.main` and `Agent.task_secrets` load them (top-level: from `.env`, again each
+  intake; a child: from its stdin, when `Runnable.popen(credentials=...)` added `--secrets-stdin`), `LoopAgent.start_round`
+  passes each child `vault.grant(its role's names)`, a tool reads one with `vault.get` (only inside `tools.run`'s
+  `vault.scope`), and `vault.scrub` runs on tool results, errors, `Runnable.record`, `Agent.send`, results, failures and
+  questions. Do not log, return or print a value, put one in a task, or ask for one with `ask_user` (the answer goes into the
+  conversation). Never read or print the user's `.env` (or an old `secrets.env`), or create one holding their real values;
+  `tests/conftest.py` points `BOOTAGENTS_ENV` at a missing file so tests never see it (the `dotenv` fixture makes one), and
+  `tests/test_vault.py` checks with a canary value that nothing leaks (model messages, logs, results, registry, command
+  line). The `credential_check` role and `handlers/credentials.py` are the diagnostic and the template.
 - **Standalone exe** (README "Standalone exe"): `pyinstaller bootagents.spec --noconfirm` builds three folders side by side in `dist/`: `bootagents/` (everything else), `bootagents-web/` and `bootagents-sql/` (the web
   and sql roles; the web one will hold Playwright, which is very large, hence its own build). A `Runnable` with
   `executable = "bootagents-web"` is started by `Runnable.popen` (when frozen) from `<dist>/bootagents-web/bootagents-web.exe`
-  with `BOOTAGENTS_HOME` = the main folder so `.env`, `secrets.env` and `works/` stay there; a missing exe is a `RuntimeError`
+  with `BOOTAGENTS_HOME` = the main folder so `.env` and `works/` stay there; a missing exe is a `RuntimeError`
   naming it. Each is one-folder (on
   purpose: one-file would unpack per agent process and `terminate()` would only end the stub). `bootagents.__main__`
   (`bootagents <command>` or `-m <module>`; also the `bootagents` console script and `python -m bootagents`) is the exe's
   entry point and is not a runnable. It exists because a frozen exe has no `python -m`: `Runnable.popen` still builds
   `<sys.executable> -m <module> ...`, and in the exe that re-runs itself, which runs the module with `runpy` as `__main__`.
-  When frozen, `env.ROOT` is the exe's folder (`.env`, `secrets.env`, `works/`). A module that is only named by a string
+  When frozen, `env.ROOT` is the exe's folder (`.env`, `works/`). A module that is only named by a string
   (skill `runnable:`, `handlers/` auto-import) is invisible to PyInstaller, so the spec collects whole packages; a new
   top-level package or data file needs a line in `bootagents.spec`. `build/` and `dist/` are git-ignored.
   **Linux** (`packaging/linux/`, README "Standalone exe" > "Linux"): PyInstaller cannot cross-compile, so `build.ps1`/`build.sh` run the same spec in a
@@ -211,6 +238,8 @@ with one result. See README.md for the full description.
 - `tests/` holds the pytest suite.
 - `evals/` is the eval rig (`python -m evals`, run by hand with the real model; dev tooling, nothing in `src/` imports it):
   one `evals/cases/<role>.toml` per role, check types in `evals/checks.py`, each run a sandbox with the role's real process.
+  A new built-in role needs a case file (`tests/test_eval_cases.py` fails without one); `skillset_designer` is driven by
+  `evals/draft.py` because the page calls it instead of sending a task.
   A model judge (`evals/judge.py`, default `claude-opus-5-5`; test rubrics with `--check-judge`) and approved results in
   `evals/baselines/` (`--approve`, the user's call). `functions.trace` writes model turns and tool calls when
   `BOOTAGENTS_TRACE` names a folder (the rig sets it): a new agent type that calls a model or runs a tool must call it, and
@@ -235,8 +264,8 @@ the one test you need to understand a failure you are looking at. When asked, sa
 ## Conventions and gotchas
 
 - Runnables launch each other via `Runnable.popen` (`python -m`), never by file path, so they work from any directory.
-- `llm.py` uses Claude when `ANTHROPIC_API_KEY` is set, otherwise an offline stand-in. Default model is
-  `claude-sonnet-5-5` (override with `ANTHROPIC_MODEL`). Keep the offline path working; the tests rely on it.
+- `llm.py` uses Claude when the role's `llm_key` (default `@llm_key`) has a value, otherwise an offline stand-in. Default
+  model is `claude-sonnet-5-5` (`llm_model`, default `@llm_model`). Keep the offline path working; the tests rely on it.
 - Do not force `tool_choice` to `{"type": "tool"}`: current models reject it with a 400. Use `auto` and say so in the
   system prompt.
 - Offline stand-in rules (see `llm.py` docstring): the lead splits on "and"/commas/`;`; any other agent offered the spawn
@@ -256,12 +285,11 @@ the one test you need to understand a failure you are looking at. When asked, sa
 - The agent registry lives in the temp dir (`%TEMP%\bootagents-registry`, override with `A2A_REGISTRY`). On Windows,
   `terminate()` skips cleanup hooks, so stale entries can remain; whoever reads the registry drops entries whose pid is gone,
   and the monitor also removes ones that stay silent for `GRACE` seconds.
-- Credentials for agents go in `secrets.env` (git-ignored, template `secrets.env.example`), see the Credentials bullet above.
+- Values and credentials go in `.env` (git-ignored, template `.env.example`), see the Values and Credentials bullets above.
   The user's API key is in `apikeys.txt` (git-ignored). Never print it, commit it, or write it to another file; pass it
-  to a process through the environment only. Settings (key, `ANTHROPIC_MODEL`, ...) can also come from a git-ignored
-  `.env`, loaded by `functions.env.load()` from `functions/__init__.py` (so before `llm`/`registry` read the
-  environment); real environment variables win, values are never printed, `.env.example` is the template, and I must not
-  create a `.env` containing the user's key. `tests/conftest.py` sets `BOOTAGENTS_NO_ENV_FILE=1` so the suite stays
+  to a process through the environment only. `.env` is loaded by `functions.env.load()` from `functions/__init__.py` (only
+  the `BOOTAGENTS_`/`A2A_` lines reach the environment; real environment variables win), values are never printed, and I must
+  not create a `.env` containing the user's key. `tests/conftest.py` sets `BOOTAGENTS_NO_ENV_FILE=1` so the suite stays
   offline whatever `.env` holds; a new test that needs the file must clear that variable (see `tests/test_env.py`).
 - Dependencies are declared in `pyproject.toml` (there is no requirements.txt). The a2a-sdk must be 1.x.
 - Shell is PowerShell on Windows. **Ports are never picked for an agent** (no port table, no authority): `Runnable.listen()` binds

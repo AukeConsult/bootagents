@@ -1,0 +1,29 @@
+# An llm role without tools: compares options and recommends one.
+role = "analyst"
+
+[[case]]
+id = "recommends-and-says-why"
+input = """Compare two ways to store the settings of a small desktop app used by one person: a JSON file or a SQLite database.
+The goal is that the user can read and edit the settings by hand. There are about 20 settings and only the app writes them
+while it runs."""
+checks = [
+  { type = "contains", value = "JSON" },
+  { type = "contains", value = "SQLite" },
+  { type = "not_asked" },
+  { type = "judge", rubric = "It names what it compared the two on and ends with one clear recommendation, the JSON file, giving editing by hand as a reason." },
+]
+judge_good = [
+  "Criteria: editing by hand and simplicity. A JSON file is readable text; SQLite needs a tool to edit but handles many writers. Recommendation: the JSON file, because the user can edit it in any editor.",
+]
+judge_bad = [
+  "Both work. JSON is readable and SQLite is robust, so it depends on what you value most.",
+  "Criteria: robustness. Recommendation: SQLite, because it never corrupts the settings.",
+]
+
+[[case]]
+id = "asks-when-the-options-are-unknown"
+input = "Which of the two offers should we take?"
+expect = "question"
+checks = [{ type = "judge", rubric = "It asks what the two offers are, or what matters for choosing between them." }]
+judge_good = ["What are the two offers, and what matters most to you: price, time or something else?"]
+judge_bad = ["When do you need an answer by?"]

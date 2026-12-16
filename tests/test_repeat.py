@@ -54,8 +54,8 @@ def catalog(monkeypatch):
         role("r_plain", "kind: repeat\nworker: w_plain\ncheck: c_plain\nmax_rounds: 3\n"),
         role("r_two", "kind: repeat\nworker: w_llm\ncheck: c_llm\nmax_rounds: 2\n"),
     )}
-    real = skills.load
-    monkeypatch.setattr(skills, "load", lambda: {**real(), **extra})
+    real = skills.raw_catalog
+    monkeypatch.setattr(skills, "raw_catalog", lambda: {**real(), **extra})
 
 
 class FakeRepeat(RepeatAgent):
@@ -206,10 +206,10 @@ def test_the_catalog_rejects_a_repeat_role_whose_worker_or_checker_is_missing_or
 def test_a_repeat_role_holds_the_credentials_of_its_worker_and_checker(catalog, monkeypatch):
     extra = {"w_cred": role("w_cred", "kind: llm\ncredentials: github_token\n"),
              "r_cred": role("r_cred", "kind: repeat\nworker: w_cred\ncheck: c_llm\n")}
-    before = skills.load
-    monkeypatch.setattr(skills, "load", lambda: {**before(), **extra})
-    assert skills.credentials_of(skills.get("r_cred")) == ("github_token",)
-    assert skills.credentials_needed("r_cred") == ("github_token",)
+    before = skills.raw_catalog
+    monkeypatch.setattr(skills, "raw_catalog", lambda: {**before(), **extra})
+    assert skills.credentials_of(skills.get("r_cred")) == ("github_token", "llm_key")
+    assert skills.credentials_needed("r_cred") == ("github_token", "llm_key")
 
 
 def test_the_worker_factory_builds_a_repeat_agent_for_a_repeat_role():

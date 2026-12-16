@@ -1,0 +1,27 @@
+# A plain agent that changes one note. No model.
+role = "note_editor"
+
+[[case]]
+id = "changes-only-the-named-note"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Call the plumber on Tuesday'), ('Buy bread')",
+]
+input = '{"id": 1, "text": "Call the plumber on Friday"}'
+checks = [
+  { type = "json", field = "text", equals = "Call the plumber on Friday" },
+  { type = "db", query = "SELECT text FROM notes ORDER BY id", equals = [["Call the plumber on Friday"], ["Buy bread"]] },
+]
+
+[[case]]
+id = "fails-for-an-unknown-id"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Buy bread')",
+]
+input = '{"id": 99, "text": "x"}'
+expect = "failed"
+checks = [
+  { type = "contains", value = "no note with id 99" },
+  { type = "db", query = "SELECT id, text FROM notes", equals = [[1, "Buy bread"]] },
+]

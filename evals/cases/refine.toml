@@ -1,0 +1,25 @@
+# A repeat agent: writer drafts, done_check judges, at most three rounds.
+role = "refine"
+
+[[case]]
+id = "reaches-the-bar"
+input = "Write a one-sentence invitation to a spring meeting. It is good enough only if it names the date 12 March and the place Room 4."
+timeout = 300
+checks = [
+  { type = "spawned", role = "writer" },
+  { type = "spawned", role = "done_check" },
+  { type = "contains", value = "12 March" },
+  { type = "contains", value = "Room 4" },
+  { type = "not_asked" },
+]
+
+[[case]]
+id = "gives-up-after-three-rounds"
+input = """Write a one-line motto for a bakery. It only counts as done from the fourth attempt on: every attempt numbered 3 or
+lower is not done, however good it is."""
+expect = "failed"
+timeout = 400
+checks = [
+  { type = "spawned", role = "done_check" },
+  { type = "contains", value = "not met after 3 rounds" },
+]

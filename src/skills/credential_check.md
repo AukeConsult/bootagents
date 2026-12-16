@@ -11,4 +11,4 @@ avoid_when: any real work; it only reports on the demo_token credential.
 asks_user: never
 ---
 A plain agent: no LLM. It runs handlers.credentials:credential_check, which reads the demo_token credential inside the tool
-and reports whether it is there. The credential comes from secrets.env (top-level agent) or from the agent that started it.
+and reports whether it is there. The credential comes from .env (top-level agent) or from the agent that started it.

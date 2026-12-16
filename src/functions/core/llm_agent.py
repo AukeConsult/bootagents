@@ -1,7 +1,7 @@
 """Type 2, LLMAgent: an LLM conversation that can call tools."""
 import json
 import skills
-from functions import agents, history, llm, tools, trace, vault
+from functions import agents, history, llm, properties, tools, trace, vault
 from functions.core.agent import Agent, Done, Job, Pause, Result
 
 
@@ -10,6 +10,7 @@ class LLMAgent(Agent):
     them and feeds the results back, until the model answers. max_steps caps the number of model turns. Subclasses can
     offer more tools by overriding extra_tools (LoopAgent adds spawn_subagents) and handle them in run_call."""
     about = agents.about("llm")
+    declares = properties.LLM                 # what it needs and accepts, with the defaults
     max_steps = 6
     can_ask = True                    # False for an agent that has no one to ask (it is not offered the ask_user tool)
 
@@ -19,6 +20,8 @@ class LLMAgent(Agent):
     def tool_specs(self, job: Job) -> list[dict]:
         specs = [llm.ASK_TOOL] if self.can_ask and job.asks < 2 else []
         specs = specs + tools.specs(skills.get(self.role).tools) + self.extra_tools(job)
+        if (keep := skills.get(self.role).keep_tools) is not None:           # a skillset's role that keeps only some tools
+            specs = [s for s in specs if s["name"] in (llm.ASK, llm.SPAWN) or s["name"] in keep]
         rules = job.task.skillset
         return specs if rules is None else [s for s in specs if s["name"] in (llm.ASK, llm.SPAWN) or rules.allows_tool(s["name"])]
 
@@ -26,6 +29,9 @@ class LLMAgent(Agent):
         """A tool the skillset does not allow is not run, even if the model names it (asking the human and delegating are
         not tools: delegating is governed by the roles). The refusal goes back to the model as the tool's result."""
         rules = job.task.skillset
+        keep = skills.get(self.role).keep_tools
+        if keep is not None and call.name not in (llm.ASK, llm.SPAWN, *keep):
+            return Result(f"tool '{call.name}' is not one of this role's tools", error=True)
         if rules is not None and call.name not in (llm.ASK, llm.SPAWN) and not rules.allows_tool(call.name):
             return Result(f"tool '{call.name}' is not allowed by the skillset {rules.name!r}", error=True)
 

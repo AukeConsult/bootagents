@@ -33,7 +33,7 @@ class Demo(Runnable):
         try:
             page, lead = await asyncio.gather(*[ports.wait_announced(n, p) for n, p in zip(notes, procs)])   # the real ports
             await wait_for_http(f"http://127.0.0.1:{lead}/.well-known/agent-card.json", procs[1])
-            print(f"mode: {'LIVE Claude' if llm.LIVE else 'OFFLINE stand-in'} | monitor: http://127.0.0.1:{page}\nrequest: {self.request}\n", flush=True)
+            print(f"mode: {'LIVE Claude' if llm.configured() else 'OFFLINE stand-in'} | monitor: http://127.0.0.1:{page}\nrequest: {self.request}\n", flush=True)
             r = await send_task(f"http://127.0.0.1:{lead}", self.request, on_status=lambda st, t: t and log(t),
                                 ask=ask_human)
             if r["state"] == TaskState.TASK_STATE_COMPLETED:

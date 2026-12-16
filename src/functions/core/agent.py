@@ -27,9 +27,8 @@ base classes of their own, each in its own module, and differ only in how they R
 The process basics (context flags, log buffer, starting and stopping child processes, the parent watch) come from
 Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill names (`runnable:`).
 
-Credentials (functions.vault): an agent holds the ones its skill, handler and tools declare, taken from secrets.env if it
-is top-level or handed down by its parent; a top-level agent also takes, for one task, the secrets stored in that task's skillset
-(`task_secrets`). They are used only inside tool code. Everything an agent sends out (log lines,
+Credentials (functions.vault): an agent holds the ones its skill, handler and tools declare and the key of its model, taken
+from .env if it is top-level (again for each task, `task_secrets`) or handed down by its parent. They are used only in code. Everything an agent sends out (log lines,
 the result, a failure, a question) is scrubbed of the values it holds."""
 import asyncio, sys, traceback
 from pathlib import Path
@@ -40,7 +39,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
 from a2a.types import TaskState
 import skills
-from functions import llm, requirements, skillset, trace, vault
+from functions import llm, params, properties, requirements, skillset, trace, vault
 from functions import tokens
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
@@ -76,6 +75,9 @@ class Job:
         self.task = task
         self.secrets = {}                      # the credentials this task took from its skillset (held per task, see Agent.execute)
         self.roles = ()                        # the roles its skillset defines (definitions read from the skillset's file at intake)
+        self.params = {}                       # the values of the parameters the role declares, taken at intake (Agent.load_params)
+        self.layer, self.slots = {}, {}        # the skillset's setup for this task, and which stored credential each slot means
+        self.sql_tools = None                  # the tools over this task's database (sql agents, built on first use)
         self.asking = None                     # ("self", None) or ("child", role): whose answer we are waiting for
         self.pending_answer = None             # the human's answer to this agent's own question, until it is used
         # the LLM conversation (llm and loop agents)
@@ -102,6 +104,7 @@ class Job:
 
 class Agent(Runnable, AgentExecutor):
     about: str = ""                             # what this type of agent is, in a few sentences (functions.agents.IMPLEMENTATIONS)
+    declares = properties.Agent                 # what a role of this type needs and accepts (functions.properties)
     default_role: str | None = None            # subclasses may let the role and port be omitted on the command line
     default_port: int | None = None
 
@@ -137,13 +140,21 @@ class Agent(Runnable, AgentExecutor):
         """What stops or limits this agent here (functions.requirements.runtime_problems), worked out once the credentials it
         holds are known, i.e. at its first use."""
         if not hasattr(self, "_problems"):
-            self._problems = requirements.runtime_problems(skills.get(self.role))
+            token = vault.use_task_secrets({} if self.parent_port else vault.gather(self.credential_names()))
+            try: self._problems = requirements.runtime_problems(skills.get(self.role))
+            finally: vault.reset_task_secrets(token)
         return self._problems
+
+    def check_properties(self) -> None:
+        """Refuse a role that sets a property this class does not declare (functions.properties): it would be silently ignored."""
+        supports = tuple(p.name for p in properties.declared(self.declares))
+        if self.declares.kind and (extra := properties.undeclared(skills.get(self.role), supports)):
+            raise RuntimeError(f"the {self.role} agent is a {type(self).__name__}, which does not support: {', '.join(extra)}")
 
     def check_ready(self) -> None:
         """Refuse a task while the role's own requirements are not met (a sql role without its connection, a handler that does not
         import, ...): the failure says what is missing, so it can be fixed, instead of a task failing somewhere in the middle."""
-        errors = requirements.errors_of(self.problems)
+        errors = requirements.errors_of(requirements.runtime_problems(skills.get(self.role)))    # now: .env may have changed
         if errors:
             raise RuntimeError(f"the {self.role} agent is not ready: " + "; ".join(errors))
 
@@ -154,21 +165,31 @@ class Agent(Runnable, AgentExecutor):
         sock = self.listen()                                                      # the port: wanted, or any the OS gives
         serve(self.role, s.description, self.port, self, "work", s.description, sock=sock,
               meta=dict(role=self.role, kind=s.kind, about=self.about, depth=self.depth, parent_port=self.parent_port,
-                        live=llm.LIVE, model=llm.MODEL if llm.LIVE else None,   # the monitor page shows the mode
+                        live=llm.live(self.role), model=llm.model(self.role) if llm.live(self.role) else None,   # for the monitor page
                         credentials=vault.held(),                               # and the names (never values) held
                         ready=not requirements.errors_of(self.problems),        # whether it can do its job here, and what is wrong
                         problems=[f"{p.level}: {p.text}" for p in self.problems]))
 
-    def task_secrets(self, named, rules) -> dict[str, str]:
-        """The secrets a task takes from the skillset it runs under (`named`: the one the message carries, which has the names
-        only). Only a top-level agent reads them, from the skillset file, as it reads secrets.env: a sub-agent is handed its own
-        by its parent, so it never gets more than its parent holds. Only what this agent's role declares, and what the rules in
-        force (`rules`: the task's skillset and the stack's) allow."""
-        if self.parent_port or named is None or not named.secret_names:
+    def task_secrets(self) -> dict[str, str]:
+        """The credentials a task runs with, read from .env now: only a top-level agent reads them (a sub-agent is handed its own
+        by its parent, so it never gets more than its parent holds)."""
+        if self.parent_port:
             return {}
-        wanted = set(self.credential_names())
-        return {n: v for n, v in skillset.secrets_of(named.name).items()
-                if n in wanted and (rules is None or rules.allows_credential(n))}
+        vault.forget_removed()
+        return vault.gather(set(self.credential_names()))
+
+    def load_params(self) -> dict:
+        """The values of the parameters this agent's role declares, for one task: the skillset's, else the default. Refuses the
+        task if a required one is missing or a value does not fit (functions.params)."""
+        skill = skills.get(self.role)
+        values, problems = params.resolve(skill.params, skill.name)
+        if problems:
+            raise RuntimeError(f"the {self.role} agent is not ready: " + "; ".join(problems))
+        return values
+
+    def param(self, job: Job, name: str, default=None):
+        """The value of one of the role's parameters in this task."""
+        return job.params.get(name, default)
 
     def admit(self, rules) -> None:
         """Refuse a task whose skillset does not allow this agent's role. Roles that never run as sub-agents (lead, context)
@@ -196,7 +217,7 @@ class Agent(Runnable, AgentExecutor):
     async def execute(self, context, event_queue):
         tid = context.task_id
         up = TaskUpdater(event_queue, tid, context.context_id)
-        held = own = None                                                # the task's own credentials and roles in this context, undone at the end
+        held = own = given = layer = slots = None                        # the task's own credentials, roles, parameters and setup in this context, undone at the end
         try:
             job = self.jobs.get(tid)
             if job is None:                                              # 1. INTAKE: a new task
@@ -206,9 +227,17 @@ class Agent(Runnable, AgentExecutor):
                 own = skills.use_embedded(roles) if roles else None      # (a sub-agent was handed them by its parent at start-up)
                 rules = skillset.combine(named, skillset.floor())        # the task's, and this stack's: both apply
                 self.admit(rules)
-                self.check_ready()
-                secrets = self.task_secrets(named, rules)
+                store = skillset.task_values(rules)                      # the task's, with the floor's over them
+                layer = params.use_layer(store)                          # the skillset's values, over the roles' own
+                secrets = self.task_secrets()
                 held = vault.use_task_secrets(secrets)                   # from here on they are held, scrubbed and handed down
+                skill = skills.get(self.role)
+                targets = {slot: params.target(skill, slot) for slot in skills.credentials_of(skill)}
+                slots = vault.use_aliases(targets)                       # the role's code reads slots
+                self.check_properties()
+                self.check_ready()
+                values = self.load_params()
+                given = params.use(values)
                 if skills.get(self.role).kind in ("loop", "repeat"):          # an agent that starts agents does not offer or start the
                     rules = skillset.combine(rules, requirements.not_ready_rules(rules))      # roles that cannot work here
                 task = Task(tid, context.get_user_input(), self.role, self.depth,
@@ -217,13 +246,15 @@ class Agent(Runnable, AgentExecutor):
                             service_of(context.message) or service_id(),          # the caller's, else this stack's
                             rules)
                 job = self.jobs[tid] = Job(task)
-                job.secrets, job.roles = secrets, roles
+                job.secrets, job.roles, job.params, job.layer, job.slots = secrets, roles, values, store, targets
                 trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
                 await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
+                if values: await self.say(up, "parameters: " + ", ".join(f"{n}={str(v)[:40]}" for n, v in values.items()))
             else:                                                        # resumed: the human answered
                 held = vault.use_task_secrets(job.secrets)
                 own = skills.use_embedded(job.roles) if job.roles else None
+                given, layer, slots = params.use(job.params), params.use_layer(job.layer), vault.use_aliases(job.slots)
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
@@ -242,6 +273,9 @@ class Agent(Runnable, AgentExecutor):
         finally:
             if held is not None: vault.reset_task_secrets(held)
             if own is not None: skills.reset_embedded(own)
+            if given is not None: params.reset(given)
+            if layer is not None: params.reset_layer(layer)
+            if slots is not None: vault.reset_aliases(slots)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None

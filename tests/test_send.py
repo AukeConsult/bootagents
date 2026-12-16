@@ -48,7 +48,7 @@ def test_bad_arguments_are_refused(argv, monkeypatch):
 @contextlib.contextmanager
 def agent(runnable, role, tmp_path, monkeypatch):
     """A real agent process (offline stand-in), up and answering; yields its port."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     port = free_port()
     proc = runnable.popen(role, port)

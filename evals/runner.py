@@ -1,8 +1,8 @@
 """Runs one case: a fresh sandbox folder, the role's real agent process, one task, then the checks.
 
-Isolation: every run has its own work area, databases, agent registry and credentials file, so it neither sees nor changes
-the project's data or a stack that is running. Only the settings of the model (the key, ANTHROPIC_MODEL, ...) come from your
-terminal or .env."""
+Isolation: every run has its own work area, databases, agent registry and .env, so it neither sees nor changes the project's
+data or a stack that is running. Only the settings of the model (llm_key, llm_model) come from the project's .env: the agents
+read them there (BOOTAGENTS_MODEL_ENV), so a key is never copied into a sandbox."""
 import asyncio
 import json
 import os
@@ -21,10 +21,14 @@ from a2a.types import TaskState
 import skills
 from evals import checks
 from evals.loader import Case
-from functions import ports
+from functions import env as values_file, ports
 from functions.core.runnable import wait_for_http
 from functions.env import works_dir
 from functions.serve import send_task
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DRIVERS = {"skillset_designer": "evals.draft"}          # roles that are not sent a task: the module that calls them instead
 
 
 class _Question(Exception):
@@ -50,17 +54,18 @@ def model_calls(logs: list) -> tuple:
 def child_env(box: Path, offline: bool, secrets: "Path | None") -> dict:
     """The environment of the agent processes of one run (their sub-agents inherit it)."""
     env = dict(os.environ)
-    for name in ("BOOTAGENTS_SKILLSET", "BOOTAGENTS_SERVICE_ID", "BOOTAGENTS_ENV"):
+    model = values_file.find()                       # the project's .env, looked for before it is replaced below
+    for name in ("BOOTAGENTS_SKILLSET", "BOOTAGENTS_SERVICE_ID", "BOOTAGENTS_ENV", values_file.MODEL_VAR):
         env.pop(name, None)
-    env.update(BOOTAGENTS_NO_ENV_FILE="1",          # everything from .env that should reach them is already in `env`
+    env.update(BOOTAGENTS_NO_ENV_FILE="1",          # the program's own settings from .env are already in `env`
                BOOTAGENTS_WORKS=str(box / "works"),
                BOOTAGENTS_DB=str(box / "notes.db"),
                A2A_REGISTRY=str(box / "registry"),
-               BOOTAGENTS_SECRETS=str(secrets or box / "no-secrets.env"),
+               BOOTAGENTS_ENV=str(secrets or box / ".env"),
                BOOTAGENTS_TRACE=str(box / "trace"),
                PYTHONUTF8="1")
-    if offline:
-        env.pop("ANTHROPIC_API_KEY", None)
+    if not offline and model is not None:
+        env[values_file.MODEL_VAR] = str(model)
     return env
 
 
@@ -101,6 +106,35 @@ def kill_tree(proc) -> None:
     proc.wait(timeout=10)
 
 
+def secrets_file(case: Case, box: Path, given: "Path | None") -> "Path | None":
+    """The .env of a run: the case's own made-up values if it names any, else the one given to the rig."""
+    if case.secrets is None:
+        return given
+    path = box / ".env"
+    path.write_text("".join(f"{name}={value}\n" for name, value in case.secrets), encoding="utf-8")
+    return path
+
+
+async def drive(module: str, case: Case, box: Path, offline: bool, secrets: "Path | None", run: checks.Run) -> None:
+    """A run of a role that has a driver (see DRIVERS) instead of an agent process that is sent a task."""
+    with open(box / "agent.log", "wb") as log:
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", module, cwd=str(ROOT), env=child_env(box, offline, secrets),
+                                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(case.input.encode("utf-8")), case.timeout)
+        except (TimeoutError, asyncio.TimeoutError):
+            proc.kill()
+            await proc.wait()
+            run.state, run.output, run.seconds = "timeout", f"no result within {case.timeout:.0f} s", case.timeout
+            return
+    if proc.returncode:
+        run.output = f"{module} ended with exit code {proc.returncode}, see agent.log"
+        return
+    r = json.loads(out.decode("utf-8").strip().splitlines()[-1])
+    run.state, run.output, run.tokens = r["state"], r["output"], r["tokens"]
+    run.model_seconds, run.seconds = r["model_seconds"], r["seconds"]
+
+
 async def run_case(role: str, case: Case, box: Path, offline: bool = False, secrets: "Path | None" = None) -> checks.Run:
     """One run. It never raises for something the agent did: a failure, a timeout or an agent that does not start is a
     state of the run."""
@@ -116,6 +150,11 @@ async def run_case(role: str, case: Case, box: Path, offline: bool = False, secr
     proc = None
     try:
         run.database = prepare(role, case, box)
+        secrets = secrets_file(case, box, secrets)
+        if role in DRIVERS:
+            await drive(DRIVERS[role], case, box, offline, secrets, run)
+            run.trace = read_trace(box / "trace")
+            return run
         skill, note = skills.get(role), ports.new_announce()
         with open(box / "agent.log", "wb") as log:              # what the agent processes print, tracebacks included
             proc = subprocess.Popen([sys.executable, "-m", skill.runnable.partition(":")[0], role, "0", "--announce", note],

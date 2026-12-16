@@ -1,7 +1,7 @@
 // The Roles page: every agent role of the skill catalog (src/skills/*.md, and the files of the user) with what it takes, returns, may use and does.
 // The definitions are files, so they are fetched once; the filter and the kind select only hide and show the cards.
 import {$, h} from './dom.js';
-import {getSkills} from './api.js';
+import {getSkills, getSkillsets} from './api.js';
 
 const cards = [];            // {el, kind, text} per role, in catalog order
 
@@ -28,13 +28,18 @@ function rows(s) {
   }
   if (s.kind === 'sql') {
     add('Database', s.connection
-      ? ['the connection string held as the credential ', h('code', {}, s.connection), h('small', {}, ' (SQLite; the value is never shown)')]
+      ? ['the connection string in .env as ', h('code', {}, `@${s.connection}`), h('small', {}, ' (SQLite; the value is never shown)')]
       : [h('code', {}, s.database), ' (SQLite)']);
     add('Table(s)', (s.table || []).length ? s.table.join(', ') : 'any table of the database');
     add('SQL tools', (s.sql_tools || []).length && list(s.sql_tools.map(n => [h('code', {}, n)])));
   }
   add('Tools', s.tools.length && list(s.tools.map(t => [h('code', {}, t.name), ' ' + t.description])));
   add('Credentials', s.credentials.length && [s.credentials.join(', '), h('small', {}, ' (names only; never in a task or a model query)')]);
+  add('Values', s.values.length && h('table', {class: 'roledef'}, h('tr', {}, h('th', {}, 'Property'), h('th', {}, 'Value'), h('th', {}, 'Set by')),
+    ...s.values.map(v => h('tr', {}, h('td', {}, h('code', {}, v.name)),
+      h('td', {}, v.value || '(not set)', v.ref && v.ref !== v.value && h('small', {}, ` from ${v.ref}`),
+        v.secret && h('small', {class: v.set ? '' : 'e'}, v.set ? ' · in .env' : ' · not in .env')),
+      h('td', {}, v.level)))));
   return r;
 }
 
@@ -59,18 +64,30 @@ function applyFilter() {
   $('skcount').textContent = `${shown} of ${cards.length} roles`;
 }
 
-export async function loadRoles() {
+// The roles with their values as they are under the chosen skillset ('' : no skillset).
+async function show(under) {
   let skills;
-  try { skills = await getSkills(); } catch (err) { $('skcount').textContent = 'could not load the roles'; throw err; }
+  try { skills = await getSkills(under); } catch (err) { $('skcount').textContent = 'could not load the roles'; throw err; }
+  cards.length = 0;
   for (const s of skills) {
     const text = [s.name, s.description, s.use_when, s.avoid_when, s.kind, ...s.tools.map(t => t.name)].join(' ').toLowerCase();
     cards.push({el: skillCard(s), kind: s.kind, text});
   }
   $('skills').replaceChildren(...cards.map(c => c.el));
-  const kinds = [...new Set(skills.map(s => s.kind))];
+  const kinds = [...new Set(skills.map(s => s.kind))], kept = $('skkind').value;
   $('skkind').replaceChildren(h('option', {value: ''}, 'all kinds'), ...kinds.map(k => h('option', {value: k}, `${k} (${skills.filter(s => s.kind === k).length})`)));
+  if (kinds.includes(kept)) $('skkind').value = kept;
+  applyFilter();
+}
+
+export async function loadRoles() {
+  const list = await getSkillsets().catch(() => []);
+  $('skunder').replaceChildren(h('option', {value: ''}, 'values: no skillset'),
+    ...list.filter(s => !s.builtin && !s.error).map(s => h('option', {value: s.name}, `values: ${s.name}`)));
+  await show('');
   const kind = new URLSearchParams(location.search).get('kind');           // a link from the Workers page: /roles?kind=plain shows that kind
-  if (kinds.includes(kind)) $('skkind').value = kind;
+  if ([...$('skkind').options].some(o => o.value === kind)) $('skkind').value = kind;
   $('skfilter').oninput = $('skkind').onchange = applyFilter;
+  $('skunder').onchange = () => show($('skunder').value);
   applyFilter();
 }

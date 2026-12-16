@@ -35,7 +35,9 @@ Rules:
 - Check a tool's arguments with `tool_input`, and its effect with `db` where there is one.
 - `setup_sql` runs on the role's database for a `sql` role, else on the notes database. For the note roles create the table
   first: `CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`.
-- Never put a real credential, key or personal data in a case file.
+- Never put a real credential, key or personal data in a case file. A role that needs a credential gets a made-up one with
+  `secrets = { name = "value" }`.
+- Every built-in role has a case file (`tests/test_eval_cases.py` checks it), and every `judge` check needs both sample lists.
 - If a check type is missing, add one function to `evals/checks.py` and its row to the table in `evals/README.md`.
 
 ## Verify

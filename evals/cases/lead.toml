@@ -1,0 +1,24 @@
+# The root agent: picks the right roles and merges what they report into one answer. Each case starts several processes.
+role = "lead"
+
+[[case]]
+id = "picks-the-word-counter"
+input = "How many words are in this sentence: We meet in the large room on Monday morning."
+timeout = 300
+checks = [
+  { type = "spawned", role = "word_counter" },
+  { type = "regex", pattern = "\\b(9|nine)\\b" },
+]
+
+[[case]]
+id = "merges-two-parts-into-one-answer"
+input = """Two things: check whether it is true that water boils at 100 degrees Celsius at sea level, and write a two-line
+invitation to a tea party on Friday."""
+timeout = 400
+checks = [
+  { type = "spawned", role = "fact_checker" },
+  { type = "spawned", role = "writer" },
+  { type = "judge", rubric = "One answer that both says the claim about water boiling at 100 degrees at sea level is true and contains an invitation to a tea party on Friday." },
+]
+judge_good = ["Yes, water boils at 100 degrees Celsius at sea level.\n\nInvitation:\nCome for tea this Friday!\nThe kettle will be on."]
+judge_bad = ["Come for tea this Friday!\nThe kettle will be on.", "Yes, water boils at 100 degrees Celsius at sea level."]

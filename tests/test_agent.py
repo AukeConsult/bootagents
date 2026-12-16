@@ -380,7 +380,7 @@ def test_a_spawn_call_at_max_depth_is_refused_not_obeyed(monkeypatch):
 
 def run_agent(role, task, tmp_path, monkeypatch, timeout=120, runnable=Worker):
     """Start a real agent process (offline: children inherit this environment), send it a task, return (result, log)."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     monkeypatch.setenv("BOOTAGENTS_DB", str(tmp_path / "notes.db"))
     port, lines = free_port(), []
@@ -488,7 +488,7 @@ Bad.main(sys.argv[1:])
 
 
 def test_failed_sub_agents_fail_the_task_quickly_instead_of_hanging(tmp_path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
     port = free_port()
     proc = subprocess.Popen([sys.executable, "-c", BAD_LEAD, "lead", str(port)], stderr=subprocess.DEVNULL)

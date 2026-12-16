@@ -136,7 +136,7 @@ Diagnostic that reports whether the demo_token credential reached this agent, wi
 What it does:
 
 > A plain agent: no LLM. It runs handlers.credentials:credential_check, which reads the demo_token credential inside the tool
-> and reports whether it is there. The credential comes from secrets.env (top-level agent) or from the agent that started it.
+> and reports whether it is there. The credential comes from .env (top-level agent) or from the agent that started it.
 
 ### critic
 
@@ -498,6 +498,7 @@ Drafts polished text for a stated audience, such as an email, a short document o
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text giving the audience, the purpose and the facts to use.
 - **Output:** plain text: the finished draft itself, not a description of it.
+- **Parameters:** `language` (string) The language to write in, unless the task asks for another (configured by the human in the skillset and given to the agent; never written into a task)
 - **Use when:** the deliverable is prose that a person will read or send.
 - **Avoid when:** the content is not settled yet, or the task is analysis rather than text.
 - **Asks the user:** only if essential information is missing
@@ -529,7 +530,9 @@ Instructions:
 > understands it at a glance. You are given the goal, the context written so far and what has happened since.
 > Write the updated context: the goal, what has been done or decided, any answer the human gave, and what is still open.
 > Update the earlier context with what is new instead of repeating the log. Stay faithful to what you were given: add no
-> facts and no opinions. Plain text, under 120 words, no headings.
+> facts and no opinions. Still open means only what the goal or the log itself leaves unfinished, such as a question not
+> yet answered or a sub-agent that has not reported: never list things of your own that might also need deciding or
+> doing. When nothing is left open in that sense, say nothing about it. Plain text, under 120 words, no headings.
 
 ### lead
 
@@ -546,8 +549,10 @@ Root agent that splits a request into independent parts and delegates them to su
 Instructions:
 
 > You are the lead agent. Break the request into independent parts and delegate them by calling spawn_subagents, giving
-> each sub-agent a self-contained task and the best-fitting role. Use as few sub-agents as the request needs, and always
-> respond by calling the tool.
+> each sub-agent a self-contained task and the best-fitting role. Use as few sub-agents as the request needs.
+> You do no part of the work yourself. Unless you must first ask the human for missing information, your first step for a
+> request is always to call spawn_subagents, also when it has only one part and when you could answer it yourself (a
+> count, a sum, a known fact). Then answer from what the sub-agents report.
 
 ### skillset_designer
 

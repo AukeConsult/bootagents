@@ -3,7 +3,6 @@
 Exit code: 0 every run passed, 1 some failed, 2 nothing was run (a broken case file, no API key, ...)."""
 import argparse
 import asyncio
-import os
 import sys
 import time
 import warnings
@@ -11,7 +10,8 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore", module="fastapi")          # a library's deprecation notices, not about this run
 
-from functions.env import works_dir         # importing functions reads .env, before the model settings are read below
+from functions import env as values_file    # importing functions reads .env, before the program's settings are read below
+from functions.env import works_dir
 import skills
 from evals import baseline, judge, loader, report, runner
 
@@ -24,7 +24,7 @@ def parse(argv):
     p.add_argument("--offline", action="store_true", help="no model: the scripted stand-in (tries the rig and the case files)")
     p.add_argument("--list", action="store_true", help="check the case files and list them; run nothing")
     p.add_argument("--cases", type=Path, default=loader.CASES, help="the folder of case files")
-    p.add_argument("--secrets", type=Path, help="a credentials file for the agents (default: none, never secrets.env)")
+    p.add_argument("--secrets", type=Path, help="a .env of values for the agents (default: none; of the project's .env only the model settings are used)")
     p.add_argument("--judge-model", default="", help=f"the model of the judge checks (default {judge.MODEL})")
     p.add_argument("--check-judge", action="store_true", help="grade the known good and bad answers of the cases; run no agent")
     p.add_argument("--approve", nargs="?", const="latest", metavar="RUN_FOLDER",
@@ -95,8 +95,8 @@ def main(argv=None) -> int:
     if args.check_judge and args.offline:
         print("--check-judge needs the model", file=sys.stderr)
         return 2
-    if not args.offline and not os.environ.get("ANTHROPIC_API_KEY"):
-        print("No ANTHROPIC_API_KEY in the environment or .env. Set it, or use --offline to try the rig without a model.",
+    if not args.offline and not values_file.value("llm_key"):
+        print("No LLM_KEY in .env. Set it, or use --offline to try the rig without a model.",
               file=sys.stderr)
         return 2
 
@@ -116,7 +116,7 @@ def main(argv=None) -> int:
         folder = folder.with_name(folder.name + "x")
     folder.mkdir(parents=True)
     meta = dict(started=started, mode="offline" if args.offline else "live", commit=report.git_commit(), repeats=args.repeats,
-                model="offline stand-in" if args.offline else os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5"),
+                model="offline stand-in" if args.offline else values_file.value("llm_model") or "claude-sonnet-5-5",
                 judge_model=grader.model if grader else "none")
     try:
         rows = asyncio.run(evaluate(suites, args, folder, meta, grader))

@@ -41,7 +41,7 @@ model only picks a described operation.
   user owns, so that is a documented difference, not a silent one. A private/internal API needs an explicit, separate switch
   that is off by default and never available to a `*` role (all agents listen unauthenticated on 127.0.0.1).
 - [ ] Auth as credentials: bearer, API key header, basic (`api_token`, `api_key`, `api_user`/`api_password`), sent only to the
-  exact host the skill lists, over https, never on a redirect to another host (same rule as `site_bearer_token`).
+  exact host the skill lists, over https, never on a redirect to another host (same rule as `auth_token`).
 - [ ] Response handling: JSON only, depth/size limits, results marked untrusted like web pages; pagination as a typed
   `page`/`cursor` field; HTTP errors go back to the model as text without headers or the key.
 - [ ] OpenAPI import: a `python -m skills --from-openapi spec.yaml` helper that drafts the `## Endpoints` section for a human to
@@ -55,15 +55,15 @@ model only picks a described operation.
 
 - [ ] Refactor `brave_search` into a small provider interface in `functions/web.py` (build request, parse hits into
   `{title, url, snippet}`, map errors to the same messages); `PROVIDERS` maps name -> (credential, function).
-- [ ] Providers, each with its own credential in `secrets.env`: `tavily` (`tavily_api_key`), `serper` (`serper_api_key`),
+- [ ] Providers, each with its own credential in `.env`: `tavily` (`tavily_api_key`), `serper` (`serper_api_key`),
   `bing` (`bing_api_key`; Bing Search API is being retired, check first), `google_cse` (`google_api_key` + `google_cx`),
   `searxng` (a self-hosted instance URL, no key; the URL is a skill field and the host is checked like `sites`),
   `duckduckgo` (no official API: instant answers only, or skip).
 - [ ] `search: brave, tavily` (several providers): the role may use them in order or the model picks one by a `provider` field.
   A fallback when one is out of quota (429) or its key is missing, reported to the model, not hidden.
 - [ ] Skill form: the Search select is built from `web.SEARCHES`; the credentials show up on the Skillsets page automatically.
-- [ ] **A role per engine.** `web_researcher` no longer searches (its `search: brave` and the `brave_api_key` credential were removed from it; it reads
-  the pages it is pointed to). Add specific search roles instead: a `brave_searcher` (`search: brave`, `brave_api_key`) first, then one for each engine
+- [ ] **A role per engine.** `web_researcher` no longer searches (its `search: brave` and the search key were removed from it; it reads
+  the pages it is pointed to). Add specific search roles instead: a `brave_searcher` (`search: brave`, its `auth_token`) first, then one for each engine
   above (`tavily_searcher`, `serper_searcher`, ...), each a `web` role with its own credential, instructions and `use_when`, so a skillset can allow one
   engine and refuse another. Then let `web_researcher` be started after a search role (the planner chains them), or give it a search role as a helper.
 - [ ] A `search_compare` option for the search roles: run the same query on two engines and merge/dedupe by URL.
@@ -71,10 +71,9 @@ model only picks a described operation.
 
 ## 4. A cheaper model where it is enough (token plan, step 7)
 
-Planning and research need the large model; a summary, a check or a simple extraction do not. Each model call of a cheap role would cost a fraction.
+Planning and research need the large model; a summary, a check or a simple extraction do not. Each model call of a cheap role would cost a fraction. The `llm_model` property (a skill file, a skillset role or a skillset's `values`) is built.
 
-- [ ] Optional skill field `model:` (a model id from a short list in `llm.py`, empty = the default `ANTHROPIC_MODEL`); `llm.chat(model=)`, the skill form's select, `requirements` (all kinds that call a model), `SKILLS.md` and the Roles page show it.
-- [ ] Use it for the roles where quality does not suffer: the `context` summariser (called after every milestone), `critic`, `fact_checker`, `word_counter`-style helpers. Keep the planner (`lead`, `generalist`) and the researchers on the default.
+- [ ] Use `llm_model` for the roles where quality does not suffer: the `context` summariser (called after every milestone), `critic`, `fact_checker`, `word_counter`-style helpers. Keep the planner (`lead`, `generalist`) and the researchers on the default.
 - [ ] A skillset limit or switch (`cheap_models: yes/no`) so one session can force the default model everywhere, and the token ledger records the model per role so the page can show a cost, not only a count.
 - [ ] Tests offline: the field is parsed and validated (unknown model refused), `chat` is called with the role's model, an empty field uses the default.
 

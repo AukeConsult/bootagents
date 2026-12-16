@@ -13,7 +13,10 @@ BASELINES = Path(__file__).parent / "baselines"
 
 def case_hash(case) -> str:
     """Changes when what a case asks or checks changes: results across that are not comparable."""
-    text = repr((case.input, case.checks, case.expect, case.answers, case.setup_sql))
+    parts = (case.input, case.checks, case.expect, case.answers, case.setup_sql)
+    if case.secrets is not None:                                  # added only when set, so older baselines still match
+        parts += (case.secrets,)
+    text = repr(parts)
     return hashlib.sha1(text.encode()).hexdigest()[:8]
 
 

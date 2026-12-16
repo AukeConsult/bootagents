@@ -57,7 +57,7 @@ A task is a text message from the user role. Optional metadata keys on the messa
 |---|---|
 | `parent_task` | the caller's own task id, when the caller is an agent (shown in the agent's first log line) |
 | `service_id` | the service this task belongs to (`BOOTAGENTS_SERVICE_ID`: 1 to 64 of letters, digits and `. _ : @ / -`, otherwise ignored). The agent keeps it as `job.task.service_id` (the message's, else its own environment's) and stamps it on **every** message it sends about the task: log lines, questions, the result artifact's metadata and the failure message, and on the tasks and answers it sends to sub-agents. `send_task(..., service=)` sets it; `r["service_id"]` is the one the answer carried. |
-| `skillset` | the rules the task runs under: a JSON text (at most 20,000 characters) with `roles`, `deny_roles`, `tools`, `deny_tools`, `credentials` (lists, or `null` for everything), `max_depth`, `max_agents`, `max_children`, `max_tokens`, `text` and `secret_names` (names only: a skillset can hold credential values in its file, but a value never travels, and a top-level agent reads them from the file for the task, see `Agent.task_secrets` and the README, "Secrets in a skillset"). Absent means the whole catalog; an open skillset is not sent. An agent combines it with its stack's (`BOOTAGENTS_SKILLSET`: what both allow), keeps it as `job.task.skillset`, refuses to run if it does not allow the agent's role (`Agent.admit`, except for roles that never run as sub-agents), hides and refuses the tools it does not allow (`LLMAgent.tool_specs`/`refuse_tool`), stops once it has used `max_tokens` (`check_tokens`), and a loop agent passes it down with each sub-agent's task after checking the roles, depth and children (`LoopAgent.refusal`, `max_depth`). A value that does not parse fails the task. `send_task(..., skillset=)` sets it. |
+| `skillset` | the rules the task runs under: a JSON text (at most 20,000 characters) with `roles`, `deny_roles`, `tools`, `deny_tools`, `credentials` (lists, or `null` for everything), `max_depth`, `max_agents`, `max_children`, `max_tokens`, `text` and `value_names` (names only: the values are read from the skillset's file by each agent, see 4.7 and the README, "Values in a skillset"). Absent means the whole catalog; an open skillset is not sent. An agent combines it with its stack's (`BOOTAGENTS_SKILLSET`: what both allow), keeps it as `job.task.skillset`, refuses to run if it does not allow the agent's role (`Agent.admit`, except for roles that never run as sub-agents), hides and refuses the tools it does not allow (`LLMAgent.tool_specs`/`refuse_tool`), stops once it has used `max_tokens` (`check_tokens`), and a loop agent passes it down with each sub-agent's task after checking the roles, depth and children (`LoopAgent.refusal`, `max_depth`). A value that does not parse fails the task. `send_task(..., skillset=)` sets it. |
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
 
 The agent itself is started with the rest of the task's context (role, depth, budget); see section 3.
@@ -161,7 +161,7 @@ The fixed ports (9000, 9300, 9400, 9500) are preferences: `ports.preferred(name)
 **Separate executables.** The `sql` and `web` types run in their own PyInstaller builds (`bootagents-sql`, `bootagents-web`; the
 web one will hold a browser, which is very large). A runnable opts in with `executable = "bootagents-web"`; when frozen,
 `Runnable.popen` then starts `<dist>/bootagents-web/bootagents-web.exe -m <module> <args>` (a sibling of the main build's folder)
-instead of itself, with `BOOTAGENTS_HOME` set so `.env`, `secrets.env` and `works/` are the main build's. A missing exe raises an error
+instead of itself, with `BOOTAGENTS_HOME` set so `.env` and `works/` are the main build's. A missing exe raises an error
 naming it. Credentials still go on the child's stdin. From source the attribute does nothing. A skill whose kind is `sql` or
 `web` must name the matching runnable (`skills.KIND_RUNNABLE`), so a loop agent starting the role gets the right exe.
 To put another kind in its own build: subclass `Worker` with `kinds` and `executable`, add it to `skills.KIND_RUNNABLE` and a
@@ -276,9 +276,9 @@ You are an archivist. Use the notes tools to answer. Do not invent notes.
 tool specs) and to run them (`run_call(job, up, call)` returns a `Result`, or a `Pause` to wait for the human). See
 `bootagents/context.py` (`can_ask = False`).
 
-**Offline.** Without `ANTHROPIC_API_KEY`, `llm.chat` answers with a scripted stand-in (rules in the `functions/llm.py`
-docstring) so the whole flow runs and is testable with no network. Keep that path working. `ANTHROPIC_MODEL` picks the
-model (default `claude-sonnet-5-5`). Do not force `tool_choice` to a specific tool: current models reject it, so the
+**Offline.** Without a model key (the role's `llm_key`, by default `LLM_KEY` in `.env`), `llm.chat` answers with a scripted stand-in (rules in the `functions/llm.py`
+docstring) so the whole flow runs and is testable with no network. Keep that path working. The role's `llm_model` (by
+default `LLM_MODEL` in `.env`, else `claude-sonnet-5-5`) picks the model. Do not force `tool_choice` to a specific tool: current models reject it, so the
 prompt tells the model to use the tool and `tool_choice` stays `auto`.
 
 ### 4.3 Loop agent (`kind: loop`)
@@ -398,7 +398,7 @@ input: plain text: what to store, read or change in the database ...
 output: plain text: what was done, with the number of rows read, added, skipped or changed ...
 kind: sql
 database: testdb.db              # a SQLite file name; the file is kept in the work area (works/) and created if missing
-                                 # (or `connection: <credential name>`, whose value in secrets.env is sqlite:///<file>; exactly one of the two)
+                                 # (or `connection: @<name>`, a value in .env that is sqlite:///<file>; exactly one of the two)
 description: ...
 use_when: ...
 avoid_when: ...
@@ -438,13 +438,17 @@ role uses `testdb.db`. Each call opens its own connection, so several agents can
 
 ### 4.5b Roles a skillset defines
 
-A skillset file can hold skills of its own (README "Roles in a skillset"). For an agent author: the roles are resolved through the
-same `skills.get/load/names` as the catalog, so nothing else changes; what is new is *where they come from*. A top-level agent reads
-them from the skillset file at intake (`skillset.embedded_defs`) and sets them for the task (`skills.use_embedded`); a sub-agent
-process receives them on stdin (`Runnable.popen(embedded=skills.embedded_wire())`, flag `--skills-stdin`, one JSON line after the
-credentials line) and adopts them in `Runnable.main` before `from_argv` builds its agent, so the class and the credential names are
-chosen from the right skill. `LoopAgent.start_round` hands every child all of them (a child may start further roles of the set).
+A skillset file can hold roles of its own, each an **overlay** of a standard role (README "Roles in a skillset"). For an agent
+author: an overlay becomes an ordinary `Skill` (`skills.overlay`: `based_on` names the standard role, `keep_tools` the tools it
+keeps), resolved through the same `skills.get/load/names` as the catalog, so nothing else changes; what is new is *where they come
+from*. A top-level agent reads them from the skillset file at intake (`skillset.embedded_defs`) and sets them for the task
+(`skills.use_embedded`); a sub-agent process receives them on stdin (`Runnable.popen(embedded=skills.embedded_wire(role))`, flag
+`--skills-stdin`, one JSON line after the credentials line) and adopts them in `Runnable.main` before `from_argv` builds its
+agent, so the class and the credential names are chosen from the right skill. A child is handed only the definitions it can need.
 The message metadata carries the names only (`embedded_names`); a message that carries a definition is refused.
+
+A role can differ between tasks, so do not cache anything built from its skill on the agent instance (`WebAgent` builds the tools
+of an overlay or an endpoint role per job).
 
 ### 4.6 Web agent (`kind: web`): read pages and search the web
 
@@ -455,7 +459,9 @@ whose tools read the web. It is **read-only**: no logins, no forms, no JavaScrip
 kind: web
 runnable: bootagents.web_worker:WebWorker   # required: web roles run in their own executable (see below)
 sites: docs.python.org, example.com         # domains it may read (subdomains included), or `*` for any public site
-search: brave                               # optional: a search provider; adds web_search and the credential brave_api_key
+search: brave                               # optional: a search provider; adds web_search and the credential auth_token
+endpoint: https://docs.python.org/3/        # optional: the API or site it calls; it then reads that exact host only
+auth_header: X-API-Key                      # optional, with endpoint: the header the token goes in
 max_requests: 10                            # 1 to 50; searches and page reads in one task (default 10)
 ```
 
@@ -478,9 +484,13 @@ information out of it.
 `page`, `form`) and `site_read` (`url`, optional `start`, `max_chars`) instead of the three above (`functions.web.make_site_tools`,
 bound per task by `WebAgent.tools_for` to the first http(s) address in the task text, kept as `job.site_tools`). They read only
 the site's own domain, find a `GET` search form (or the OpenSearch description) without running JavaScript, and never submit a
-`POST` form. The optional credential `site_bearer_token` is declared (`skills.credentials_of`) only by a role whose `sites` list
-names its site, and is sent as a bearer key only to the exact host the task names, over https (`Fetcher.get(bearer=)`; not on
+`POST` form. The optional credential `auth_token` (stored as `<role>_auth_token`) is declared (`skills.credentials_of`) only by a role whose `sites` list
+names its site, and is sent as a bearer key only to the exact host the task names, over https (`Fetcher.get(auth=(host, header, value))`; not on
 robots.txt, not to a redirect's other host). A role with `sites: *` never sends it.
+
+**Endpoint.** With `endpoint`, the fetcher is `Fetcher((host,), exact=True)` (that host only, no subdomains) and `make_tools(...,
+endpoint=, auth_header=)` sends the role's `auth_token`, when held, to that host over https. `web_fetch` and `web_tables` declare
+the credential only then; a role without an endpoint never sends a token with a page read.
 
 **Its own executable.** The web agent (and, later, a browser) lives in the `bootagents-web` build. A web skill must name
 `runnable: bootagents.web_worker:WebWorker` (the parser checks it), and `WebWorker` is `Worker` with `kinds = ("web",)` and
@@ -489,16 +499,35 @@ robots.txt, not to a redirect's other host). A role with `sites: *` never sends 
 **To make one:** a skill file as above and nothing else. To change the tools, subclass `WebAgent` and override `web_tools`,
 or call `functions.web.make_tools(fetcher, search)` from your own code.
 
+### Properties, parameters and values (all types)
+
+A role's properties are declared per type (below) and set at levels, the highest wins: a role of the skillset's own
+(`overlays`), the skillset's `values` (shared by every role that has the property), the skill file, the class default, and
+`.env`, which is what `@name` refers to in any of them. A secret property takes only `@name` (`functions.refs`, README
+"Values and properties").
+
+A skill may declare `param.<name>: <type>[; required][; default=x][; min=n][; max=n][; choices=a|b]; <what it is>`
+(`functions.params`); the types include `secret`, which declares a credential slot. At intake `Agent.load_params` takes each
+declared value from the task's skillset (`values`), else the default, and fails the task if a required one is missing or a
+value does not fit its type. For the task, `self.param(job, name)` reads one in an agent class, `params.get(name)` in a handler
+or tool, and `llm.system_prompt` adds them to the prompt. Each agent reads the files for its own role: values never travel in
+a message, and nothing is handed to a sub-agent. A loop agent does not offer a role whose parameters are not satisfied.
+
+`llm_model` and `llm_key` are properties of the model types (LLM, Loop, SQL, Web), by default `@llm_model` and `@llm_key`.
+`llm.chat(role=)` uses them, so two roles of one stack can run on different models and keys.
+
 ### 4.7 Credentials (all types)
 
-A secret must never reach a model, a task, a log or a result. Values live in `secrets.env` (git-ignored; template
-`secrets.env.example`) or in a skillset's file (`works/skillsets/`, git-ignored); the environment (`.env`) is accepted last but is
-the weakest place, because children inherit it.
+A secret must never reach a model, a task, a log or a result. Values live in `.env` only (git-ignored; template
+`.env.example`), and are not put into the environment (only `BOOTAGENTS_*` and `A2A_*` are).
 
 - A skill (`credentials: github_token`) or `@tool("name", ..., credentials=["github_token"])` **declares names**.
-- A top-level agent loads the names it needs from the skillset its task runs under (the file; held for that task only), then
-  `secrets.env`, then the environment (weakest: children inherit it). A loop or repeat agent hands each child only the names
-  that child's role declares, on the child's stdin (`--secrets-stdin`), never the command line or environment. A repeat
+- Each declared name is a **slot**. It means the value of `.env` with the same name, unless a level says `@other`
+  (`params.target`). Values are loaded, handed down and scrubbed under the `.env` name; the role's code reads the slot
+  (`vault.use_aliases` holds the mapping for the task). An agent class that builds something from a credential builds it per
+  task, never once per process.
+- A top-level agent reads the names it needs from `.env` at each intake. A loop or repeat agent hands each child only the
+  names that child's role declares, on the child's stdin (`--secrets-stdin`), never the command line or environment. A repeat
   role holds what its worker and checker roles declare, so it can pass them on.
 - A tool reads a value with `vault.get("github_token")`, which works only inside a tool that declared it.
 - Everything an agent sends out (log lines, question, result, failure, the report to the model) is scrubbed of every value
@@ -506,6 +535,11 @@ the weakest place, because children inherit it.
 - Do not log, return or print a value, put one in a task, or ask for one with `ask_user`.
 
 `credential_check` (role) and `handlers/credentials.py` are the diagnostic and the template.
+
+**Properties.** What a role of each type may set is declared in `functions/properties.py`, a hierarchy that mirrors the agent
+classes: each class there states what it `needs`, what it `accepts` (with defaults) and `one_of` groups, and inherits the rest.
+A new agent type adds its class to it, points `declares` at it and regenerates [PROPERTIES.md](PROPERTIES.md); a property that is
+not declared cannot be set in a skill file or a skillset, and `Agent.check_properties` refuses it at intake.
 
 ## 5. Special agents (lead, dummy, context)
 
@@ -571,8 +605,8 @@ The agent code is a library, `src/functions/`, with no import from `src/bootagen
    `dummy.py` as 10-line templates for a fixed role and port. `monitor`, `server`, `demo` and `send` are optional tools.
 3. **Dependencies** (`pyproject.toml`): `a2a-sdk[http-server]>=1.0` (it must be 1.x), `anthropic`, `httpx`, `uvicorn`,
    `starlette`, Python 3.10+. `pip install -e .` again whenever you add or move a package.
-4. **Settings**: `.env` for `ANTHROPIC_API_KEY` and `ANTHROPIC_MODEL` (loaded by `functions.env`, real environment
-   variables win), `secrets.env` for credentials.
+4. **Settings**: one `.env`. `LLM_KEY`, `LLM_MODEL` and every credential are values that roles refer to as `@name`; the
+   `BOOTAGENTS_*` and `A2A_*` lines are loaded into the environment by `functions.env` (real environment variables win).
 5. **Then**: write handlers, write skill files, run `python -m skills --write SKILLS.md`, start an agent with
    `python -m <your module> <role> <port>`, and send it a task with `functions.serve.send_task`.
 

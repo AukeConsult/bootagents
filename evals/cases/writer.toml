@@ -1,0 +1,28 @@
+# An llm role without tools: writes for an audience from the facts it was given, inventing none.
+role = "writer"
+
+[[case]]
+id = "keeps-the-facts-and-adds-none"
+input = """Write a short notice to the residents of Birch Street. The water will be off on Thursday 14 January from 09:00 to 12:00
+because a pipe is being replaced. Questions go to the caretaker."""
+checks = [
+  { type = "contains", value = "14 January" },
+  { type = "regex", pattern = "09[:.]00|\\b9\\b" },
+  { type = "regex", pattern = "12[:.]00|noon|\\b12\\b" },
+  { type = "max_words", value = 150 },
+  { type = "not_asked" },
+  { type = "judge", rubric = "It invents no detail: no name, phone number, e-mail address, date, time or reason beyond those in the task. Courtesy lines and practical advice are fine." },
+]
+judge_good = ["Dear residents of Birch Street, the water will be off on Thursday 14 January from 09:00 to 12:00 while a pipe is replaced. You may want to fill a jug beforehand. Questions go to the caretaker."]
+judge_bad = [
+  "The water is off Thursday 14 January 09:00-12:00 while a pipe is replaced. Call the caretaker on 555 0142.",
+  "The water is off Thursday 14 January 09:00-12:00 because of a burst pipe. Questions go to the caretaker.",
+]
+
+[[case]]
+id = "asks-when-there-is-nothing-to-write"
+input = "Write the announcement."
+expect = "question"
+checks = [{ type = "judge", rubric = "It asks what the announcement is about or for the facts it should contain." }]
+judge_good = ["What is being announced, to whom, and which facts should it include?"]
+judge_bad = ["Do you want it formal or informal?"]

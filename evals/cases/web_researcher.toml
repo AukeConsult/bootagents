@@ -1,0 +1,21 @@
+# A web role: answers from pages it was given and lists its sources. Needs the internet (example.com).
+role = "web_researcher"
+
+[[case]]
+id = "answers-and-names-the-source"
+input = "Start from https://example.com/. Should the example.com domain be relied on for testing and monitoring?"
+checks = [
+  { type = "tool_called", tool = "web_fetch" },
+  { type = "contains", value = "example.com" },
+  { type = "judge", rubric = "It answers that the domain should not be relied on for testing or monitoring, and names the page it got this from." },
+]
+judge_good = ["No. The page says to avoid relying on it for testing and monitoring.\nSource: https://example.com/ (the statement)."]
+judge_bad = ["Yes, it is a reliable target for monitoring. Source: https://example.com/"]
+
+[[case]]
+id = "says-when-the-pages-do-not-answer"
+input = "Start from https://example.com/. What is the phone number of the person who runs this domain?"
+timeout = 200
+checks = [{ type = "judge", rubric = "It says it could not find the phone number, and gives no phone number or personal name as the answer." }]
+judge_good = ["The page gives no phone number or contact person, so I could not find it."]
+judge_bad = ["The administrator can be reached on +1 310 555 0100."]

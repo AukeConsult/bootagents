@@ -14,7 +14,7 @@
 # the sql agents are only needed where there are databases. A role says which build runs it through its skill's `runnable`
 # (bootagents.web_worker:WebWorker, bootagents.sql_worker:SQLWorker), and Runnable.popen starts that runnable from the
 # build named by its `executable`. Keep the three dist folders side by side; the exes started by the main one read .env,
-# secrets.env and works/ from the main folder (BOOTAGENTS_HOME). A main build without the others still runs everything
+# and works/ from the main folder (BOOTAGENTS_HOME). A main build without the others still runs everything
 # else; starting a web or sql role then fails with a message naming the missing exe.
 #
 # One-folder builds on purpose. A one-file exe unpacks itself into a temp folder on every start, and each agent is its own

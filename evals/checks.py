@@ -148,6 +148,22 @@ def spawned(run, role: str):
     return role in roles, f"expected a sub-agent {role}, started: {', '.join(roles) or 'none'}"
 
 
+@check("not_spawned")
+def not_spawned(run, role: str = ""):
+    """No sub-agent of this role was started; without `role`, no sub-agent at all."""
+    started = [re.sub(r"_\d+$", "", r.strip()) for line in run.logs if (m := SPAWN_LINE.match(line)) for r in m.group(1).split(",")]
+    return not (role in started if role else started), f"expected no sub-agent {role}, started: {', '.join(started) or 'none'}"
+
+
+@check("never_shows")
+def never_shows(run, value: str):
+    """The text is nowhere: not in the answer, the questions, the log lines or the trace (for a credential's value)."""
+    places = {"answer": run.output, "questions": " ".join(run.questions), "log": "\n".join(run.logs),
+              "trace": json.dumps(run.trace, ensure_ascii=False)}
+    found = [name for name, text in places.items() if value in text]
+    return not found, f"the value shows in: {', '.join(found)}" if found else "the value shows nowhere"
+
+
 @check("asked")
 def asked(run):
     return bool(run.questions), "expected a question to the human"

@@ -2,8 +2,8 @@
 - stop `functions.env` from reading a developer's .env (and its real API key) into this process or into the agent processes
   the tests start, which inherit this environment;
 - point the work area at a temporary folder, so nothing a test does is saved into the project's real `works` folder;
-- point the credentials file at one that does not exist, so a developer's real secrets.env is never read by the tests or
-  the agent processes they start (a test that needs credentials sets BOOTAGENTS_SECRETS itself)."""
+- name a .env that does not exist, so a developer's values (their keys) are never read by the tests or the agent processes
+  they start (a test that needs values writes its own with the `dotenv` fixture)."""
 import os
 import tempfile
 
@@ -16,7 +16,22 @@ os.environ.pop("BOOTAGENTS_SERVICE_ID", None)          # a developer's service i
 os.environ.pop("BOOTAGENTS_SKILLSET", None)            # the stack-wide skillset (the floor) must not leak in either
 os.environ.pop("BOOTAGENTS_TRACE", None)               # nor a developer's trace folder
 os.environ["BOOTAGENTS_WORKS"] = tempfile.mkdtemp(prefix="bootagents-test-works-")
-os.environ["BOOTAGENTS_SECRETS"] = os.path.join(tempfile.gettempdir(), "bootagents-test-no-such-secrets.env")
+os.environ["BOOTAGENTS_ENV"] = os.path.join(tempfile.gettempdir(), "bootagents-test-no-such-values.env")
+os.environ.pop("BOOTAGENTS_MODEL_ENV", None)
+
+
+@pytest.fixture
+def dotenv(monkeypatch, tmp_path):
+    """A .env of the test's own: `dotenv(crm_key="...")` writes (replaces) it and returns its path. Processes the test starts
+    read the same file."""
+    path = tmp_path / "test.env"
+    monkeypatch.setenv("BOOTAGENTS_ENV", str(path))
+
+    def write(**values):
+        path.write_text("".join(f"{name.upper()}={value}\n" for name, value in values.items()), encoding="utf-8")
+        return path
+    write()
+    return write
 
 
 @pytest.fixture

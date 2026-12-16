@@ -1,7 +1,7 @@
 """A diagnostic for the credential plumbing (functions.vault), and the template for a tool that uses a credential.
 
 `credential_check` declares the credential `demo_token`, so only code running inside this tool can read it. It reports
-whether the value reached this agent through secrets.env or down the agent tree, with a short fingerprint (the start of
+whether the value reached this agent from .env or down the agent tree, with a short fingerprint (the start of
 its SHA-256) so you can tell the right value arrived. It never returns the value."""
 import hashlib
 

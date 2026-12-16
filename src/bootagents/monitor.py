@@ -7,7 +7,7 @@ rebinding), a cross-site Origin is refused, and writes must be JSON (a browser c
 CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent.
 
 The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
-all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/session(.md|.json),
+all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/setup (and the page /setup), /api/session(.md|.json),
 /api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/sessions and /api/sessions/<name>/md|json, and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
 import asyncio, httpx, time, uvicorn
 from starlette.applications import Starlette
@@ -22,9 +22,9 @@ import inspect
 from dataclasses import replace
 from google.protobuf.json_format import MessageToDict
 import skills, webui
-from functions import agents as agent_list, context, tools
+from functions import agents as agent_list, context, tools, properties
 from functions import task as task_contract, tokens
-from functions import ports, registry, requirements, skillset, skillset_draft, vault, web
+from functions import params, ports, registry, requirements, setup, skillset, skillset_draft, vault, web
 from functions.registry import REG
 from functions.core.runnable import Runnable, watch_parent
 from functions.session import Session, sessions_dir
@@ -126,8 +126,23 @@ async def api(request):
 
 async def list_skills(request):
     """Every role of the skill catalog with its definition (see skills.describe), for the Skills page. `user` marks the ones
-    added in works/skills."""
-    return JSONResponse([{**skills.describe(s), "user": skills.is_user(s.name)} for s in skills.load().values()])
+    added in works/skills. With `?skillset=<name>` the roles that skillset has, with their values as they are under it."""
+    values, defs = {}, ()
+    name = request.query_params.get("skillset", "")
+    if name and name != skillset.DEFAULT:
+        try: sk = skillset.get(name)
+        except LookupError as e: return error(str(e), 404)
+        except ValueError as e: return error(str(e), 400)
+        values, defs = sk.values, sk.embedded
+    try:
+        with skills.view(defs):
+            token = params.use_layer(values)
+            try:
+                return JSONResponse([{**skills.describe(s), "user": skills.is_user(s.name)} for s in skills.load().values()])
+            finally:
+                params.reset_layer(token)
+    except ValueError as e:
+        return error(str(e), 400)
 
 async def skill_errors(request):
     """The files in works/skills that were skipped because they break a rule, by file name."""
@@ -170,16 +185,53 @@ async def delete_skill(request):
     except ValueError as e: return error(str(e), 409)
     return JSONResponse({"ok": True})
 
+async def get_setup(request):
+    """The names of .env the properties refer to, for the Setup page (functions.setup.listing). A secret's value is never sent."""
+    return JSONResponse(setup.listing(), headers={"Cache-Control": "no-store"})
+
+async def save_setup(request):
+    """Set or remove values in .env: {"values": {name: value or null}}. All are checked before any is written; the answer is the new
+    listing, never a secret value."""
+    body = await body_of(request)
+    if body is None or not isinstance(body.get("values"), dict):
+        return error('send {"values": {"name": "value", or null to remove it}}', 400)
+    try:
+        setup.save(body["values"])
+        data = setup.listing()
+    except ValueError as e: return error(str(e), 400)
+    except OSError as e: return error(f"could not save: {e}", 500)
+    return JSONResponse(data)
+
 async def list_skillsets(request):
     return JSONResponse(skillset.listing())
 
+def shared_options() -> list[dict]:
+    """What a skillset's `values` may set: the shared properties (functions.properties) and every role parameter and tool secret."""
+    out = [{"name": p.name, "label": p.label, "text": p.text, "secret": p.name in properties.secrets(),
+            "default": p.default if isinstance(p.default, str) and p.default.startswith("@") else "",
+            "kinds": list(properties.owners(p.name))}
+           for p in (properties.BY_NAME[n] for n in properties.shared())]
+    plain, slots = params.declarations(params.catalog(()))
+    for name, rows in sorted(plain.items()):
+        first = rows[0][2]
+        out.append({"name": name, "label": name, "text": next((p.description for _, _, p in rows if p.description), ""),
+                    "secret": False, "default": first.default or "", "kinds": sorted({w for w, _, _ in rows}), "type": first.type})
+    known = {o["name"] for o in out}
+    for name, rows in sorted(slots.items()):
+        if name not in known and name not in params.PER_ROLE and not any(s.connection == name for _, s, _ in rows):
+            out.append({"name": name, "label": name, "text": "a credential of " + ", ".join(sorted({w for w, _, _ in rows})),
+                        "secret": True, "default": "@" + params.target(rows[0][1], name, {}), "kinds": []})
+    return out
+
 async def skillset_options(request):
     """What the form that writes a skillset offers: the roles a sub-agent may be, the tools and credentials, the limits."""
-    roles = [{"name": s.name, "kind": s.kind, "description": s.description, "user": skills.is_user(s.name)}
+    roles = [{"name": s.name, "kind": s.kind, "description": s.description, "user": skills.is_user(s.name),
+              "settable": [p for p in properties.table(s.kind) if p["skillset"] != properties.FIXED]}     # what a role based on it may set
              for s in skills.load().values() if s.spawnable]
-    credentials = sorted({n for s in skills.load().values() for n in skills.credentials_of(s)})
+    credentials = sorted({n for s in skills.load().values() for n in skills.declared_credentials(s)} | setup.referenced())
     return JSONResponse({"roles": roles, "tools": skillset.known_tools(), "credentials": credentials,
-                         "credential_info": skillset.credential_info(),          # who uses each, and whether a value exists (yes/no only)
+                         "credential_info": skillset.credential_info(),          # who uses each, and whether .env has it (yes/no only)
+                         "shared": shared_options(),                             # what the `values` section may set
                          "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,
                                     "max_children": task_contract.MAX_CHILDREN, "max_tokens": [1000, 10_000_000]},
                          "text_chars": skillset.MAX_TEXT})
@@ -189,70 +241,55 @@ async def get_skillset(request):
     try: sk = skillset.get(name)
     except LookupError as e: return error(str(e), 404)
     except ValueError as e: return error(str(e), 400)
-    # the file text shown (both forms) has the secrets' names, never their values
-    return JSONResponse({**sk.to_dict(), "skills": list(sk.embedded), "builtin": name in skillset.builtin(), "file": skillset.dump(sk, mask=True),
-                         "json": skillset.dump_json(sk, mask=True), "md": skillset.dump(sk, mask=True),
+    return JSONResponse({**sk.to_dict(), "overlays": list(sk.embedded), "values": sk.values, "builtin": name in skillset.builtin(),
+                         "file": skillset.dump(sk), "json": skillset.dump_json(sk), "md": skillset.dump(sk),
                          "warnings": skillset.warnings(sk), "status": skillset.credential_status(sk)},
                         headers={"Cache-Control": "no-store"})
 
 def skillset_from_body(body):
-    """(the skillset the page's form describes, the secrets already stored under its name). The body is its data form
-    (functions.skillset.Skillset.to_dict) and optionally `secrets`: {credential name: value, or null to remove it}; a credential
-    not mentioned, or given a blank value, keeps the value in the file. ValueError says what is wrong (never quoting a value)."""
+    """The skillset the page's form describes. The body is its data form (functions.skillset.Skillset.to_dict) with `overlays` and
+    `values`; ValueError says what is wrong (never quoting a value typed for a secret)."""
     if not isinstance(body, dict):
         raise ValueError("a skillset is a JSON object")
     body = dict(body)
-    incoming = body.pop("secrets", None) or {}
-    body.pop("embedded_names", None)                              # the names come from the roles in `skills`
-    if not (isinstance(incoming, dict) and all(vault.valid_name(k) and (v is None or isinstance(v, str)) for k, v in incoming.items())):
-        raise ValueError('secrets is {"credential name": "value", or null to remove it}')
-    sk = skillset.from_dict(body, files=True)                       # (the form may define roles: a message may not)
-    try: old = skillset.get(sk.name).secrets
-    except (LookupError, ValueError): old = {}                   # a new skillset, or a file that does not parse: nothing to keep
-    merged = dict(old)
-    for name, value in incoming.items():
-        if value is None: merged.pop(name, None)
-        elif value.strip(): merged[name] = value.strip()           # blank: keep what is there
-    return replace(sk, secrets=merged, secret_names=frozenset(merged)), old
+    if body.pop("secrets", None):
+        raise ValueError(skillset.NO_SECRETS)
+    body.pop("embedded_names", None)                              # the names come from the roles in `overlays`
+    body.pop("value_names", None)                                 # and from `values`
+    if "values" not in body:                                       # a form that does not send them keeps them
+        kept = skillset.values_of(body.get("name"))
+        if kept: body = {**body, "values": kept}
+    return skillset.from_dict(body, files=True)                     # (the form may define roles: a message may not)
 
 async def save_skillset(request):
-    """Create or replace a skillset (a JSON file in works/skillsets), checked like a file made by hand. The values of secrets are
-    written to that file and nowhere else, and the answer never has one: it says what was added, changed and removed, and where
-    each credential the roles need now stands."""
+    """Create or replace a skillset (a JSON file in works/skillsets), checked like a file made by hand. The answer says where each
+    secret its roles need stands (in .env or not)."""
     body = await body_of(request)
     try:
-        sk, old = skillset_from_body(body)
+        sk = skillset_from_body(body)
         skillset.save(sk)
     except ValueError as e: return error(str(e), 400)
     except OSError as e: return error(f"could not save: {e}", 500)
-    merged = sk.secrets
-    status = skillset.credential_status(sk)
-    used = {c["name"] for c in status if c["allowed"]}
-    return JSONResponse({"name": sk.name, "warnings": skillset.warnings(sk), "status": status,
-                         "secrets": {"added": sorted(n for n in merged if n not in old),
-                                     "changed": sorted(n for n in merged if n in old and old[n] != merged[n]),
-                                     "removed": sorted(n for n in old if n not in merged),
-                                     "unused": sorted(n for n in merged if n not in used)}})    # stored, but no role that may run uses it
+    return JSONResponse({"name": sk.name, "warnings": skillset.warnings(sk), "status": skillset.credential_status(sk)})
 
 async def preview_skillset(request):
-    """What saving this form would write, without writing it: the JSON and the Markdown form (secret names only), the problems that
-    would stop a save, the warnings and where each credential stands. Never a value."""
+    """What saving this form would write, without writing it: the JSON and the Markdown form, the problems that would stop a save,
+    the warnings and where each secret stands."""
     body = await body_of(request)
     try:
-        sk, _ = skillset_from_body(body)
+        sk = skillset_from_body(body)
     except ValueError as e:
         return error(str(e), 400)
     problems = []
     try: skillset.validate(sk)
     except ValueError as e: problems.append(str(e))
-    return JSONResponse({"json": skillset.dump_json(sk, mask=True), "md": skillset.dump(sk, mask=True) if "\n" not in sk.name + sk.description else "",
+    return JSONResponse({"json": skillset.dump_json(sk), "md": skillset.dump(sk) if "\n" not in sk.name + sk.description else "",
                          "problems": problems, "warnings": skillset.warnings(sk), "status": skillset.credential_status(sk)},
                         headers={"Cache-Control": "no-store"})
 
 async def import_skillset(request):
     """Read a skillset document (JSON or Markdown) the page was given as a file or pasted text, and answer with its data form for
-    the form. It saves nothing. Secret values in the document are not returned and not kept: only their names, so the person types
-    them again."""
+    the form. It saves nothing. A document with secret values is refused."""
     body = await body_of(request)
     text = body.get("text") if body else None
     if not isinstance(text, str) or not text.strip():
@@ -262,10 +299,10 @@ async def import_skillset(request):
     try: sk = skillset.parse_any(text)
     except ValueError as e: return error(str(e), 400)
     d = sk.to_dict()
-    d.pop("secret_names", None)
-    d["skills"] = list(sk.embedded)
+    d["overlays"] = list(sk.embedded)
+    d["values"] = sk.values
     return JSONResponse({"skillset": d, "format": "json" if text.lstrip("\ufeff \t\r\n").startswith("{") else "md",
-                         "secret_names_in_document": sorted(sk.secret_names),
+                         "reaches": skillset.reaches(sk),
                          "problems": [m for m in (_problem(sk),) if m]}, headers={"Cache-Control": "no-store"})
 
 def _problem(sk):
@@ -284,23 +321,23 @@ async def skillset_json(request):
     try: sk = skillset.get(request.path_params["name"])
     except LookupError as e: return error(str(e), 404)
     except ValueError as e: return error(str(e), 400)
-    return named_download(skillset.dump_json(sk, mask=True), "application/json", f"{sk.name}.json", "download" in request.query_params)
+    return named_download(skillset.dump_json(sk), "application/json", f"{sk.name}.json", "download" in request.query_params)
 
 async def skillset_markdown(request):
     try: sk = skillset.get(request.path_params["name"])
     except LookupError as e: return error(str(e), 404)
     except ValueError as e: return error(str(e), 400)
-    try: text = skillset.dump(sk, mask=True)
+    try: text = skillset.dump(sk)
     except ValueError as e: return error(str(e), 400)
     return named_download(text, "text/markdown", f"{sk.name}.md", "download" in request.query_params)
 
 async def export_skillsets(request):
-    """Every skillset of the work area in one JSON document, as the copies the page shows (secret names, never values)."""
+    """Every skillset of the work area in one JSON document."""
     docs, errors = [], {}
     for item in skillset.listing():
         if item["builtin"]:
             continue
-        try: docs.append(skillset.to_document(skillset.get(item["name"]), mask=True))
+        try: docs.append(skillset.to_document(skillset.get(item["name"])))
         except (ValueError, LookupError, OSError) as e: errors[item["name"]] = str(e)
     body = {"format": skillset.FORMAT, "skillsets": docs, **({"errors": errors} if errors else {})}
     return named_download(json.dumps(body, indent=2, ensure_ascii=False) + "\n", "application/json", "skillsets.json", "download" in request.query_params)
@@ -462,8 +499,8 @@ async def set_session_skillset(request):
 # The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
 # served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
 # the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "skills.js", "skillsets.js", "style.css", "workers.js")
+PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html", "/setup": "setup.html"}          # the pages (each has the menu, see webui/menu.js)
+STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
 MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 WEBUI = Path(webui.__file__).parent
 PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
@@ -498,6 +535,8 @@ app = Starlette(routes=[
     Route("/api/skillsets/{name}/json", local_only(skillset_json), methods=["GET"]),
     Route("/api/skillsets/{name}/md", local_only(skillset_markdown), methods=["GET"]),
     Route("/api/skillsets/{name}/delete", local_only(delete_skillset, write=True), methods=["POST"]),
+    Route("/api/setup", local_only(get_setup), methods=["GET"]),
+    Route("/api/setup", local_only(save_setup, write=True), methods=["POST"]),
     Route("/api/settings", local_only(get_settings)),
     Route("/api/workers", local_only(list_workers)),
     Route("/api/interfaces", local_only(get_interfaces)),

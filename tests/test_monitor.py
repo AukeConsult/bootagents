@@ -20,7 +20,7 @@ JSON = {"Content-Type": "application/json"}
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
     """A private registry the agents (child processes) write to and the monitor reads from."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     monkeypatch.setattr(monitor, "REG", tmp_path / "registry")
     monkeypatch.setattr("functions.registry.REG", tmp_path / "registry")
@@ -329,9 +329,8 @@ def test_an_agent_without_an_api_key_reports_that_it_is_offline(client, registry
     assert entry["live"] is False and entry["model"] is None and entry["up"] is True
 
 
-def test_an_agent_with_an_api_key_reports_that_it_is_live_and_which_model(client, registry, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "placeholder-not-a-real-key")       # nothing calls Claude until a task arrives
-    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-test-model")
+def test_an_agent_with_an_api_key_reports_that_it_is_live_and_which_model(client, registry, dotenv):
+    dotenv(llm_key="placeholder-not-a-real-key", llm_model="claude-test-model")       # nothing calls Claude until a task arrives
     with agent(Worker, "critic", registry) as port:
         entry = next(e for e in client.get("/api").json() if e["port"] == port)
     assert entry["live"] is True and entry["model"] == "claude-test-model"

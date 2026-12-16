@@ -252,7 +252,7 @@ HITS = {"web": {"results": [
 
 @pytest.fixture
 def key():
-    vault.hold({"brave_api_key": KEY})
+    vault.hold({"auth_token": KEY})
     yield
     vault.clear()
 
@@ -267,7 +267,7 @@ def search(tool, **args): return json.loads(asyncio.run(tools.run(tool, args)))
 def test_the_search_tool_only_exists_when_a_provider_is_named():
     assert list(web.make_tools(Net().fetcher())) == ["web_fetch", "web_tables"]
     t = web.make_tools(Net().fetcher(), "brave")
-    assert list(t) == ["web_search", "web_fetch", "web_tables"] and t["web_search"].credentials == ("brave_api_key",)
+    assert list(t) == ["web_search", "web_fetch", "web_tables"] and t["web_search"].credentials == ("auth_token",)
     assert KEY not in json.dumps(t["web_search"].spec())
 
 
@@ -311,7 +311,7 @@ def test_search_input_is_limited_and_needs_the_key(key):
     with pytest.raises(ValueError, match="unknown field 'offset'"):
         search(t, query="x", offset=3)
     vault.clear()
-    with pytest.raises(vault.VaultError, match="brave_api_key"):
+    with pytest.raises(vault.VaultError, match="auth_token"):
         search(t, query="x")
 
 
@@ -327,7 +327,7 @@ def test_the_web_skills_describe_what_they_may_read_and_search(brave_role):
     assert (reader.kind, reader.sites, reader.search, reader.max_requests) == ("web", ("*",), "", 8)
     assert (researcher.search, researcher.max_requests) == ("", 12)                       # it reads the pages it is pointed to
     assert (searcher.search, searcher.max_requests) == ("brave", 12)
-    assert skills.credentials_of(reader) == () and skills.credentials_of(researcher) == () and skills.credentials_of(searcher) == ("brave_api_key",)
+    assert skills.credentials_of(reader) == ("llm_key",) and skills.credentials_of(researcher) == ("llm_key",) and skills.credentials_of(searcher) == ("auth_token", "llm_key") and skills.declared_credentials(searcher) == ("brave_searcher_auth_token",)
     s = skills.parse(web_skill("sites: a.com, b.org\nsearch: brave\nmax_requests: 3\n"))
     assert (s.sites, s.search, s.max_requests) == (("a.com", "b.org"), "brave", 3)
     assert skills.parse(web_skill()).max_requests == 10
@@ -340,7 +340,7 @@ def test_a_web_skill_is_checked_when_it_is_read():
                            ("sites: a.com\nmax_requests: 51\n", "max_requests must be a number from 1 to 50")]:
         with pytest.raises(ValueError, match=message):
             skills.parse(web_skill(extra))
-    with pytest.raises(ValueError, match="only a web skill has sites, search and max_requests"):
+    with pytest.raises(ValueError, match="only a web skill has sites, search, max_requests"):
         skills.parse(web_skill("sites: a.com\n").replace("kind: web", "kind: llm"))
 
 
@@ -351,7 +351,7 @@ def test_the_planning_document_says_what_each_web_role_may_do(brave_role):
     assert "- **Web:** may read any public site; cannot search; at most 12 web requests per task" in doc
     section = "\n".join(skills._role_section(skills.get(brave_role)))                   # (the document lists the built-in roles only)
     assert "- **Web:** may read any public site; may search the web (brave); at most 12 web requests per task" in section
-    assert "- **Credentials:** `brave_api_key`" in section
+    assert "- **Credentials:** `brave_searcher_auth_token`" in section
 
 
 # ---------------------------------------------------------------- the agent
@@ -363,7 +363,7 @@ def internet(monkeypatch):
     real = web.brave_search
     monkeypatch.setattr(web, "Fetcher", lambda sites: net.fetcher(sites))
     monkeypatch.setattr(web, "brave_search", lambda q, c, transport=None: real(q, c, httpx.MockTransport(lambda r: httpx.Response(200, json=HITS))))
-    vault.hold({"brave_api_key": KEY})
+    vault.hold({"auth_token": KEY})
     yield net
     vault.clear()
 

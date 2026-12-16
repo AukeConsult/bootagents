@@ -14,7 +14,7 @@ Nothing here imports `bootagents`."""
 import re
 
 import skills
-from functions import llm, skillset, sql, task as task_contract
+from functions import llm, params, skillset, sql, task as task_contract, vault
 
 ROLE = llm.DESIGNER                          # the role whose instructions (src/skills/skillset_designer.md) tell the model how to design
 TOOL = "propose_skillset"
@@ -181,7 +181,7 @@ def offline_proposal(description: str, cat: dict) -> dict:
             "text": ("Read only: never change data." if read_only else "") or "Use only the allowed roles.",
             "explanation": "Drafted without a model (offline stand-in): roles chosen by the words they share with the description"
                            + ("; the description says read only, so roles and tools that change data were left out" if read_only else "")
-                           + ". Set ANTHROPIC_API_KEY for a draft that weighs what each role is for."}
+                           + ". Set LLM_KEY in .env for a draft that weighs what each role is for."}
 
 
 # ---------------------------------------------------------------- the entry point
@@ -196,11 +196,17 @@ async def draft(description: str) -> dict:
         raise ValueError(f"the description is at most {MAX_DESCRIPTION} characters")
     cat = catalog()
     spec = tool_spec(cat)
-    turn = await llm.chat(ROLE, [{"role": "user", "content": request_text(description, cat)}], [spec], max_tokens=MAX_TOKENS)
+    key = params.target(skills.get(ROLE), "llm_key")                  # this process is no agent: it reads the key itself
+    held = vault.use_task_secrets(vault.gather([key]))
+    try:
+        turn = await llm.chat(ROLE, [{"role": "user", "content": request_text(description, cat)}], [spec], max_tokens=MAX_TOKENS)
+        online = llm.live(ROLE)
+    finally:
+        vault.reset_task_secrets(held)
     call = next((b for b in turn.blocks if b.get("type") == "tool_use" and b.get("name") == TOOL), None)
     if call is not None:
         args, source = dict(call["input"]), "model"
-    elif not llm.LIVE:
+    elif not online:
         args, source = offline_proposal(description, cat), "offline"
     else:
         raise RuntimeError("the model did not propose a skillset: try again, or describe it in other words")

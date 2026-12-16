@@ -1,0 +1,20 @@
+# The plain checker of repeat roles: {"result": ...} in, {"done", "feedback"} out. No model.
+role = "json_check"
+
+[[case]]
+id = "accepts-valid-json"
+input = '{"result": "{\"a\": 1}"}'
+checks = [{ type = "json", field = "done", equals = true }]
+
+[[case]]
+id = "says-why-it-is-not-json"
+input = '{"result": "{a: 1}"}'
+checks = [
+  { type = "json", field = "done", equals = false },
+  { type = "contains", value = "not valid JSON" },
+]
+
+[[case]]
+id = "takes-plain-text-as-the-result"
+input = "hello"
+checks = [{ type = "json", field = "done", equals = false }]

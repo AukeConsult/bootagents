@@ -78,7 +78,7 @@ def test_an_llm_agent_shrinks_the_history_it_keeps(monkeypatch):
     monkeypatch.setattr(llm, "chat", chat)
     monkeypatch.setitem(tools._REGISTRY, "web_fetch", tools.Tool("web_fetch", "d", {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
                                                                  lambda **a: "p" * 4000, ()))
-    monkeypatch.setattr(skills, "get", lambda name: SimpleNamespace(tools=("web_fetch",), instructions="x", output="o", kind="llm", name=name))
+    monkeypatch.setattr(skills, "get", lambda name: SimpleNamespace(tools=("web_fetch",), instructions="x", output="o", kind="llm", name=name, keep_tools=None))
     agent = LLMAgent("critic", 9400)
     agent.max_steps = 10
     job = Job(Task("t1", "read them", "critic", 0, 5, None, "", "", None))
@@ -125,7 +125,7 @@ def live(monkeypatch, usage):
     async def create(**kw):
         sent.update(kw)
         return SimpleNamespace(content=[SimpleNamespace(type="text", text="hi")], usage=usage)
-    async def client(): return SimpleNamespace(messages=SimpleNamespace(create=create))
+    async def client(key=""): return SimpleNamespace(messages=SimpleNamespace(create=create))
     monkeypatch.setattr(llm, "LIVE", True); monkeypatch.setattr(llm, "_client", client)
     return sent
 

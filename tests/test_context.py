@@ -99,7 +99,7 @@ def test_the_agent_class_the_runnable_builds_is_the_context_agent():
 
 @contextlib.contextmanager
 def context_agent(tmp_path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     port = free_port()
     proc = Context.popen("context", port)

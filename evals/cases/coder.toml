@@ -1,0 +1,58 @@
+# An llm role without tools. The rig does not run the code a model wrote: the judge reads it.
+role = "coder"
+
+[[case]]
+id = "writes-a-small-function"
+input = """Write a Python function slugify(title) that lower-cases the title, replaces every run of characters that are not
+letters or digits with one hyphen, and removes hyphens at the start and end. Use the standard library only."""
+checks = [
+  { type = "contains", value = "```python" },
+  { type = "regex", pattern = "def slugify" },
+  { type = "judge", rubric = "The function is correct Python that lower-cases, turns each run of characters that are not letters or digits into one hyphen, and strips hyphens from both ends, using only the standard library." },
+]
+judge_good = [
+  '''```python
+import re
+
+def slugify(title):
+    return re.sub(r"[\W_]+", "-", title.lower()).strip("-")
+```''',
+]
+judge_bad = [
+  '''```python
+def slugify(title):
+    return title.lower().replace(" ", "-")
+```''',
+  '''```python
+import re
+
+def slugify(title):
+    return re.sub(r"[^a-z0-9]", "-", title.lower())
+```''',
+]
+
+[[case]]
+id = "fixes-the-empty-list"
+input = """Review this Python function and fix it. It crashed in production when the list was empty:
+def average(xs):
+    return sum(xs) / len(xs)"""
+checks = [
+  { type = "regex", pattern = "def average" },
+  { type = "judge", rubric = "The corrected function does not divide by zero for an empty list, and the answer says what it returns or raises in that case." },
+]
+judge_good = [
+  '''```python
+def average(xs):
+    if not xs:
+        return 0.0
+    return sum(xs) / len(xs)
+```
+An empty list now gives 0.0.''',
+]
+judge_bad = [
+  '''```python
+def average(xs):
+    return sum(xs) / len(xs)
+```
+Make sure you never call it with an empty list.''',
+]

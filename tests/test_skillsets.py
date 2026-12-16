@@ -296,6 +296,7 @@ def test_the_spawn_tool_is_offered_only_within_the_skillsets_depth_and_roles():
 
 def test_a_tool_the_skillset_does_not_allow_is_not_offered_and_not_run():
     llm_agent = LLMAgent.__new__(LLMAgent)
+    llm_agent.role = "archivist"
     call = SimpleNamespace(name="note_add")
     refused = llm_agent.refuse_tool(job_under(READONLY), call)
     assert refused.error and "not allowed" in refused.text

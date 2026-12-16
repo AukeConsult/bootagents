@@ -119,7 +119,7 @@ async def stamps(port, text, service):
 
 
 def start(role, tmp_path, monkeypatch, env_id):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     if env_id: monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", env_id)
     port = free_port()
@@ -168,7 +168,7 @@ def test_send_task_uses_the_environment_unless_told_otherwise_and_returns_the_an
 
 
 def test_a_failed_task_carries_the_service_id_too(tmp_path, monkeypatch):
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False); monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False); monkeypatch.setenv("A2A_REGISTRY", str(tmp_path))
     port = free_port()
     proc = subprocess.Popen([sys.executable, "-c", BAD_LEAD, "lead", str(port)], stderr=subprocess.DEVNULL)
     try:

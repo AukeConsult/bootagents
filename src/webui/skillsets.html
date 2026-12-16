@@ -20,9 +20,9 @@ need and let a model suggest one, or write one yourself; then use it in a sessio
   does not allow is refused, and each sub-agent is handed the same rules with its task. A session keeps a snapshot of its skillset, so editing one
   later never changes a session that already used it. They are JSON files in <code>works/skillsets/</code>; the one called <code>default</code> is built
   in and allows everything.</p>
-  <p class="note">A skillset can also hold the <b>secrets</b> (passwords, tokens, keys) its roles need. They are written to its file only: they are never
-  sent with a task, never in a session, a log, a view or a download. The agent that runs a task under the skillset reads them from the file and hands
-  each sub-agent only what its role declares, the same way it hands down the values of <code>secrets.env</code>.</p>
+  <p class="note">A property takes a value or <code>@name</code>, the name of a value in <code>.env</code> (set on the <a href="setup">Setup</a> page); a
+  secret one only <code>@name</code>, so a skillset file never holds a password or a key. The highest level that sets a property wins: a role
+  of this skillset, then its shared values, then the standard role, then the built-in default.</p>
 </details>
 
 <div class="toolbar" id="sktools"></div>

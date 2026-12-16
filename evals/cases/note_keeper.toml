@@ -1,0 +1,15 @@
+# A plain agent that stores a note. No model.
+role = "note_keeper"
+
+[[case]]
+id = "stores-the-note"
+input = "Call the plumber on Tuesday"
+checks = [
+  { type = "json", field = "text", equals = "Call the plumber on Tuesday" },
+  { type = "db", query = "SELECT text FROM notes", equals = "Call the plumber on Tuesday" },
+]
+
+[[case]]
+id = "keeps-quotes-and-non-english-letters"
+input = "Ole's bøker: don't throw them out"
+checks = [{ type = "db", query = "SELECT text FROM notes", equals = "Ole's bøker: don't throw them out" }]

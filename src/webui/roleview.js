@@ -6,8 +6,9 @@ import {getSkillTemplate} from './api.js';
 
 const SHOWN = [['description', 'What it is for'], ['use_when', 'Use when'], ['avoid_when', 'Avoid when'], ['kind', 'Kind'], ['runnable', 'Runs as'],
                ['asks_user', 'Asks the user'], ['input', 'Input'], ['output', 'Output'], ['tools', 'Tools'], ['handler', 'Handler'],
-               ['database', 'Database'], ['connection', 'Connection (credential name)'], ['table', 'Table(s)'], ['sites', 'Sites'], ['search', 'Search'],
-               ['worker', 'Worker role'], ['check', 'Check role'], ['max_rounds', 'Max rounds'], ['max_requests', 'Max requests'],
+               ['database', 'Database'], ['connection', 'Connection'], ['table', 'Table(s)'], ['sites', 'Sites'], ['search', 'Search'],
+               ['worker', 'Worker role'], ['check', 'Check role'], ['max_rounds', 'Max rounds'], ['max_requests', 'Max requests'], ['endpoint', 'Endpoint'], ['auth_header', 'Token header'],
+               ['llm_model', 'Model'], ['llm_key', 'Model key'],
                ['credentials', 'Credentials (names only)'], ['spawnable', 'May be a sub-agent']];
 
 let dialog = null;

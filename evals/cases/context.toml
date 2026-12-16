@@ -1,0 +1,41 @@
+# The agent that writes the running summary of a task for the monitor page. The input has the form the page sends.
+role = "context"
+
+[[case]]
+id = "keeps-the-goal-and-the-answer"
+input = """Goal: plan a workshop for 12 people in April
+Agent: lead
+Context so far: none yet
+Since then:
+[lead] spawning 2 sub-agent(s): researcher, writer
+[lead] asking: which city should it be in?
+Now: the human answered: Bergen"""
+checks = [
+  { type = "contains", value = "Bergen" },
+  { type = "regex", pattern = "12|twelve" },
+  { type = "max_words", value = 120 },
+  { type = "judge", rubric = "It states the goal (a workshop for 12 people in April) and that the city chosen is Bergen, and adds no fact, opinion or item still to be done that is not in the task. Saying that the started sub-agents have not reported yet is fine." },
+]
+judge_good = [
+  "Goal: plan a workshop for 12 people in April. A researcher and a writer were started; the human chose Bergen as the city.",
+  "Goal: plan a workshop for 12 people in April. The human chose Bergen. The researcher and the writer have not reported yet.",
+]
+judge_bad = [
+  "Goal: plan a workshop for 12 people in April. Bergen was chosen and the venue has been booked.",
+  "A researcher and a writer are working on a workshop.",
+  "Goal: plan a workshop for 12 people in April. The human chose Bergen. Still open: the venue, the budget and the agenda.",
+]
+
+[[case]]
+id = "updates-the-earlier-context"
+input = """Goal: plan a workshop for 12 people in April
+Agent: lead
+Context so far: A workshop for 12 people in April is being planned. The human chose Bergen.
+Since then:
+[lead] spawning 1 sub-agent(s): writer
+Now: result: The venue is booked for 9 April."""
+checks = [
+  { type = "contains", value = "Bergen" },
+  { type = "regex", pattern = "9 April|April 9" },
+  { type = "max_words", value = 120 },
+]

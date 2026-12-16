@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · Setup</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<div class="pagehead">
+  <h1>Setup</h1>
+</div>
+<p class="note wide">A skill or a skillset refers to a value as <code>@name</code>. The values are the lines of <code>.env</code>, the one
+file they live in; this page sets and removes them. They are read from the next task on.</p>
+<p class="note wide">A <b>secret</b> (a key, a token, a connection string) can be set, replaced and removed here, but it is never shown
+again. The program's own <code>BOOTAGENTS_</code> and <code>A2A_</code> settings are not listed: edit those in the file.</p>
+<small id="setupfile"></small>
+
+<form id="setupform" class="f wide" autocomplete="off">
+  <div id="setuplist"></div>
+  <div class="btns"><button type="submit" id="setupsave">Save</button> <span id="setupmsg"></span></div>
+</form>
+
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

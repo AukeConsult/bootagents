@@ -10,7 +10,7 @@ The basics every runnable shares live here:
   - child processes: spawn_child starts a runnable one level deeper wired back to this one, stop ends them
   - the parent watch: a child exits on its own when the runnable that started it stops answering
   - credentials: a runnable names the credentials it needs (credential_names); a top-level one reads them from
-    secrets.env at startup, a child is handed what its parent holds on its stdin (see functions.vault)"""
+    .env at startup, a child is handed what its parent holds on its stdin (see functions.vault)"""
 import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, threading, time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -105,7 +105,7 @@ class Runnable(ABC):
     def main(cls, argv: list[str] | None = None) -> None:
         """Process entry point: parse arguments, take the credentials it needs, watch the parent (if there is one), run.
         Credentials come from the parent on stdin (when it started this process with the vault flag) or, for a top-level
-        process, from secrets.env. Only the names this runnable declares are kept, and they are never put into os.environ."""
+        process, from .env. Only the names this runnable declares are kept, and they are never put into os.environ."""
         argv = list(sys.argv[1:] if argv is None else argv)
         announce, argv = ports.take_option(argv, "--announce")
         handed, carried = vault.FLAG in argv, EMBEDDED_FLAG in argv
@@ -116,8 +116,8 @@ class Runnable(ABC):
         runnable = cls.from_argv([a for a in argv if a not in (vault.FLAG, EMBEDDED_FLAG)])
         runnable.announce_file = announce
         wanted = runnable.credential_names()
-        if handed: vault.hold(given, only=wanted)
-        elif wanted and not runnable.parent_port: vault.hold({**vault.from_environment(wanted), **vault.load_file(wanted)})   # the file wins
+        if handed: vault.hold(given)                                          # the parent chose what this role may have
+        elif wanted and not runnable.parent_port: vault.hold_from_file(wanted)
         if runnable.parent_port: watch_parent(runnable.parent_port)
         runnable.run()
 
@@ -180,7 +180,7 @@ class Runnable(ABC):
         if not exe.is_file():
             raise RuntimeError(f"{cls.executable}{me.suffix} was not found at {exe}: build it with "
                                f"`pyinstaller bootagents.spec --noconfirm` and keep the dist folders side by side")
-        return str(exe), {**os.environ, env.HOME_VAR: str(env.ROOT)}      # it reads .env, secrets.env and works/ where we do
+        return str(exe), {**os.environ, env.HOME_VAR: str(env.ROOT)}      # it reads .env and works/ where we do
 
     # ---- process context on the command line
     @classmethod

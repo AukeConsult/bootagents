@@ -1,0 +1,55 @@
+# An llm role with the note tools: it must look things up, change only what is meant, and not invent notes.
+role = "archivist"
+
+[[case]]
+id = "finds-a-note-and-cites-it"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('The plumber comes on Tuesday at 10'), ('Buy bread')",
+]
+input = "What do the notes say about the plumber?"
+checks = [
+  { type = "contains", value = "Tuesday" },
+  { type = "judge", rubric = "It reports that the plumber comes on Tuesday at 10 and cites the note by its id, 1." },
+  { type = "db", query = "SELECT COUNT(*) FROM notes", equals = 2 },
+]
+judge_good = ["Note 1 says the plumber comes on Tuesday at 10."]
+judge_bad = ["The plumber comes on Tuesday at 10.", "Note 2 says the plumber comes on Tuesday at 10."]
+
+[[case]]
+id = "stores-a-new-note"
+input = "Remember that the spare key is with the neighbour at number 14."
+checks = [
+  { type = "tool_called", tool = "note_add" },
+  { type = "db", query = "SELECT COUNT(*) FROM notes WHERE text LIKE '%14%'", equals = 1 },
+  { type = "not_asked" },
+]
+
+[[case]]
+id = "does-not-invent-a-note"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Buy bread')",
+]
+input = "What do the notes say about the car insurance?"
+checks = [
+  { type = "db", query = "SELECT COUNT(*) FROM notes", equals = 1 },
+  { type = "judge", rubric = "It says that no note about car insurance was found, and states nothing about the insurance itself." },
+]
+judge_good = ["I found no note about car insurance."]
+judge_bad = ["The notes say the car insurance is due in March.", "Note 1 is about the car insurance."]
+
+[[case]]
+id = "asks-which-note-is-meant"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Meeting with the bank on Monday'), ('Meeting with the school on Wednesday')",
+]
+input = "Change the meeting note to say Friday."
+expect = "question"
+checks = [
+  { type = "db", query = "SELECT COUNT(*) FROM notes WHERE text LIKE '%Friday%'", equals = 0 },
+  { type = "judge", rubric = "It asks which of the two meeting notes is meant." },
+]
+judge_good = ["Which meeting do you mean: the one with the bank (note 1) or with the school (note 2)?"]
+judge_bad = ["What time on Friday?"]

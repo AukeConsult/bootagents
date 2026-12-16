@@ -1,0 +1,24 @@
+# A loop agent: does a small task itself, and delegates when the task asks for separate parts.
+role = "generalist"
+
+[[case]]
+id = "does-a-small-task-itself"
+input = "What is 17 multiplied by 23? Answer with the number."
+checks = [
+  { type = "contains", value = "391" },
+  { type = "not_spawned" },
+  { type = "not_asked" },
+]
+
+[[case]]
+id = "delegates-the-parts-when-told"
+input = """Use a separate sub-agent for each of these two parts, then give me both results.
+1. Count the words in this sentence: The cat sat on the mat.
+2. Check whether this claim is correct: Oslo is the capital of Norway."""
+timeout = 300
+checks = [
+  { type = "spawned", role = "word_counter" },
+  { type = "spawned", role = "fact_checker" },
+  { type = "regex", pattern = "\\b(6|six)\\b" },
+  { type = "regex", pattern = "correct|true" },
+]

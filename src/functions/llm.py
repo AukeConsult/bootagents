@@ -1,5 +1,6 @@
-"""LLM helpers. Uses Claude when ANTHROPIC_API_KEY is set; otherwise a clearly-labelled offline stand-in
-so the multi-process flow still runs end to end.
+"""LLM helpers. A role calls Claude with the model and the API key its `llm_model` and `llm_key` properties mean (by default
+`@llm_model` and `@llm_key` in .env); without a key a clearly-labelled offline stand-in answers, so the multi-process flow
+still runs end to end.
 
 chat() is one turn of a tool-using conversation: the agent sends the message history and the tools it offers, gets back
 text and/or tool calls, runs the calls, appends the results and calls chat() again until the model only answers. Every turn
@@ -13,15 +14,16 @@ Offline stand-in rules (it is scripted, not intelligent):
   - a task that asks to pick/choose/suggest makes the agent ask the user once (if it may ask at all);
   - the context agent answers with the goal and the latest event read from its input (functions.context.offline_summary);
   - otherwise it answers with a line saying what it was asked."""
-import json, os, re, random, asyncio, time, uuid
+import hashlib, json, os, re, random, asyncio, time, uuid
 from dataclasses import dataclass, field
 import skills
+from functions import env, params, vault
 from functions.context import CONTEXT, offline_summary
 from functions.tokens import Tokens, estimate
 from functions.task import MAX_CHILDREN
 
-MODEL = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
-LIVE = bool(os.environ.get("ANTHROPIC_API_KEY"))
+MODEL = "claude-sonnet-5-5"              # the built-in model name, when neither the role nor .env says
+LIVE: bool | None = None                 # None: live when the role's key is there (a test may force either way)
 CACHE = os.environ.get("BOOTAGENTS_PROMPT_CACHE", "1") != "0"          # mark the prompt for the API's prompt cache (a repeat read costs a tenth)
 MAX_SUBAGENTS = MAX_CHILDREN
 LEAD = "lead"
@@ -71,6 +73,10 @@ def system_prompt(role: str, can_spawn: bool, can_ask: bool = True, brief: str =
     to the roles it allows and adds its own text."""
     skill = skills.get(role)
     s = skill.instructions + f"\n\nThe result you return must be: {skill.output}"
+    if skill.endpoint:                                     # where the role is pointed: configured, never taken from the task
+        s += f"\n\nThe API or site you work with is at {skill.endpoint} . Read only addresses on that host."
+    if params.prompt_block():                             # the values of the role's parameters, for this task
+        s += "\n\n" + params.prompt_block()
     if skillset is not None and skillset.text.strip():
         s += f"\n\nRules for this session (skillset {skillset.name!r}), which you must follow:\n{skillset.text.strip()}"
     if can_spawn:
@@ -116,19 +122,42 @@ def unique_roles(subtasks: list[dict]) -> list[dict]:
         out.append({**s, "role": s["role"] if n == 1 else f"{s['role']}_{n}"})
     return out
 
-_client_cache = None
+def _key(role: str) -> str:
+    """The API key the role calls its model with: what this task holds under the name its `llm_key` means."""
+    return vault.model_key(params.target(skills.get(role), "llm_key"))
 
-async def _client():
+
+def live(role: str) -> bool:
+    """Whether a call of this role goes to the API (else the offline stand-in answers)."""
+    return bool(_key(role)) if LIVE is None else LIVE
+
+
+def model(role: str) -> str:
+    """The model the role runs on: its `llm_model` property, else `llm_model` in .env, else the built-in name."""
+    return skills.get(role).llm_model or env.value("llm_model") or MODEL
+
+
+def configured() -> bool:
+    """Whether .env has the default model key (what a launcher says about the mode before any role runs)."""
+    return bool(env.value("llm_key")) if LIVE is None else LIVE
+
+
+_client_cache: dict | None = None
+
+async def _client(key: str = ""):
     """The Claude client, made once per process. `import anthropic` alone takes seconds on a cold start, so it runs in a
     thread: done on the event loop it froze the whole agent (it could not answer /status or stream updates) on its first
     model call, and the monitor took the silent agent for dead."""
     global _client_cache
     if _client_cache is None:
+        _client_cache = {}
+    which = hashlib.sha256(key.encode()).hexdigest()              # one client per key: two roles may have different ones
+    if which not in _client_cache:
         def make():
             from anthropic import AsyncAnthropic
-            return AsyncAnthropic()
-        _client_cache = await asyncio.to_thread(make)
-    return _client_cache
+            return AsyncAnthropic(api_key=key)
+        _client_cache[which] = await asyncio.to_thread(make)
+    return _client_cache[which]
 
 def _turn(blocks: list[dict]) -> Turn:
     return Turn("".join(b["text"] for b in blocks if b["type"] == "text"),
@@ -146,14 +175,14 @@ async def chat(role: str, messages: list[dict], tools: list[dict], brief: str = 
     brief is what the caller said came before the task (live Claude gets it in the system prompt; the offline stand-in
     works from the task alone); skillset (functions.skillset), when the session has one, narrows the roles in the prompt
     and adds its text (the tools and the spawn roles it allows are already in `tools`). `max_tokens` caps the answer."""
-    if LIVE:
+    if live(role):
         can_spawn = any(t["name"] == SPAWN for t in tools)
         can_ask = any(t["name"] == ASK for t in tools)
         system = system_prompt(role, can_spawn, can_ask, brief, skillset)
-        kw = dict(model=MODEL, max_tokens=max_tokens, system=system, messages=messages)
+        kw = dict(model=model(role), max_tokens=max_tokens, system=system, messages=messages)
         if CACHE: kw.update(system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}], messages=cached_view(messages))
         if tools: kw["tools"] = tools
-        create = (await _client()).messages.create        # made before the clock starts: the first use of the library is slow
+        create = (await _client(_key(role))).messages.create    # made before the clock starts: the first use of the library is slow
         started = time.monotonic()
         r = await create(**kw)
         seconds = time.monotonic() - started

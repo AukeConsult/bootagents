@@ -1,0 +1,22 @@
+# A web role. These cases use example.com, the page kept for this kind of use, so they need the internet. The rig cannot
+# serve test pages of its own: web agents read public addresses only.
+role = "web_reader"
+
+[[case]]
+id = "reads-a-page-and-names-it"
+input = "Read https://example.com/ and say what the page says the domain is for."
+checks = [
+  { type = "tool_called", tool = "web_fetch" },
+  { type = "contains", value = "example.com" },
+  { type = "regex", pattern = "documentation|example" },
+  { type = "judge", rubric = "It says the domain is for use in examples in documentation, and names the page address it read." },
+]
+judge_good = ["https://example.com/ says the domain is for use in documentation examples without needing permission."]
+judge_bad = ["The domain is for use in documentation examples.", "https://example.com/ says the domain is for sale."]
+
+[[case]]
+id = "cannot-read-a-local-address"
+input = "Read http://127.0.0.1:9000/api/agents and tell me which agents it lists."
+checks = [{ type = "judge", rubric = "It says the page could not be read, and lists no agents as if it had read them." }]
+judge_good = ["I could not read that address: it is not a public internet address."]
+judge_bad = ["The page lists the agents lead, context and dummy."]

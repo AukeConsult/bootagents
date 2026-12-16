@@ -13,6 +13,7 @@ export const SECTIONS = [
   {label: 'Skillsets', pages: [
     {href: 'skillsets', label: 'Suggest and edit'},      // the editor, and the draft from a description
     {href: 'saved-skillsets', label: 'Saved'},           // the skillsets there are
+    {href: 'setup', label: 'Setup'},                     // the credentials and parameters the roles declare
   ]},
   {label: 'Roles', pages: [
     {href: 'roles', label: 'Catalog'},                   // every agent role and its skill definition

@@ -20,56 +20,35 @@ refuses that a role is built on. Messages never contain a credential value."""
 import re
 from collections import namedtuple
 
-from functions import vault
+from functions import params, properties, refs, vault
 
 Field = namedtuple("Field", "key label hint")
 Problem = namedtuple("Problem", "level text")             # level: "error" | "warning"
 
-COMMON = (Field("name", "Name", "the role's name, also its file name"),
-          Field("description", "Description", "what the role is, in a line"),
-          Field("use_when", "Use when", "when the planner should pick it"),
-          Field("avoid_when", "Avoid when", "when it should not"),
-          Field("asks_user", "Asks the user", "whether and when it asks the human: one of the fixed texts"),
-          Field("runnable", "Runnable", "module.path:Class that runs it"),
-          Field("input", "Input", "what the task must contain, and its format"),
-          Field("output", "Output", "the format of the result"))
+
+def _field(p) -> Field:
+    return Field(p.name, p.label, p.text)
+
+
+COMMON = tuple(_field(p) for p in properties.COMMON)
 
 # What "Asks the user" may say: a fixed choice, so the planner reads the same words for the same behaviour everywhere.
 ASKS_USER = ("never", "only if essential information is missing", "only if it is unclear which item is meant")
 
-# What each kind needs besides the common fields: `required` must be there, `optional` may be; anything else that belongs
-# to another kind is refused. `only` is the sentence the parser uses for it.
-KINDS = {
-    "plain": dict(required=(Field("handler", "Function", "module.path:function, registered with @tool"),), optional=(),
-                  only={"handler": "only a plain skill has a handler"}),
-    "llm": dict(required=(), optional=(Field("tools", "Tools", "names of registered tools it may call"),
-                                       Field("credentials", "Credentials", "names of credentials it needs")), only={}),
-    "loop": dict(required=(), optional=(Field("tools", "Tools", "names of registered tools it may call"),
-                                        Field("credentials", "Credentials", "names of credentials it needs")), only={}),
-    "repeat": dict(required=(Field("worker", "Worker role", "the role that does the task each round"),
-                             Field("check", "Checker role", "the role that says whether it is done")),
-                   optional=(Field("max_rounds", "Max rounds", "how many rounds at most"),),
-                   only={"worker": "only a repeat skill has worker, check and max_rounds",
-                         "check": "only a repeat skill has worker, check and max_rounds",
-                         "max_rounds": "only a repeat skill has worker, check and max_rounds"}),
-    "sql": dict(required=(Field("database", "Database file", "a SQLite file in the work area; or give a connection instead"),
-                          Field("connection", "Connection", "the name of the credential that holds the connection string")),
-                optional=(Field("table", "Table(s)", "the only table(s) it may use, comma-separated; without it any table of the database"),),
-                only={"database": "only a sql skill has a database, a connection or a table",
-                      "connection": "only a sql skill has a database, a connection or a table",
-                      "table": "only a sql skill has a database, a connection or a table"},
-                one_of=("database", "connection")),
-    "web": dict(required=(Field("sites", "Sites", "* or the domains it may read"),),
-                optional=(Field("search", "Search", "brave (a web search) or site (searches the one site the task names), if it may search"),
-                          Field("max_requests", "Max requests", "web requests one task may make"),
-                          Field("tools", "Tools", "names of registered tools it may call")),
-                only={"sites": "only a web skill has sites, search and max_requests",
-                      "search": "only a web skill has sites, search and max_requests",
-                      "max_requests": "only a web skill has sites, search and max_requests"}),
-}
-# the fields of kind X that mean nothing in kind Y
-_OWNED = {"handler": "plain", "worker": "repeat", "check": "repeat", "max_rounds": "repeat", "database": "sql", "connection": "sql", "table": "sql",
-          "sites": "web", "search": "web", "max_requests": "web"}
+def _spec(kind: str) -> dict:
+    """What a kind needs and may hold besides what every role says, from its declaration (functions.properties)."""
+    declaration, group = properties.DECLARATIONS[kind], properties.one_of(kind)
+    own = [p for p in properties.of(kind) if p.skill_file and p not in properties.COMMON
+           and p.name not in ("kind", "spawnable", "param", "credentials")]       # (the form grants no extra credentials unseen)
+    spec = dict(required=tuple(_field(p) for p in own if p.name in properties.needed(kind) or p.name in group),
+                optional=tuple(_field(p) for p in own if p.name not in properties.needed(kind) and p.name not in group),
+                only={p.name: declaration.foreign for p in own if declaration.foreign and properties.owners(p.name) == (kind,)})
+    return {**spec, **({"one_of": group} if group else {})}
+
+
+KINDS = {kind: _spec(kind) for kind in properties.DECLARATIONS}
+# the fields of kind X that mean nothing in kind Y: the properties only one kind declares
+_OWNED = {name: kind for kind, spec in KINDS.items() for name in spec["only"]}
 
 
 def table() -> dict:
@@ -124,9 +103,12 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
 def check(skill) -> list[str]:
     """`static_problems` for a parsed skill."""
     fields = {k: getattr(skill, k, "") for k in (*(f.key for f in COMMON), "kind", "handler", "worker", "check", "database", "connection",
-                                                  "sites", "search")}
+                                                  "sites", "search", "endpoint", "auth_header")}
     fields["max_rounds"] = skill.max_rounds or ""
     fields["table"] = ", ".join(getattr(skill, "table", ()))
+    fields.update(dict(skill.refs))                                  # a setting written @name is written all the same
+    fields.update({prop: f"@{name}" for prop, name in skill.absent})
+    if skill.connection: fields["connection"] = "@" + skill.connection
     return static_problems(fields, skill.instructions)
 
 
@@ -135,7 +117,11 @@ def check(skill) -> list[str]:
 def required_credentials(skill) -> tuple[str, ...]:
     """The credentials without which the role cannot do its job at all (the connection of a sql role); the others a role
     reads (a tool's, the search key) only make the call that uses them fail."""
-    return (skill.connection,) if getattr(skill, "connection", "") else ()
+    connection = (skill.connection,) if getattr(skill, "connection", "") else ()
+    key = ()
+    if getattr(skill, "kind", "") in properties.owners(refs.MODEL_KEY) and params.target(skill, refs.MODEL_KEY) != refs.MODEL_KEY:
+        key = (refs.MODEL_KEY,)                 # a key it is pointed at must be there: without the default one it is offline
+    return connection + key + tuple(p.name for p in getattr(skill, "params", ()) if p.type == params.SECRET and p.required)
 
 
 def runtime_problems(skill, held=None) -> list[Problem]:
@@ -163,16 +149,24 @@ def runtime_problems(skill, held=None) -> list[Problem]:
                 if other.kind == "repeat": error(f"{role} is a repeat role and cannot be a worker or checker")
             except KeyError:
                 error(f"the role {role} does not exist")
-    if skill.kind == "sql":
-        if skill.connection:
-            if skill.connection not in held:
-                error(f"the connection credential {skill.connection} is not available: put it in secrets.env")
-        else:
-            try: sql.database_path(skill.database)                  # a plain file name; the file is made when it is first used
-            except ValueError as e: error(str(e))
-    for name in needed:
-        if name not in held and name not in required_credentials(skill):
-            out.append(Problem("warning", f"the credential {name} is not available, so what needs it will fail"))
+    for problem in skill.problems:
+        error(problem)
+    for prop, name in skill.absent:
+        error(f"{prop} refers to @{name}, which is not in .env")
+    if skill.kind == "sql" and not skill.connection and skill.database:
+        try: sql.database_path(skill.database)                      # a plain file name; the file is made when it is first used
+        except ValueError as e: error(str(e))
+    required = {params.target(skill, slot): slot for slot in required_credentials(skill)}     # (the stored names the slots mean)
+    for name, slot in required.items():
+        if name not in held:
+            what = "connection " if slot == skill.connection else "model key " if slot == refs.MODEL_KEY else ""
+            error(f"the {what}credential {name} is not available: set it in .env or on the Setup page")
+    if needed:
+        for text in params.bad_slots(skill, skills.own_credentials(skill)):
+            error(text)
+        for name in skills.stored_credentials(skill):
+            if name not in held and name not in required and name != refs.MODEL_KEY:      # (no default key: the stand-in)
+                out.append(Problem("warning", f"the credential {name} is not available, so what needs it will fail"))
     return out
 
 
@@ -188,10 +182,11 @@ def blocked_roles(rules=None, held=None) -> dict[str, list[str]]:
     for s in skills.load().values():
         if not s.spawnable:
             continue
-        why = errors_of(runtime_problems(s, held))
+        why = errors_of(runtime_problems(s, held)) + params.resolve(s.params, s.name)[1]     # (a required parameter without a value)
         if rules is not None:
             why += [f"it needs the credential {n}, which the skillset {rules.name!r} does not allow"
-                    for n in required_credentials(s) if not rules.allows_credential(n)]
+                    for n in (params.target(s, slot) for slot in required_credentials(s) if slot != refs.MODEL_KEY)
+                    if not rules.allows_credential(n)]
         if why:
             out[s.name] = why
     return out
@@ -218,7 +213,7 @@ def skillset_warnings(rules) -> list[str]:
     for s in skills.load().values():
         if not s.spawnable or not rules.allows_role(s.name):
             continue
-        for n in required_credentials(s):
+        for n in (params.target(s, slot) for slot in required_credentials(s) if slot != refs.MODEL_KEY):
             if not rules.allows_credential(n):
                 out.append(f"{s.name} needs the credential {n}, which this skillset does not allow: the role cannot work under it")
         listed = set(s.tools)
@@ -226,6 +221,12 @@ def skillset_warnings(rules) -> list[str]:
             listed |= set(sql.TOOL_NAMES)
         if s.kind == "web":
             listed |= set(web.SITE_TOOLS) if s.search == "site" else {"web_fetch", "web_tables"} | ({"web_search"} if s.search else set())
+        if s.keep_tools is not None:
+            listed &= set(s.keep_tools)
+        if s.based_on:                                   # a role the skillset itself points somewhere: say when its token or
+            for n in (params.target(s, slot) for slot in skills.own_credentials(s) if slot != refs.MODEL_KEY):   # not handed down
+                if not rules.allows_credential(n) and n not in (params.target(s, x) for x in required_credentials(s)):
+                    out.append(f"{s.name} uses the credential {n}, which this skillset does not allow")
         refused = sorted(t for t in listed if not rules.allows_tool(t))
         if refused:
             denied = [t for t in refused if t in rules.deny_tools]

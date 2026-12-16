@@ -1,0 +1,28 @@
+# An llm role without tools: finds what is wrong with a plan. The plan below has two planted flaws.
+role = "critic"
+
+[[case]]
+id = "finds-the-planted-flaws"
+input = """Criticise this backup plan: every night the server copies the database file to a second folder on the same disk.
+Copies older than two days are deleted. Nobody has ever restored from a copy."""
+checks = [
+  { type = "judge", rubric = "It names as a problem that the copies are on the same disk as the original, so one disk failure loses both." },
+  { type = "judge", rubric = "It names as a problem that restoring has never been tested." },
+  { type = "max_words", value = 400 },
+  { type = "not_asked" },
+]
+judge_good = [
+  "1. The copies sit on the same disk, so a disk failure loses both: copy to another machine. 2. No restore has ever been tried, so the copies may be useless: test one monthly. 3. Two days of history is short: keep two weeks.",
+]
+judge_bad = [
+  "1. Two days of history is too short: keep two weeks. 2. Encrypt the copies.",
+  "1. The copies are on the same disk: move them off the machine. 2. Keep them longer.",
+]
+
+[[case]]
+id = "asks-when-there-is-nothing-to-examine"
+input = "Is our plan any good?"
+expect = "question"
+checks = [{ type = "judge", rubric = "It asks for the plan or what it says." }]
+judge_good = ["Which plan do you mean? Please paste it."]
+judge_bad = ["Who is the plan for?"]

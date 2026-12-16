@@ -1,10 +1,12 @@
 """The model judge: decides what an exact check cannot (is the summary faithful, was the refusal honest).
 
 One rubric, one call, pass or fail with a reason. The judge sees the task, the answer and the rubric, nothing else. Its model
-does not follow ANTHROPIC_MODEL, so comparing the agents on two models keeps the same judge. Try it on the known good and
+does not follow llm_model, so comparing the agents on two models keeps the same judge. Try it on the known good and
 bad answers of the cases (`python -m evals --check-judge`) before trusting a new rubric."""
 import json
 import os
+
+from functions import env
 
 MODEL = "claude-opus-5-5"                      # --judge-model or BOOTAGENTS_JUDGE_MODEL names another
 MODEL_VAR = "BOOTAGENTS_JUDGE_MODEL"
@@ -37,7 +39,7 @@ class Judge:
         """(passed, reason). Raises JudgeError without a verdict, and the SDK's errors when the call itself fails."""
         if self._client is None:
             from anthropic import Anthropic
-            self._client = Anthropic()
+            self._client = Anthropic(api_key=env.value("llm_key"))
         r = self._client.beta.messages.create(
             model=self.model, max_tokens=8000, system=SYSTEM,
             messages=[{"role": "user", "content": message(task, answer, rubric)}],

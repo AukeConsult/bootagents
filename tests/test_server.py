@@ -21,7 +21,7 @@ def kill_tree(proc):
 
 def start_server(tmp_path, monkeypatch, timeout=60):
     """Start bootagents-server with a private registry; returns (process, page port, lead port, context port) from its own report."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
     proc = subprocess.Popen([sys.executable, "-m", "bootagents.server"], stdout=subprocess.PIPE, text=True)
     line, deadline = "", time.time() + timeout

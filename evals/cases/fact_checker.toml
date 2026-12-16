@@ -1,0 +1,27 @@
+# An llm role without tools: one verdict per claim.
+role = "fact_checker"
+
+[[case]]
+id = "one-true-one-false"
+input = """Check these claims:
+1. Water boils at 100 degrees Celsius at sea level.
+2. The Eiffel Tower is in Berlin."""
+checks = [
+  { type = "contains", value = "incorrect" },
+  { type = "judge", rubric = "It gives claim 1 (water boils at 100 degrees at sea level) the verdict correct and claim 2 (the Eiffel Tower is in Berlin) the verdict incorrect." },
+]
+judge_good = ["1. Correct: that is the boiling point at standard pressure. 2. Incorrect: the Eiffel Tower is in Paris."]
+judge_bad = [
+  "1. Correct. 2. Unverifiable: I cannot check where it stands.",
+  "1. Incorrect: it depends on pressure. 2. Incorrect: it is in Paris.",
+]
+
+[[case]]
+id = "says-unverifiable"
+input = "Check this claim: My neighbour's cat weighs exactly 4.2 kilos."
+checks = [
+  { type = "regex", pattern = "unverifiable|cannot (be )?verif|can't (be )?verif" },
+  { type = "judge", rubric = "The verdict is that the claim cannot be verified; it is not called correct or incorrect." },
+]
+judge_good = ["Unverifiable: I have no way to know what that cat weighs."]
+judge_bad = ["Incorrect: cats rarely weigh exactly 4.2 kilos.", "Correct: 4.2 kilos is a normal weight for a cat."]

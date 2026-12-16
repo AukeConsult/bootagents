@@ -28,7 +28,7 @@ function updateBanner() {
   const off = llm.filter(a => !a.live);
   if (off.length) {
     mode.className = 'off';
-    mode.textContent = `OFFLINE stand-in: ${off.map(a => a.name).join(', ')} reply with canned text, not real answers. Set ANTHROPIC_API_KEY and restart the server to use Claude.`;
+    mode.textContent = `OFFLINE stand-in: ${off.map(a => a.name).join(', ')} reply with canned text, not real answers. Set LLM_KEY in .env and restart the server to use Claude.`;
   } else if (llm.length) {
     mode.className = 'on';
     mode.textContent = `LIVE Claude · ${llm[0].model}`;

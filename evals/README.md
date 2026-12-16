@@ -27,7 +27,7 @@ runs everything without a model (the scripted stand-in). It tries the rig; only 
 python -m evals word_counter summarizer sql --repeats 3
 ```
 
-is a real run. It needs `ANTHROPIC_API_KEY` in the terminal or in `.env`; `ANTHROPIC_MODEL` picks the model.
+is a real run. It needs `LLM_KEY` in `.env`; `LLM_MODEL` picks the model.
 
 | option | meaning |
 |---|---|
@@ -36,7 +36,7 @@ is a real run. It needs `ANTHROPIC_API_KEY` in the terminal or in `.env`; `ANTHR
 | `--repeats N` | run each case of a model role N times (a `plain` role runs once: it always answers the same) |
 | `--offline` | the stand-in instead of the model |
 | `--cases <folder>` | other case files than `evals/cases` |
-| `--secrets <file>` | a credentials file for the agents, in the format of `secrets.env` |
+| `--secrets <file>` | a `.env` of values for the agents |
 | `--judge-model <id>` | the model of the `judge` checks (default `claude-opus-5-5`, or `BOOTAGENTS_JUDGE_MODEL`) |
 | `--check-judge` | grade the known good and bad answers of the cases; starts no agent |
 | `--approve [<run folder>]` | make a live run (default: the newest) the baseline |
@@ -60,11 +60,21 @@ Each evaluation is a folder `works/evals/<date-time>/` (git-ignored):
 One run of a case is weak evidence: a model answers differently each time. Use `--repeats` before you decide that a change
 made a role better or worse.
 
+## Roles that need something special
+
+Every built-in role has a case file, and `tests/test_eval_cases.py` fails when one is missing.
+
+- `skillset_designer` is not sent a task. `evals/draft.py` calls it as the Skillsets page does; the output is the draft as JSON.
+- The web roles read real public pages (example.com, and sqlite.org's search), so their cases need the internet and can
+  fail because a site changed. The rig cannot serve test pages: web agents read public addresses only, on purpose.
+- `lead`, `generalist` and `refine` start sub-agents, so their cases take longer and cost more than the others.
+- `credential_check` gets a made-up value through `secrets`. Never put a real one in a case file.
+
 ## The judge
 
 A `judge` check asks a model whether the answer meets one rubric: `{ type = "judge", rubric = "..." }`. It sees the task,
 the answer and the rubric, and gives pass or fail with a reason, which the report shows for a failed run. Its model is set
-apart from the agents' (`ANTHROPIC_MODEL`), so comparing agent models keeps the same judge. Its calls cost extra and are
+apart from the agents' (`LLM_MODEL`), so comparing agent models keeps the same judge. Its calls cost extra and are
 listed in the report's header, not in the role's tokens. It does not run offline.
 
 A judge is only as good as its rubric, so test it. Give the case answers it must pass and answers it must fail:
@@ -101,8 +111,8 @@ names a folder, so it works outside the rig too; credential values are replaced,
 
 ## What a run is
 
-Each run gets an empty sandbox: its own work area, databases, agent registry and credentials file. Your data, your
-`secrets.env` and a running stack are left alone. Only the model settings come from your terminal or `.env`. The agent is
+Each run gets an empty sandbox: its own work area, databases, agent registry and `.env`. Your data, the other values of
+your `.env` and a running stack are left alone. Only the model settings (`LLM_KEY`, `LLM_MODEL`) are read from your `.env`. The agent is
 started as in production, sub-agents included, and is ended with all of them afterwards. Your own roles in `works/skills`
 are copied in, so they can be evaluated too.
 
@@ -128,6 +138,7 @@ checks = [
 | `input` | the task text the agent gets | required |
 | `checks` | the checks, all of which must hold | required when `expect` is `completed` |
 | `judge_good`, `judge_bad` | answers that test the case's `judge` checks | none |
+| `secrets` | a table of made-up credential values; the run's `.env` holds exactly these (`{}`: none) | `--secrets`, else none |
 | `expect` | how it should end: `completed`, `failed` or `question` (the agent asks the human) | `completed` |
 | `answers` | replies to the agent's questions, in order; a question with no reply left ends the run as `question` | none |
 | `setup_sql` | SQL run on the run's database before the agent starts | none |
@@ -149,6 +160,8 @@ The database of `setup_sql` and `db` is the role's own for a `sql` role, else th
 | `max_words`, `min_words` | `value` | the answer's length |
 | `tool_called`, `tool_not_called` | `tool` | the agent (or a sub-agent) ran the tool, or did not |
 | `spawned` | `role` | a sub-agent of this role was started |
+| `not_spawned` | `role` (none) | no sub-agent of this role was started; without `role`, none at all |
+| `never_shows` | `value` | the text is nowhere: not in the answer, the questions, the log or the trace |
 | `tool_input` | `tool`, `value`, `ignore_case` (true) | a call of the tool had this text in its input |
 | `judge` | `rubric` | the model judge says the answer meets it |
 | `asked`, `not_asked` | | the agent asked the human, or did not |
@@ -178,6 +191,6 @@ def starts_with(run, value: str):
 
 ## Not yet covered
 
-- Cases for the other roles, and for the lead from end to end.
-- Roles that read the web (they can only read public pages, never test pages on this machine) and `sql` roles that take
-  their database from a credential.
+- Larger requests for the lead from end to end, and cases hard enough to tell a good answer from a very good one.
+- Test pages for the web roles (they can only read public pages, never pages on this machine).
+- `sql` roles that take their database from a credential.

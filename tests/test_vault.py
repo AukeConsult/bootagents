@@ -14,7 +14,7 @@ from a2a.types import TaskState
 from skills import Skill
 
 from bootagents.worker import Worker
-from functions import llm, tools, vault
+from functions import env, llm, tools, vault
 from functions.core.agent import Done, Job, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import free_port
@@ -33,36 +33,28 @@ def empty_vault():
     vault.clear()
 
 
-@pytest.fixture
-def secrets_file(tmp_path, monkeypatch):
-    """A secrets.env the code under test will read (BOOTAGENTS_SECRETS)."""
-    path = tmp_path / "secrets.env"
-    monkeypatch.setenv(vault.PATH_VAR, str(path))
-    return path
+# ---------------------------------------------------------------- where values come from: .env (the `dotenv` fixture)
+
+def test_a_top_level_agent_reads_only_the_names_it_asks_for_from_the_file_in_any_case(dotenv):
+    dotenv().write_text(f"# comment\nDEMO_TOKEN={CANARY}\nother_token = abc123\nBLANK=\nGITHUB_TOKEN='quoted value'\n", encoding="utf-8")
+    assert vault.gather(["demo_token", "github_token", "blank", "absent"]) == {"demo_token": CANARY, "github_token": "quoted value"}
+    assert vault.gather([]) == {} and vault.sources(["demo_token", "absent"]) == {"demo_token": True, "absent": False}
 
 
-# ---------------------------------------------------------------- where values come from
-
-def test_a_top_level_agent_reads_only_the_names_it_asks_for_from_the_file_in_any_case(secrets_file):
-    secrets_file.write_text(f"# comment\nDEMO_TOKEN={CANARY}\nother_token = abc123\nBLANK=\nGITHUB_TOKEN='quoted value'\n", encoding="utf-8")
-    assert vault.load_file(["demo_token", "github_token", "blank", "absent"]) == {"demo_token": CANARY, "github_token": "quoted value"}
-    assert vault.load_file([]) == {}
-
-
-def test_reading_the_file_never_touches_the_environment(secrets_file):
-    secrets_file.write_text(f"DEMO_TOKEN={CANARY}\n", encoding="utf-8")
-    vault.load_file(["demo_token"])
+def test_reading_the_file_never_touches_the_environment(dotenv):
+    dotenv(demo_token=CANARY)
+    vault.gather(["demo_token"])
     assert not any(CANARY in v for v in os.environ.values()) and "DEMO_TOKEN" not in os.environ
 
 
-def test_no_file_means_no_credentials(secrets_file):
-    assert not secrets_file.exists() and vault.find() is None and vault.load_file(["demo_token"]) == {}
+def test_no_file_means_no_credentials(dotenv):
+    dotenv().unlink()
+    assert env.find() is None and vault.gather(["demo_token"]) == {}
 
 
-def test_the_default_file_is_secrets_env_in_the_project_root(monkeypatch):
-    monkeypatch.delenv(vault.PATH_VAR)
-    from functions import env
-    assert vault.find() in (None, env.ROOT / "secrets.env")
+def test_the_programs_own_settings_are_never_a_credential(dotenv):
+    dotenv(bootagents_service_id="svc", a2a_registry="somewhere", llm_core_api_key="old-name-key")
+    assert vault.gather(["bootagents_service_id", "a2a_registry", "llm_core_api_key"]) == {}
 
 
 # ---------------------------------------------------------------- what a process holds
@@ -104,7 +96,7 @@ def test_a_value_can_only_be_read_inside_a_scope_that_names_it():
 
 def test_a_missing_credential_is_an_error_that_names_it_and_says_where_to_put_it():
     with vault.scope(["github_token"]):
-        with pytest.raises(vault.VaultError, match="github_token.*secrets.env"):
+        with pytest.raises(vault.VaultError, match=r"github_token.*\.env"):
             vault.get("github_token")
 
 
@@ -168,23 +160,24 @@ def test_a_skill_lists_credential_names_and_a_bad_name_is_refused():
 
 def test_a_role_needs_what_its_skill_handler_and_tools_declare():
     assert skills.credentials_of(skills.get("credential_check")) == ("demo_token",)        # from the handler's tool
-    assert skills.credentials_of(skills.get("critic")) == () and skills.credentials_of(skills.get("dummy")) == ()
+    assert skills.credentials_of(skills.get("critic")) == ("llm_key",)                     # an agent with a model reads its key
+    assert skills.credentials_of(skills.get("dummy")) == ()
 
 
 def test_only_the_root_loop_agent_holds_what_every_role_it_may_start_needs(brave_role):
-    assert skills.credentials_needed("lead", root=True) == ("brave_api_key", "demo_token")
-    assert skills.credentials_needed("generalist", root=True) == ("brave_api_key", "demo_token")
-    assert skills.credentials_needed("generalist", root=False) == ()          # a loop agent below the root holds only its own
-    assert skills.credentials_needed("critic", root=True) == ()               # an llm agent hands nothing down
+    assert skills.credentials_needed("lead", root=True) == ("brave_searcher_auth_token", "demo_token", "llm_key")
+    assert skills.credentials_needed("generalist", root=True) == ("brave_searcher_auth_token", "demo_token", "llm_key")
+    assert skills.credentials_needed("generalist", root=False) == ("llm_key",)    # a loop agent below the root holds only its own
+    assert skills.credentials_needed("critic", root=True) == ("llm_key",)         # an llm agent hands nothing down
     assert skills.credentials_needed("credential_check", root=False) == ("demo_token",)
 
 
 def test_the_planning_documents_show_the_names_and_never_a_value(brave_role):
     catalog = skills.catalog_text()
-    assert "Credentials: demo_token" in catalog and "Credentials: brave_api_key" in catalog and catalog.count("Credentials:") == 2
+    assert "Credentials: demo_token" in catalog and "Credentials: brave_searcher_auth_token" in catalog and catalog.count("Credentials:") == 2
     doc = skills.catalog_markdown()
     assert "**Credentials:** `demo_token`" in doc and "Never write a secret into a task" in doc               # (the document lists the built-in roles only)
-    assert "**Credentials:** `brave_api_key`" in "\n".join(skills._role_section(skills.get(brave_role)))
+    assert "**Credentials:** `brave_searcher_auth_token`" in "\n".join(skills._role_section(skills.get(brave_role)))
 
 
 # ---------------------------------------------------------------- an agent never lets a value out
@@ -309,12 +302,11 @@ def one_task(port, text):
 
 
 def start_root(role, monkeypatch, tmp_path, secrets_text):
-    """A top-level agent process that reads secrets.env, with a private registry."""
-    path = tmp_path / "secrets.env"
+    """A top-level agent process that reads a .env of its own, with a private registry."""
+    path = tmp_path / "test.env"
     path.write_text(secrets_text, encoding="utf-8")
-    monkeypatch.setenv(vault.PATH_VAR, str(path))
+    monkeypatch.setenv(env.PATH_VAR, str(path))
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     port = free_port()
     proc = Worker.popen(role, port)
     asyncio.run(wait_for_card(port, proc))
@@ -325,7 +317,7 @@ def registry_entry(tmp_path, port):
     return json.loads((tmp_path / "registry" / f"{port}.json").read_text(encoding="utf-8"))
 
 
-def test_a_credential_goes_from_secrets_env_through_the_root_to_the_sub_agent_that_needs_it(tmp_path, monkeypatch):
+def test_a_credential_goes_from_the_env_file_through_the_root_to_the_sub_agent_that_needs_it(tmp_path, monkeypatch):
     port, proc = start_root("generalist", monkeypatch, tmp_path, f"DEMO_TOKEN={CANARY}\nOTHER_TOKEN=never-declared-by-any-role\n")
     try:
         r, lines = one_task(port, "[delegate: credential_check -> check]")
@@ -354,7 +346,7 @@ def test_a_sub_agent_gets_nothing_when_the_parent_does_not_hold_the_credential(t
     assert entry["credentials"] == [] and not any("passing credentials" in line for line in lines)
 
 
-def test_a_standalone_plain_agent_reads_its_own_credential_from_secrets_env(tmp_path, monkeypatch):
+def test_a_standalone_plain_agent_reads_its_own_credential_from_the_env_file(tmp_path, monkeypatch):
     port, proc = start_root("credential_check", monkeypatch, tmp_path, f"DEMO_TOKEN={CANARY}\n")
     try:
         r, _ = one_task(port, "anything")

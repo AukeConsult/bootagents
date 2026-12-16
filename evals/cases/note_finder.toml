@@ -1,0 +1,32 @@
+# A plain agent that searches the notes. No model.
+role = "note_finder"
+
+[[case]]
+id = "finds-only-what-matches"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Call the plumber on Tuesday'), ('Buy bread')",
+]
+input = "PLUMBER"
+checks = [
+  { type = "json", field = "0.text", equals = "Call the plumber on Tuesday" },
+  { type = "not_contains", value = "bread" },
+]
+
+[[case]]
+id = "an-empty-list-when-nothing-matches"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Buy bread')",
+]
+input = "plumber"
+checks = [{ type = "json", equals = [] }]
+
+[[case]]
+id = "takes-a-percent-sign-literally"
+setup_sql = [
+  "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, created TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+  "INSERT INTO notes (text) VALUES ('Buy bread')",
+]
+input = "%"
+checks = [{ type = "json", equals = [] }]

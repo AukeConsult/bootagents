@@ -11,7 +11,7 @@ from functions.runs import Runs
 LOCAL = "http://127.0.0.1:9000"
 BODY = "Keeps orders. Describe the table first; create it only when it is missing."
 COMMON = dict(description="d", use_when="u", avoid_when="a", asks_user="never", input="i", output="o")
-ORDERS = dict(name="order_book", runnable="bootagents.sql_worker:SQLWorker", kind="sql", connection="orders_db", **COMMON)
+ORDERS = dict(name="order_book", runnable="bootagents.sql_worker:SQLWorker", kind="sql", connection="@orders_db", **COMMON)
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def test_a_skill_that_says_nothing_is_told_everything_that_is_missing():
     ({"kind": "sql", "database": "a.db", "connection": "c"}, BODY, "give a database file or connection, not both"),
     ({"kind": "llm", "database": "a.db"}, "do", "only a sql skill has a database, a connection or a table"),
     ({"kind": "llm", "worker": "x"}, "do", "only a repeat skill has worker, check and max_rounds"),
-    ({"kind": "llm", "sites": "*"}, "do", "only a web skill has sites, search and max_requests"),
+    ({"kind": "llm", "sites": "*"}, "do", "only a web skill has sites, search, max_requests"),
     ({"kind": "web", "handler": "h:f", "sites": "*"}, "do", "only a plain skill has a handler"),
     ({"kind": "nope"}, "do", "kind must be one of"),
 ])
@@ -78,9 +78,11 @@ def test_a_complete_skill_has_no_static_problems():
 def test_a_sql_skill_names_a_credential_not_a_connection_string():
     s = skills.save_user(ORDERS, BODY)
     assert s.connection == "orders_db" and s.database == "" and "orders_db" in skills.credentials_of(s)
-    assert "orders_db" not in (skills.user_dir() / "order_book.md").read_text().replace("connection: orders_db", "")
-    with pytest.raises(ValueError, match="credential names are lowercase"):
+    assert "orders_db" not in (skills.user_dir() / "order_book.md").read_text().replace("connection: @orders_db", "")
+    with pytest.raises(ValueError, match="never the value itself"):
         skills.save_user({**ORDERS, "name": "other_book", "connection": "sqlite:///x.db"}, BODY)            # a string, not a name
+    with pytest.raises(ValueError, match="never the value itself"):
+        skills.save_user({**ORDERS, "name": "other_book", "connection": "orders_db"}, BODY)                 # a name needs its @
     with pytest.raises(ValueError, match="database or a connection, not both|not both"):
         skills.save_user({**ORDERS, "database": "o.db"}, BODY)
     with pytest.raises(ValueError, match="database file or connection"):
@@ -116,7 +118,7 @@ def test_a_sql_role_without_its_connection_is_not_ready():
 
 def test_a_missing_tool_key_is_a_warning_and_does_not_stop_the_agent(brave_role):
     problems = req.runtime_problems(skills.get(brave_role), held=[])
-    assert [(p.level, "brave_api_key" in p.text) for p in problems] == [("warning", True)]
+    assert [(p.level, "brave_searcher_auth_token" in p.text) for p in problems] == [("warning", True)]
     assert req.errors_of(problems) == []
 
 

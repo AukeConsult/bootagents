@@ -72,8 +72,9 @@ IMPLEMENTATIONS: dict[str, dict] = {
         cls="functions.core.web_agent:WebAgent", base="LLMAgent", build="bootagents-web",
         about="An llm worker whose tools only read the web: web_fetch, web_tables and, if its skill names a search provider, "
               "web_search. A skill with `search: site` instead searches the one site its task names: it finds the site's search form, "
-              "fills it in and reads the results (site_find_search, site_search, site_read), and may send an optional bearer key to "
-              "a site the skill lists by name. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
+              "fills it in and reads the results (site_find_search, site_search, site_read), and may send its optional token to "
+              "a site the skill lists by name. A skill with an `endpoint` (an API) reads that one host only and sends its token "
+              "there. Every request goes through one locked-down fetcher (only the sites its skill lists, public addresses "
               "only, robots.txt, size, time and rate limits, at most `max_requests` per task). What it reads is untrusted text, and "
               "it has no tool that writes. Cap: 10 steps. Runs in its own executable."),
 }
@@ -89,8 +90,9 @@ def implementations() -> list[dict]:
     it, the runnable that hosts it (the one a skill of this kind names) and the build (executable) it is in, and the roles
     of the skill catalog that run as it."""
     import skills                                      # not at the top: this module imports nothing until it is asked
+    from functions import properties
     roles = skills.load()
-    return [dict(kind=kind, kind_label=skills.KIND_LABEL[kind], cls=i["cls"], module=i["cls"].partition(":")[0], base=i["base"],
+    return [dict(kind=kind, kind_label=skills.KIND_LABEL[kind], properties=properties.table(kind), cls=i["cls"], module=i["cls"].partition(":")[0], base=i["base"],
                  build=i["build"], about=i["about"], runnable=skills.KIND_RUNNABLE.get(kind, "bootagents.worker:Worker"),
                  roles=[n for n, s in roles.items() if s.kind == kind])
             for kind, i in IMPLEMENTATIONS.items()]

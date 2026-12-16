@@ -3,7 +3,7 @@ import asyncio
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 import skills
-from functions import agents, llm, vault
+from functions import agents, llm, properties, vault
 from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import Runnable, child_port, resolve_runnable
@@ -27,6 +27,7 @@ class LoopAgent(LLMAgent):
     them to the model, which may then delegate again or answer. Which code starts for a sub-agent is up to its role: the
     skill names the runnable (see runnable_for)."""
     about = agents.about("loop")
+    declares = properties.Loop                 # what it needs and accepts, with the defaults
     max_steps = 8
 
     def runnable_for(self, role: str) -> type[Runnable]:
@@ -109,11 +110,12 @@ class LoopAgent(LLMAgent):
         job.spawn_id, job.subtasks, job.results = call_id, subtasks[:n], {}
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
         for s, child_budget in zip(job.subtasks, budgets):               # no port is picked here: each child takes one from the OS
-            needs = skills.credentials_of(skills.get(s["role"]))         # names only; the values go down the child's stdin
+            needs = skills.stored_credentials(skills.get(s["role"]))     # names only; the values go down the child's stdin
             rules = job.task.skillset
             if rules is not None:                                        # a skillset hands down only the credentials it lists
-                held_back = [n for n in needs if not rules.allows_credential(n)]
-                needs = tuple(n for n in needs if rules.allows_credential(n))
+                keys = skills.model_keys(skills.get(s["role"]))         # a model key is never withheld: the role runs on it
+                held_back = [n for n in needs if n not in keys and not rules.allows_credential(n)]
+                needs = tuple(n for n in needs if n not in held_back)
                 if held_back: await self.say(up, f"withholding credentials from {s['role']}: {', '.join(held_back)} (skillset {rules.name!r})")
             given = [n for n in needs if n in vault.held()]
             if given: await self.say(up, f"passing credentials to {s['role']}: {', '.join(given)}")

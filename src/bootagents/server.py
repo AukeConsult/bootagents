@@ -65,7 +65,7 @@ class Server(Runnable):
         except BaseException:
             self.stop(procs)
             raise
-        print(f"mode: {'LIVE Claude' if llm.LIVE else 'OFFLINE stand-in'}\n"
+        print(f"mode: {'LIVE Claude' if llm.configured() else 'OFFLINE stand-in'}\n"
               f"page: http://127.0.0.1:{page}   (lead on {lead}, context on {context}; Ctrl+C to stop)", flush=True)
         return procs
 

@@ -39,7 +39,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
-    llm.py          chat(): one model turn with tools. Claude if ANTHROPIC_API_KEY is set, else offline stand-in
+    llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
     session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
@@ -236,7 +236,7 @@ web yet (a role per search engine is on `TODO.md`), but any role of yours may na
 kind: web
 runnable: bootagents.web_worker:WebWorker   # web roles run in their own executable (see "Standalone exe")
 sites: docs.python.org, example.com         # the sites it may read, subdomains included; `*` is any public site
-search: brave                               # optional: the search provider (needs the BRAVE_API_KEY credential)
+search: brave                               # optional: the search provider (needs the role's auth_token, see Credentials)
 max_requests: 10                            # most web requests (searches and page reads) one task may make; 1 to 50
 ```
 
@@ -260,7 +260,7 @@ act. Rules that are in the code, not left to the model (`functions/web.py`):
   request per second to the same host, and `max_requests` per task (the page that would exceed it comes back to the model
   as an error telling it to answer with what it has). No cookies are kept between requests.
 - **Search privacy.** A `web_search` query goes to the search provider, so the skill tells the model not to put anything private
-  in it. The key is a credential (`BRAVE_API_KEY` in `secrets.env`, see Credentials) read only inside the tool.
+  in it. The key is the role's `auth_token` (`<ROLE>_AUTH_TOKEN` in `.env`, see Credentials) read only inside the tool.
 
 **Searching one site (`search: site`).** `site_searcher` finds information on a single website by using that site's own
 search, which is what to use when the answer is on a known site (documentation, a shop, a wiki, a knowledge base). Its task
@@ -276,13 +276,18 @@ domain (the site named in the task and its subdomains, `www.` ignored) and go th
 addresses, robots.txt, limits). The address is taken from the task text, which is fixed when the task arrives, so a page cannot
 change it.
 
-An **optional bearer key** for a site that wants one: the credential `site_bearer_token`, sent as `Authorization: Bearer ...`.
-It is sent only to the exact host the task names, only over https, and only by a role whose `sites` list **names that site**:
-a role with `sites: *` (the built-in `site_searcher`) never sends it, because a poisoned task or page could otherwise name any
-site and collect the key. So to use a key: in **Skills** make a role with *Copy from* `site_searcher`, put the site in *Sites*
-(`docs.example.com`), and give the value as `site_bearer_token` in `secrets.env` or in a skillset (see Credentials and
-Skillsets). The role then shows the credential, the key is never in a task, a log or a model query, and a `401`/`403` answer
-tells the model what is missing. One value is used for every site such a role lists.
+An **optional token** for a site that wants one: the role's `auth_token`, sent as `Authorization: Bearer ...`. It is sent only
+to the exact host the task names, only over https, and only by a role whose `sites` list **names that site**: a role with
+`sites: *` (the built-in `site_searcher`) never sends it, because a poisoned task or page could otherwise name any site and
+collect the token. So to use one: in **Skills** make a role with *Copy from* `site_searcher` (say `docs_searcher`), put the site
+in *Sites* (`docs.example.com`), and give the value on the Setup page (`DOCS_SEARCHER_AUTH_TOKEN` in `.env`). The token is never
+in a task, a log or a model query, and a `401`/`403` answer tells the model what is missing.
+
+**Calling an API (`endpoint`).** A web role with `endpoint: https://api.example.com/v2` reads that exact host only, with the
+same fetcher rules (public addresses, robots.txt, limits; GET only), and sends it the role's `auth_token` when one is held:
+`Authorization: Bearer ...`, or the value alone in the header `auth_header` names (`X-API-Key`). One role is one API, so several
+APIs are several roles, for example in a skillset (see [Roles in a skillset](#roles-in-a-skillset)). A web role without an
+endpoint never sends a token with the pages it reads.
 
 Respect the sites you read: the pacing and robots.txt are the floor, not permission to scrape what a site's terms forbid.
 
@@ -309,37 +314,96 @@ functions can be run, so a model can name a tool but never arbitrary code. The e
 placeholders over a small SQLite file (`BOOTAGENTS_DB`, default in the temp folder). They are one specific,
 parameterised operation each, so a caller can never run arbitrary SQL; copy that style for your own data.
 
+### Values and properties
+
+A role has **properties**: what it may do, what it works on, which model it runs on, the credentials it reads. Which
+properties a role can have is declared in the code, by its kind ([PROPERTIES.md](PROPERTIES.md) lists them all). A property is
+given a value at one of these levels, and **the highest level that sets it wins**:
+
+| level | where | example |
+|---|---|---|
+| 4 skillset role | a role of a skillset's own (`overlays`) | `"llm_model": "claude-opus-5-5"` |
+| 3 skillset values | the skillset's `values`, for every role that has the property | `"llm_model": "@cheap_model"` |
+| 2 standard role | the skill file | `connection: @orders_db` |
+| 1 class default | in the code | `llm_key: @llm_key`, `llm_model: @llm_model` |
+| 0 `.env` | what `@name` refers to | `LLM_KEY=...`, `ORDERS_DB=sqlite:///orders.sqlite` |
+
+**`.env` is the one file of values.** A line `CRM_URL=https://...` is referred to as `@crm_url` by any property. A **secret**
+property (the model key, a `connection`, an `auth_token`, a tool's credential, a parameter of type `secret`) takes only such a
+reference, never a value, so no skill and no skillset ever holds a password or a key. The values are read when they are needed
+and are not put into the environment. The exception is the program's own settings, `BOOTAGENTS_*` and `A2A_*`, which are, and
+which no property can refer to.
+
+Guards in the code: a model key is named `llm_key...` and only `llm_key` may refer to it, and a property that is not secret
+cannot refer to a name that a secret one uses, or one ending in `_key`, `_token`, `_secret` or `_password`, so a key never ends
+up in a prompt or an address. A value never comes from a task, a message or a model. The Roles page shows, for every property of
+a role, its value, the level that set it and the `@name`, under no skillset or a chosen one.
+
 ### Credentials
 
 An agent that needs a password, token or key to reach a resource gets it as a **credential**: a name (`github_token`) and a
 value. The value never goes into a model query, a task, a log line, the session or the agent registry; only the name does,
-and only code inside a tool reads the value.
+and only code inside a tool (or the model client, for its key) reads the value.
 
-1. **Put the value in `secrets.env`** (copy `secrets.env.example`; the file is git-ignored; `BOOTAGENTS_SECRETS` names
-   another file). One `NAME=value` per line, the name in capitals: `GITHUB_TOKEN=ghp_...`. It is not loaded into the
-   environment, so child processes do not inherit it.
+1. **Put the value in `.env`** (copy `.env.example`; the file is git-ignored; `BOOTAGENTS_ENV` names another file). One
+   `NAME=value` per line, the name in capitals: `GITHUB_TOKEN=ghp_...`.
 2. **Declare the name** where it is used: on the tool, `@tool("repo_list", "...", credentials=["github_token"])`, and
    read it inside the function with `vault.get("github_token")` (from `functions import vault`). It works only inside a
    tool that declared the name, and only while the tool runs. A skill may also list `credentials: github_token, db_main`;
    a loop agent that hands credentials to its own sub-agents lists them there.
-3. **That is all.** A top-level agent reads from `secrets.env` only the names its role declares. When an agent starts a
-   sub-agent it hands it the credentials that role declares, and only those the parent itself holds, so a child can never
-   get more than its parent. The values go through the child's stdin (not its command line, not its environment, not a
-   message). The root loop agent (`lead`) holds every credential any role it may start declares and gives each
-   sub-agent only its own. The planner sees the names in `SKILLS.md` and is told never to write a secret into a task.
+3. **That is all.** A top-level agent reads from `.env` only the names its role declares, again for every task. When an agent
+   starts a sub-agent it hands it the credentials that role declares, and only those the parent itself holds, so a child can
+   never get more than its parent. The values go through the child's stdin (not its command line, not its environment, not a
+   message). The root loop agent (`lead`) holds every credential any role it may start declares and gives each sub-agent only
+   its own. The planner sees the names in `SKILLS.md` and is told never to write a secret into a task.
 
 As well as keeping values out of prompts, every value an agent holds is replaced by `[secret:name]` in tool results, errors,
 log lines, answers and results before they leave the tool or the agent, so a value a tool returns by mistake still does not
 reach the model, the caller or the session. This catches the value as it is (and JSON-escaped), not a transformed copy, so
 a tool must not return a secret at all, and you must not type one into an answer to an agent's question. A missing
 credential is an error that names it; it is never asked of you through the model. The page shows each agent's credential
-names (not values). Try the plumbing with the `credential_check` role: put `DEMO_TOKEN=anything` in `secrets.env`, restart
-the server, and send it a task; it reports whether the value arrived and a short fingerprint of it.
+names (not values). Try the plumbing with the `credential_check` role: put `DEMO_TOKEN=anything` in `.env` and send it a task;
+it reports whether the value arrived and a short fingerprint of it.
 
-**Where a value can come from.** In this order, the first one found wins: the **skillset** the task runs under (see
-[Secrets in a skillset](#secrets-in-a-skillset)), then `secrets.env`, then the environment (`BRAVE_API_KEY` in `.env` or the
-shell, the weakest: every child process inherits it, so the Skillsets page marks such a value). A top-level agent reads
-`secrets.env` and the environment when it starts; the skillset's values are read for each task.
+**Tokens of APIs and sites (`auth_token`).** Every web role that calls something with a token calls its slot `auth_token`, and
+it means `@<role>_auth_token` unless a role of a skillset says otherwise: one value per API, never shared by accident. It is
+never a shared value of a skillset.
+
+#### Credential slots
+
+A role reads a secret through a **slot**: the name its code uses. Which value of `.env` the slot means is configuration. A
+parameter of type `secret` declares one:
+
+```
+param.authkey: secret; default=@main_key; required; The API key of the service
+param.dbuser: secret; The database user
+```
+
+`authkey` is the name the role's code reads (`vault.get("authkey")`, in a tool that declares `credentials=["authkey"]`);
+`@main_key` is the value it gets by default (without `default=`, the value with the slot's own name). A skillset can point the
+slot somewhere else, for every role (`"values": {"authkey": "@team_key"}`) or for a role of its own. Every other credential a
+role declares is a slot too. A `required` slot whose value is not in `.env` stops the role.
+
+### Parameters
+
+A role can ask for settings, one line each in its skill file (or in the **Parameters** box of the My skills page):
+
+```
+param.language: string; default=English; The language to write in
+param.max_items: int; required; min=1; max=50; How many items to list
+```
+
+The types are `string`, `int`, `number`, `bool`, `choice` (with `choices=a|b`), `list`, `url` and `secret`. A default may be
+`@name`, and a skillset sets a value the same way it sets any property. An agent reads its values when a task arrives, so a
+change counts from the next task. A live LLM agent has them in its system prompt; a handler reads one with
+`functions.params.get("name")`. Parameters are not secrets, except the `secret` type: the others are shown on the page and
+given to the model. Of the built-in roles, `writer` has a parameter (`language`).
+
+#### The Setup page
+
+The monitor's **Setup** page (`/setup`, under System) edits `.env`. It lists every name a role or a skillset refers to, what
+uses it and whether it has a value, and can add a new one. A secret is set, replaced and removed there but never sent back.
+The program's own settings are not listed. The page writes the file and keeps its other lines.
 
 ## Setup
 
@@ -364,14 +428,14 @@ There are three builds, side by side in `dist\`: `bootagents` (the lead, the pag
 is far bigger than everything else together, and the sql agents are only needed where there are databases, so the main
 build contains neither agent class. A role picks its build through the `runnable` of its skill (`bootagents.web_worker:WebWorker`,
 `bootagents.sql_worker:SQLWorker`); when the main exe (or any agent in it) starts such a role it runs
-`..\bootagents-web\bootagents-web.exe -m bootagents.web_worker <role> <port> ...`, and that exe reads `.env`, `secrets.env`
+`..\bootagents-web\bootagents-web.exe -m bootagents.web_worker <role> <port> ...`, and that exe reads `.env`
 and `works/` from the main folder (`BOOTAGENTS_HOME`, set for it). Keep the three folders side by side; a missing one is an
 error that names it, and everything else keeps working. You can also start one directly: `dist\bootagents-web\bootagents-web.exe web
 web_reader 9401`. From source nothing changes: every runnable is a module started with `python -m`.
 
 `bootagents.exe <command>` is every console script in one: `server`, `demo`, `monitor`, `lead`, `worker`, `dummy`,
 `context`, `send` (and `web` and `sql`, which belong to the other two exes). Agents start each other by running the exe again with `-m <module>` (what `python -m` does when not
-frozen), so the whole tree comes from the one folder. Copy the whole folder, not just the exe. `.env`, `secrets.env` and
+frozen), so the whole tree comes from the one folder. Copy the whole folder, not just the exe. `.env` and
 the `works/` folder are looked for next to the exe (or in the current directory for `.env`). It is a one-folder build on
 purpose: a one-file exe would unpack itself once per agent process, and on Windows `terminate()` would end only its
 unpacking stub. Rebuild after changing code, skills or handlers; `bootagents.spec` collects the `bootagents`, `functions`,
@@ -405,7 +469,7 @@ tar -xzf bootagents-linux-x86_64.tar.gz        # three folders: bootagents, boot
 ```
 
 Everything above for the exe applies, without `.exe` (`bootagents-web/bootagents-web` is started next to `bootagents/`). Keep the
-three folders side by side, and put `.env`, `secrets.env` and `works/` in `bootagents/`. The package needs a glibc at least as new
+three folders side by side, and put `.env` and `works/` in `bootagents/`. The package needs a glibc at least as new
 as the build image's (2.36: Debian 12, Ubuntu 22.04 or newer); it carries its own Python and libraries, nothing else is installed.
 `PYTHON=3.12 packaging/linux/build.sh` (or `-Python 3.12`) picks the Python the package is built with. Without Docker, on a Linux
 machine with Python 3.10+: `pip install ".[build]" && pyinstaller bootagents.spec --noconfirm`.
@@ -420,13 +484,15 @@ The basic settings can live in a `.env` file instead of being set in every termi
 fill it in (`.env` is git-ignored):
 
 ```
-ANTHROPIC_API_KEY=your key
-ANTHROPIC_MODEL=claude-sonnet-5-5
+LLM_KEY=your key
+LLM_MODEL=claude-sonnet-5-5
 BOOTAGENTS_SERVICE_ID=shop-7
 ```
 
-Every runnable reads it when it starts, from the current directory or else the project root. A variable already set in
-the terminal wins over the file, and a blank value in the file is skipped. Without a key the agents use the offline
+The file is looked for in the current directory, or else the project root. The `BOOTAGENTS_` and `A2A_` lines are settings of
+the program, read when a runnable starts (a variable already set in the terminal wins over the file). Every other line is a
+value that roles and skillsets refer to as `@name`, such as the model key and the model (see
+[Values and properties](#values-and-properties)). A blank value in the file is skipped. Without a key the agents use the offline
 stand-in. The file can also set `BOOTAGENTS_WORKS` (where the page's session is saved, see [The session](#the-session)),
 `A2A_REGISTRY` and `BOOTAGENTS_DB`. Set `BOOTAGENTS_ENV` to use a file elsewhere. Changes
 apply to agents started afterwards, so restart the server after editing it.
@@ -475,7 +541,7 @@ everything it started). Open http://127.0.0.1:9000, then:
    rewritten after each step (see below).
 
 A banner at the top of the page says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
-with canned text, because `ANTHROPIC_API_KEY` was not set when they started) or green "LIVE Claude" with the model.
+with canned text, because there was no `LLM_KEY` in `.env` when they started) or green "LIVE Claude" with the model.
 
 Below that is the agent tree, with each agent's status and recent log lines.
 
@@ -619,6 +685,14 @@ agent's instructions as the body.
 agent's exact input format is also derived from its handler's schema and shown beside `input`, and an LLM agent is told
 its `output` format in its own prompt so its answer follows it. A test runs each plain skill's handler and checks that
 every field it returns is named in `output`.
+### Properties and credentials
+
+Every agent class declares which **skill**, **setting** and **credential** properties it needs and accepts, with the defaults, in
+one hierarchy that mirrors the classes (`src/functions/properties.py`). Nothing outside it can be set: a skill file with another
+key is rejected, an overlay may only narrow or point what its kind allows, and a running agent refuses a role its class does not
+support. [PROPERTIES.md](PROPERTIES.md) is the generated description (`python -m skills --properties PROPERTIES.md`); the
+Workers page shows the same per class.
+
 ### Minimum requirements per agent type
 
 Each kind of agent has a minimum a skill must say (`functions/requirements.py`, one table per kind), and the form on the Skills
@@ -634,8 +708,8 @@ page marks it:
 | sql | exactly one of `database` (a SQLite file in the work area) or `connection` (see below) |
 
 A skill that lacks them is refused with **all** the missing pieces in one message. A `sql` skill does not carry a connection
-string, which has a password in it: `connection: orders_db` names a credential, and the string `sqlite:///orders.sqlite` (a relative
-file is in the work area) is the value of `orders_db` in `secrets.env`. Only SQLite is supported for now; any other scheme is
+string, which has a password in it: `connection: @orders_db` refers to a value, and the string `sqlite:///orders.sqlite` (a relative
+file is in the work area) is `ORDERS_DB` in `.env`. Only SQLite is supported for now; any other scheme is
 refused, without echoing the value.
 
 What an agent needs where it runs is checked again when it starts. A problem is an **error** if the role cannot do its job (a
@@ -722,8 +796,7 @@ the result and its tokens, and the session's `.md`/`.json`.
   `?download=1` for a file), and **Download all (JSON)** gives `{"format": 1, "skillsets": [...]}` (`GET /api/skillset-export`).
 - **Import.** **Import a file...** reads a JSON or a Markdown document into the form (`POST /api/skillset-import`); nothing is saved
   until you press Save.
-- **No view, download, export or import ever has a secret value**: they have the credential *names* (`secret_names` in JSON, `secret.<name>: (hidden)` in
-  Markdown), and a value in an imported file is not loaded (type it again in the form). Only the stored file holds values.
+- **No secret is in any of them**: a secret property holds `@name`, the name of a value in `.env`, never a value.
 - **Draft from a description.** Describe what sessions are for ("a read-only research assistant that looks things up on the web and
   summarizes, and never changes any data") and **Suggest a skillset** asks the `skillset_designer` role (`POST /api/skillset-draft`).
   It is given the whole catalog (every role with what it is for, whether it can **change data**, its tools, credentials and the sites
@@ -735,49 +808,84 @@ the result and its tokens, and the session's `.md`/`.json`.
 
 #### Roles in a skillset
 
-A skillset can **define roles of its own**: complete skills (any kind) kept inside its file, for sessions that run under it, with no
-file in `works/skills/` first. On the Skillsets page tick a role in "Roles that may run" and press its **embed** button: the role is
-copied into the skillset under a new name (`custom_<role>`; a role cannot take the name of another, and the original is no longer ticked),
-and the copy is edited right there in "Roles in this skillset" (name, description, kind, input and output, tools, database, sites,
-instructions, ...). In the JSON file they are `"skills": [{"fields": {...}, "instructions": "..."}]`; in the Markdown form each is a
-`=== skill ===` line followed by an ordinary skill document, after the planner text. A role a skillset defines is **allowed by it**
-(the `roles:` list narrows the other roles; `deny_roles` still refuses it), is spawnable by the planner like any role, and is not
-a top-level target of the Tasks form (those are running processes).
+A skillset can hold **roles of its own**, each an **overlay** of a standard role: the name of the role it is based on and only
+what differs. An overlay is a *subset* of its standard role. It can be given its own name and texts, keep fewer of its tools,
+read fewer sites or tables, have lower limits, and be **pointed** at its own database, API address or token. It can never change
+the kind, the code or the instructions, and never do more than the standard role. So one skillset can hold several roles based on
+the same one: two databases, five APIs.
 
-They are checked like the files of `works/skills/` and bring no code: only a runnable some built-in role uses, registered tools and
-handlers, a name no other role has (not a built-in, not one of your skills, not ending in `_<digits>`), at most 10 roles of at most 8,000
-characters of instructions. A repeat role's worker and checker may be catalog roles or roles of the same skillset. A skillset whose
-roles are not valid cannot be saved, and a task under one that no longer defines a role it names fails instead of running without it.
+```json
+"overlays": [
+  {"name": "crm_api", "role": "web_reader", "description": "Reads the CRM",
+   "endpoint": "https://api.crm.example/v2", "notes": "GET /users lists the users."},
+  {"name": "shop_api", "role": "web_reader", "description": "Reads the stock",
+   "endpoint": "https://api.shop.example/", "auth_header": "X-API-Key"},
+  {"name": "orders_db", "role": "sql", "description": "Reads the orders",
+   "database": "orders.db", "table": ["orders"], "tools": ["sql_describe", "sql_select"]}
+]
+```
 
-**Definitions never travel in a message** (messages on 127.0.0.1 are unauthenticated: a sender could otherwise invent a role with
-`sites: *`). A task carries the policy with `embedded_names` only; the top-level agent reads the definitions from the skillset's file at
-intake and holds them for that task (`skills.use_embedded`, a per-task view like the vault's), and each sub-agent is handed, by its
-parent, only the ones it can need (its own; a loop role gets all of them) as one more line on its stdin (`--skills-stdin`, after the credentials) before it builds its agent. A session's snapshot keeps a
-hash of each role, so a later edit shows. A role can only use credentials a catalog role already declares (the root holds those).
+In the Markdown form each is a `=== overlay ===` line followed by the same properties as a `---` block, and the notes as its
+body. On the Skillsets page: **Add an API**, **Add a database**, or the **+ own** button on a ticked role.
 
-#### Secrets in a skillset
+What an overlay may set depends on the kind of its standard role; [PROPERTIES.md](PROPERTIES.md) is the full table (generated
+from the code). In short:
 
-A skillset can hold the values of the credentials its roles need, so one document says what a session may use *and* gives it the
-keys. The Skillsets page shows, for every credential that a role the skillset lets run uses, a masked input (what it is used by,
-whether it is required, and whether `secrets.env` or the environment already has one). In the file each is a line
-`secret.<credential name>: <value>` in the Markdown form, or `"secrets": {"brave_api_key": "..."}` in the JSON file, next to the
-`credentials` list that says what is handed down. The values are in that file only (`works/skillsets/`, git-ignored, and owner-only on Linux), so anyone who can read
-the folder can read them: they are as safe as `secrets.env`, not safer.
+| standard role | may set |
+|---|---|
+| any | `name`, `description` (required), `use_when`, `avoid_when`, `notes`, `credentials` (fewer), `params` |
+| llm, loop | `tools` (fewer), `llm_model`, `llm_key` |
+| repeat | `max_rounds` (fewer) |
+| sql | `tools` (fewer), `database` or `connection`, `table` (fewer), `llm_model`, `llm_key` |
+| web | `tools`, `sites`, `max_requests` (fewer), `endpoint`, `auth_header`, `auth_token`, `llm_model`, `llm_key` |
 
-Everything that travels has them stripped. The session snapshot, the message metadata, the registry, the logs, the session download
-and every answer of the page carry the credential **names** (`secret_names`) and never a value, and the page never gets a value
-back (a blank field keeps what is stored; the remove tick deletes it). A message cannot carry one either: the skillset data form
-has no field for it. The values reach the agents through the credential system above, not through a message: a **top-level** agent
-that receives a task under a skillset with secret names reads the values from the skillset file itself, the way it reads
-`secrets.env`, keeps only the ones its role declares and the skillset's `credentials:` list allows, and holds them **for that
-task only** (they shadow the other sources and are gone when the task ends, so tasks never see each other's). Its sub-agents are
-handed their own through the existing hand-down (`vault.grant`, the child's stdin), exactly as for `secrets.env`; a sub-agent never
-reads the file. The file is read again for every task, so a changed value applies to the next task without a restart.
+An empty property means "as the standard role". `notes` are added after the standard instructions. A role a skillset defines is
+**allowed by it** (`deny_roles` still refuses it), may be started by the planner like any role, and is not a top-level target of
+the Tasks form (those are running processes). At most 25 per skillset.
 
-Saving says what happened, without ever showing a value: the secrets added, changed and removed, the ones stored but unused (no
-allowed role needs them, or the skillset does not hand them down) and, for every credential the roles need, where its value comes
-from or what a missing one costs ("`brave_searcher`: a tool that needs it will fail"). Like every endpoint of the page, saving
-works only from the page itself (`local_only`).
+**The token of an API.** A role with an `endpoint` reads that exact host only, and sends it the role's `auth_token` when one is
+held. Each role has its own: `CRM_API_AUTH_TOKEN` in `.env` for a role `crm_api`, unless the role names another value
+(`"auth_token": "@crm_key"`). Type the value on the Setup page; it is never in the role.
+
+**Importing a skillset** lists what each of its roles reaches (address, database, the values it uses), so check that before saving
+one somebody else wrote.
+
+**Definitions never travel in a message** (messages on 127.0.0.1 are unauthenticated: a sender could otherwise point a role at
+an address of its choice). A task carries the policy with `embedded_names` only; the top-level agent reads the definitions from
+the skillset's file at intake and holds them for that task (`skills.use_embedded`, a per-task view like the vault's), and each
+sub-agent is handed, by its parent, only the ones it can need (its own; a loop role gets all of them) as one more line on its
+stdin (`--skills-stdin`, after the credentials) before it builds its agent. A session's snapshot keeps a hash of each role, so a
+later edit shows. A skillset whose roles are not valid cannot be saved, and a task under one that no longer defines a role it
+names fails instead of running without it.
+
+A skillset saved with the earlier full role copies (`skills`, `=== skill ===`) is refused with a message saying to define
+overlays instead.
+
+#### Values in a skillset
+
+A skillset's `values` set a property **for every role that has it**, over the role's own: the model and its key, limits, what a
+role works on and the parameters of roles. In the JSON document and in the Markdown form:
+
+```json
+"values": {"llm_model": "@cheap_model", "llm_key": "@llm_key_sales", "max_requests": 5, "authkey": "@team_key"}
+```
+
+```
+value.llm_model: @cheap_model
+```
+
+On the Skillsets page they are under **Shared values**; `llm_model` and `llm_key` are always shown, greyed with what is
+inherited. `auth_token`, `endpoint`, `auth_header`, names, tools, kinds and code cannot be shared values. A shared value never
+widens a role: of two limits the lower counts, and a site or table outside a role's own list is refused when the skillset is
+saved.
+
+Only the **names** of the properties travel with a task (`value_names`); the agent reads the values from the skillset's file
+when the task arrives, and the values they refer to from `.env`. If a value the task names is gone from the file the task
+fails, because it may have been a restriction. What `BOOTAGENTS_SKILLSET` sets cannot be changed by a task's skillset (of two
+limits the lower counts).
+
+A skillset saved by an earlier version with `secrets` or `params` is refused with a message saying what to do: put the values in
+`.env` and refer to them as `@name`.
 
 ### Agent interfaces
 

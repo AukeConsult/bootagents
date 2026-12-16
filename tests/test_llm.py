@@ -44,7 +44,7 @@ def fake_anthropic(monkeypatch):
             return SimpleNamespace(content=seen.reply)
 
     class Client:
-        def __init__(self):
+        def __init__(self, api_key=None):
             seen.built_on.append(threading.get_ident())
             time.sleep(0.4)
             self.messages = Messages()

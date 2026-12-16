@@ -3,23 +3,21 @@
 A credential has a name (`github_token`) and a value. Only code ever sees the value; an LLM, a task, a log line, the
 session and the registry only ever carry the name. How a value travels:
 
-  secrets.env            the human's git-ignored file, one NAME=value per line (BOOTAGENTS_SECRETS names another file)
-      |  a top-level agent reads it at startup, and only the names its skill declares (load_file); it is never put into
-      |  os.environ, because child processes inherit that
+  .env                   the human's git-ignored file, one NAME=value per line (functions.env); a property refers to it as @name
+      |  a top-level agent reads the names its skill declares, for each task (gather); they are never put into os.environ,
+      |  because child processes inherit that
       v
   this process's vault   the dict held here
       |  a loop agent starting a sub-agent hands it only what the sub-agent's skill declares, and only what the parent
       |  itself holds (grant): a child can never get more than its parent. The values go through the child's stdin, once
       |  (hand_over / read_handoff): not the command line, not the environment, not an A2A message
       v
-  a tool's code          `get(name)`, allowed only inside a call to a tool that declared the name (scope)
+  a tool's code          `get(name)`, allowed only inside a call to a tool that declared the name (scope); the model client
+                         reads the model key with `model_key`
 
-Besides secrets.env a top-level agent also takes, for one task, the secrets stored in the skillset that task runs under
-(`skillset.secrets_of`; the skillset file is the only place such a value is kept, and it never travels: the message carries the
-skillset's name and its credential names only). They are held in a per-task view (use_task_secrets), not in the process-wide
-dict, so two tasks never see each other's values and a value is gone when its task ends; get/grant/scrub/held read the view
-first. A value can also come from the environment (.env) as the last fallback: from_environment. Every value that is held, from
-whichever source, is scrubbed and is handed to sub-agents only through grant and their stdin.
+What a task reads is held in a per-task view (use_task_secrets), so two tasks never see each other's values and a value is
+gone when its task ends; get/grant/scrub/held read the view first. Every value that is held is scrubbed and is handed to
+sub-agents only through grant and their stdin.
 
 Defence in depth: scrub() replaces any held value in text with `[secret:name]`, and runs on tool results, errors, log
 lines, answers and failure messages, so a value a tool returned by mistake still never reaches the model, the caller or the
@@ -32,20 +30,19 @@ import json
 import os
 import re
 import threading
-from pathlib import Path
 
 from functions import env
 
-PATH_VAR = "BOOTAGENTS_SECRETS"
-FILE = "secrets.env"
 FLAG = "--secrets-stdin"                       # on the command line of a child that is handed credentials on its stdin
-NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")   # credential names; in secrets.env they are written in any case: GITHUB_TOKEN
+NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")   # credential names; in .env they are written in any case: GITHUB_TOKEN
 MIN_SCRUB = 4
 MAX_HANDOFF = 1 << 20                          # bytes of credentials handed to one child
 
 _held: dict[str, str] = {}
+_from_file: set[str] = set()                   # the held names this process read from .env itself (hold_from_file)
 _task: contextvars.ContextVar[dict] = contextvars.ContextVar("vault_task", default={})   # the values of the task this context runs (never mutated)
 _allowed: contextvars.ContextVar[frozenset] = contextvars.ContextVar("vault_allowed", default=frozenset())
+_alias: contextvars.ContextVar[dict] = contextvars.ContextVar("vault_alias", default={})   # slot -> stored name, for the running task
 
 
 class VaultError(Exception):
@@ -63,36 +60,30 @@ def check_names(names) -> tuple[str, ...]:
     return tuple(names)
 
 
-# ---- where values come from
-def find() -> Path | None:
-    """The secrets file to use: BOOTAGENTS_SECRETS, else secrets.env in the project root; None when there is none."""
-    path = Path(os.environ.get(PATH_VAR) or env.ROOT / FILE)
-    return path if path.is_file() else None
+# ---- where values come from: .env, and nothing else
+def gather(names) -> dict[str, str]:
+    """The values of these credentials in .env, as they are now. The program's own settings (env.RESERVED) are never one."""
+    found = env.values()
+    return {n: found[n] for n in names if valid_name(n) and n in found}
 
 
-def load_file(names) -> dict[str, str]:
-    """The values of the wanted credentials found in the secrets file (blank values skipped). Nothing is put into the
-    environment. Keys match the names in any case."""
-    wanted, path = set(names), find()
-    if not wanted or path is None:
-        return {}
-    try:
-        pairs = env.parse(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError):
-        return {}
-    return {k.lower(): v for k, v in pairs.items() if k.lower() in wanted and v}
+def sources(names) -> dict[str, bool]:
+    """Whether .env has each of these names: yes or no, never a value."""
+    found = env.values()
+    return {n: n in found for n in names}
 
 
-def from_environment(names) -> dict[str, str]:
-    """The wanted credentials that the environment has under the name in capitals (BRAVE_API_KEY): where .env puts them. The lowest
-    priority of the sources, and the weakest: every child process inherits the environment, so secrets.env is better."""
-    return {n: os.environ[n.upper()] for n in names if valid_name(n) and os.environ.get(n.upper(), "").strip()}
+def use_aliases(slots: dict) -> contextvars.Token:
+    """From here on, in this context, `get(slot)` reads the stored credential `slots[slot]`. Undo with reset_aliases(token)."""
+    return _alias.set(dict(slots))
 
 
-def sources(names) -> dict[str, dict[str, bool]]:
-    """Where each credential could come from, as yes/no only (never a value): the secrets file, the environment."""
-    in_file = load_file(names)
-    return {n: {"file": n in in_file, "environment": bool(from_environment([n]))} for n in names}
+def reset_aliases(token: contextvars.Token) -> None:
+    _alias.reset(token)
+
+
+def stored_name(name: str) -> str:
+    return _alias.get().get(name, name)
 
 
 def use_task_secrets(values: dict) -> contextvars.Token:
@@ -118,8 +109,24 @@ def hold(values: dict, only=None) -> None:
             _held[name] = value
 
 
+def hold_from_file(names) -> None:
+    """What a top-level process holds from .env when it starts."""
+    values = gather(names)
+    hold(values)
+    _from_file.update(values)
+
+
+def forget_removed() -> None:
+    """Let go of the values this process read from .env that are no longer in it, so removing one takes effect at the next task.
+    (A running task keeps its own view.)"""
+    for name in _from_file - set(env.values()):
+        _held.pop(name, None)
+        _from_file.discard(name)
+
+
 def clear() -> None:
     _held.clear()
+    _from_file.clear()
 
 
 def held() -> list[str]:
@@ -128,7 +135,7 @@ def held() -> list[str]:
 
 
 def available(name: str) -> bool:
-    return name in _view()
+    return stored_name(name) in _view()
 
 
 def grant(names) -> dict[str, str]:
@@ -153,11 +160,17 @@ def get(name: str) -> str:
     only while it runs."""
     if name not in _allowed.get():
         raise VaultError(f"credential {name!r} may not be read here: declare it with @tool(..., credentials=[{name!r}])")
-    view = _view()
-    if name not in view:
-        raise VaultError(f"credential {name!r} is not available to this agent: put it in secrets.env or in the skillset, or the "
+    view, real = _view(), stored_name(name)
+    if real not in view:
+        points = f" (@{real})" if real != name else ""
+        raise VaultError(f"credential {name!r}{points} is not available to this agent: set it in .env (or on the Setup page), and the "
                          "agent that starts this one must hold it and this role must declare it")
-    return view[name]
+    return view[real]
+
+
+def model_key(stored: str) -> str:
+    """The API key called `stored` that this context holds ("" if it holds none): for the model client only."""
+    return _view().get(stored, "")
 
 
 def scrub(text: str) -> str:

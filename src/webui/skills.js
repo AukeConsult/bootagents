@@ -119,22 +119,31 @@ function buildSkillForm() {
   F.sites = h('input', {type: 'text', placeholder: '* or example.org, docs.example.org'});
   F.search = h('select', {}, h('option', {value: ''}, 'no web search'), ...o.search.map(s => h('option', {value: s}, s === 'site' ? 'site: search the one site the task names' : s === 'brave' ? 'brave: search the web' : s)));
   F.max_requests = h('input', {type: 'number', min: 1, max: 200});
+  F.endpoint = h('input', {type: 'text', maxLength: 400, placeholder: 'https://api.example.com/v1 (optional)'});
+  F.auth_header = h('input', {type: 'text', maxLength: 64, placeholder: 'empty: Authorization: Bearer'});
+  F.llm_model = h('input', {type: 'text', maxLength: 100, placeholder: '@llm_model (inherited)', spellcheck: false});
+  F.llm_key = h('input', {type: 'text', maxLength: 65, placeholder: '@llm_key (inherited)', spellcheck: false});
+  F.params = h('textarea', {rows: 3, spellcheck: false, placeholder: 'language: string; default=English; The language to write in'});
   F.spawnable = h('input', {type: 'checkbox', checked: true});
   F.instructions = h('textarea', {rows: 8, placeholder: 'The instructions of the agent (what it is for, how it answers).'});
   F.msg = h('span', {class: 'e'});
   F.need = h('p', {class: 'note'});
   F.del = h('button', {type: 'button'}, 'Delete');
   const groups = {                                          // which fields each kind shows
-    handler: ['plain'], tools: ['llm', 'loop', 'web'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'],
-    sites: ['web'], search: ['web'], max_requests: ['web'], database: ['sql'], connection: ['sql'], table: ['sql'],
+    handler: ['plain'], llm_model: ['llm', 'loop', 'sql', 'web'], llm_key: ['llm', 'loop', 'sql', 'web'], tools: ['llm', 'loop', 'web'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'],
+    sites: ['web'], search: ['web'], max_requests: ['web'], endpoint: ['web'], auth_header: ['web'], database: ['sql'], connection: ['sql'], table: ['sql'],
   };
   const rows = {
     handler: field('Function', F.handler, 'a function registered with @tool in src/handlers'),
+    llm_model: field('Model', F.llm_model, 'optional: a model name, or @name of a value in .env'),
+    llm_key: field('Model key', F.llm_key, 'optional: @name of the API key in .env, a name starting with llm_key'),
     tools: field('Tools', F.toolsEl), worker: field('Worker role', F.worker), check: field('Checker role', F.check),
     max_rounds: field('Max rounds', F.max_rounds), sites: field('Sites', F.sites), search: field('Search', F.search),
     max_requests: field('Max requests', F.max_requests),
+    endpoint: field('Endpoint', F.endpoint, 'optional: the API or site it calls; it then reads that host only. Its token is @<role>_auth_token in .env'),
+    auth_header: field('Token header', F.auth_header, 'optional: the header the token goes in'),
     database: field('Database file', F.database, 'a SQLite file in the work area: give this or a connection'),
-    connection: field('Connection', F.connection, 'the NAME of a credential in secrets.env that holds sqlite:///<file>; never the string itself'),
+    connection: field('Connection', F.connection, '@name of the value in .env that holds sqlite:///<file>; never the string itself'),
     table: field('Table(s)', F.table, 'optional: the only tables the role may use, comma-separated; empty means any table of the database'),
   };
   const show = () => {
@@ -165,6 +174,7 @@ function buildSkillForm() {
     field('Description', F.description), field('Kind', F.kind), F.copyRow, F.need, field('Runnable', F.runnable),
     ...Object.values(rows),
     field('Input', F.std.input, 'the format of the task it takes'), field('Output', F.std.output, 'the format of the result it returns'),
+    field('Parameters', F.params, 'optional, one per line: name: type; required; default=x; what it is. Types: string, int, number, bool, choice (choices=a|b), list, url. A skillset can set them. A secret one: name: secret; default=@name; what it is.'),
     field('Use when', F.std.use_when), field('Avoid when', F.std.avoid_when), field('Asks the user', F.asks_user, 'one of the fixed texts the planner reads'),
     h('label', {class: 'chk'}, F.spawnable, 'a loop agent may start it as a sub-agent'),
     h('label', {}, 'Instructions', F.instructions),
@@ -175,11 +185,21 @@ function buildSkillForm() {
     const fields = {name: F.name.value.trim(), kind: F.kind.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
     for (const k of KEYS_TEXT) fields[k] = F[k].value.trim();
     fields.asks_user = F.asks_user.value;
+    for (const line of F.params.value.split('\n').map(l => l.trim()).filter(Boolean)) {
+      const at = line.indexOf(':'), name = line.slice(0, at).trim();
+      if (at < 1 || `param.${name}` in fields) {
+        F.msg.className = 'e'; F.msg.textContent = `parameters: ${at < 1 ? 'write each as name: type; description' : `${name} is given twice`}`;
+        return;
+      }
+      fields[`param.${name}`] = line.slice(at + 1).trim();
+    }
+    if (groups.llm_key.includes(F.kind.value)) Object.assign(fields, {llm_model: F.llm_model.value.trim(), llm_key: F.llm_key.value.trim()});
     if (F.kind.value === 'plain') fields.handler = F.handler.value;
     if (groups.tools.includes(F.kind.value)) fields.tools = F.tools.filter(t => t.box.checked).map(t => t.name);
     if (F.kind.value === 'sql') Object.assign(fields, {database: F.database.value.trim(), connection: F.connection.value.trim(), table: F.table.value.trim()});
     if (F.kind.value === 'repeat') Object.assign(fields, {worker: F.worker.value, check: F.check.value, max_rounds: F.max_rounds.value});
-    if (F.kind.value === 'web') Object.assign(fields, {sites: F.sites.value.trim(), search: F.search.value, max_requests: F.max_requests.value});
+    if (F.kind.value === 'web') Object.assign(fields, {sites: F.sites.value.trim(), search: F.search.value, max_requests: F.max_requests.value,
+      endpoint: F.endpoint.value.trim(), auth_header: F.auth_header.value.trim()});
     const r = await saveSkill(fields, F.instructions.value);
     F.msg.textContent = r.ok ? 'saved' : r.error;
     F.msg.className = r.ok ? '' : 'e';
@@ -219,6 +239,9 @@ function fillForm(fields, instructions, existing, copied = false) {
   F.max_rounds.value = fields.max_rounds || 3;
   F.database.value = fields.database || ''; F.connection.value = fields.connection || ''; F.table.value = fields.table || '';
   F.sites.value = fields.sites || ''; F.search.value = fields.search || ''; F.max_requests.value = fields.max_requests || '';
+  F.endpoint.value = fields.endpoint || ''; F.auth_header.value = fields.auth_header || '';
+  F.llm_model.value = fields.llm_model || ''; F.llm_key.value = fields.llm_key || '';
+  F.params.value = Object.entries(fields).filter(([k]) => k.startsWith('param.')).map(([k, v]) => `${k.slice(6)}: ${v}`).join('\n');
   F.spawnable.checked = fields.spawnable !== false;
   F.instructions.value = instructions || '';
   F.msg.textContent = ''; F.del.hidden = !existing;

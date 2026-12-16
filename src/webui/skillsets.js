@@ -7,16 +7,13 @@
 // nothing is saved until Save), copied and downloaded. The list has a download link per skillset, an import of a JSON or Markdown
 // file, and a download of all of them. "Draft from a description" asks a model for a proposal and puts it in the form.
 //
-// Secrets: for every credential a role the skillset lets run uses, the form has a masked input for its value. A value is sent to
-// the server when saved and is written to the skillset file; it is never sent back (the page only learns that one is set), so no
-// view, download or import has a value, the field is emptied after every save, and a blank field keeps what is stored. Where a
-// credential's value would come from otherwise (secrets.env, the environment) is shown as yes/no only.
+// A skillset holds no secret: a property takes a literal or @name, the name of a value in .env (set on the Setup page), and a secret
+// one only @name. "Shared values" sets a property for every role that has it; a role of the skillset sets its own.
 import {$, h} from './dom.js';
 import {getSkillsets, getSkillsetOptions, getSkillset, saveSkillset, deleteSkillset,
-        previewSkillset, importSkillset, draftSkillset, getSkillOptions, getSkillTemplate} from './api.js';
+        previewSkillset, importSkillset, draftSkillset} from './api.js';
 
 let options = null;          // what the form offers
-let skillOptions = null;     // what the form of a role offers (kinds, runnables, ...), for the roles a skillset defines
 let form = null;             // the form's parts, once built: {fields..., fill(sk), read()}
 let loadedName = null;       // the skillset being edited, null for a new one
 let knownNames = new Set();  // the names that are saved (the list)
@@ -45,64 +42,66 @@ function allowList(label, items, describe, onchange = () => {}) {
   };
 }
 
-// ---- roles defined in the skillset ("embedded"): a copy of a catalog role, kept in the skillset's file and edited here. The role
-// exists only for sessions under this skillset; a role the skillset defines is allowed by it (the refused-roles list still refuses it).
-const OWN_KEYS = [['name', 'Name'], ['description', 'Description'], ['use_when', 'Use when'], ['avoid_when', 'Avoid when'],
-  ['asks_user', 'Asks the user'], ['input', 'Input'], ['output', 'Output'], ['runnable', 'Runnable'], ['handler', 'Function (handler)'],
-  ['tools', 'Tools'], ['worker', 'Worker role'], ['check', 'Checker role'], ['max_rounds', 'Max rounds'], ['database', 'Database file'],
-  ['connection', 'Connection (credential name)'], ['table', 'Table(s)'], ['sites', 'Sites'], ['search', 'Search'], ['max_requests', 'Max requests'],
-  ['credentials', 'Credentials']];
-const ONLY = {handler: ['plain'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'], database: ['sql'], connection: ['sql'], table: ['sql'],
-  sites: ['web'], search: ['web'], max_requests: ['web']};          // the fields only one kind has
+// ---- roles defined in the skillset: each an overlay of a standard role (functions.properties). It names the role it is based on
+// and only what differs: a subset of that role, pointed at its own database, API or token. Which fields a card has comes from
+// the server, which reads them from the declaration of the base role's kind; it refuses anything more on save.
+const TEXTS = ['name', 'description', 'use_when', 'avoid_when'];      // their own rows, the same for every kind
+const LISTS = ['table', 'tools', 'sites', 'credentials'];
+const shown = v => Array.isArray(v) ? v.join(', ') : v == null ? '' : String(v);
 
-function ownCard(def, f) {
-  const fl = def.fields || {};
-  const so = skillOptions;
-  const els = {};
-  const rows = [];
-  const kind = h('select', {'aria-label': 'kind'}, ...so.kinds.map(k => h('option', {value: k.kind}, k.label)));
-  kind.value = fl.kind || 'llm';
-  for (const [key, label] of OWN_KEYS) {
-    let el;
-    if (key === 'asks_user') el = h('select', {}, ...so.asks_user.map(a => h('option', {value: a}, a)));
-    else if (key === 'runnable') el = h('select', {}, ...so.runnables.map(r => h('option', {value: r}, r)));
-    else if (key === 'search') el = h('select', {}, h('option', {value: ''}, 'none'), ...so.search.map(s => h('option', {value: s}, s)));
-    else el = h('input', {type: 'text'});
-    const v = fl[key];
-    el.value = Array.isArray(v) ? v.join(', ') : v == null ? '' : String(v);
-    if (key === 'asks_user' && !el.value) el.value = so.asks_user[0];
-    els[key] = el;
-    rows.push({key, row: h('label', {class: 'row'}, h('span', {}, label), el)});
-    if (key === 'description') rows.push({key: 'kind', row: h('label', {class: 'row'}, h('span', {}, 'Kind'), kind)});
-  }
-  const instructions = h('textarea', {rows: 10, class: 'code', spellcheck: false, 'aria-label': 'instructions'});
-  instructions.value = def.instructions || '';
+function overlayCard(def, f) {
+  const values = {...def};                                            // what was typed survives a change of base role
+  const input = (key, label, placeholder = '') => {
+    const el = h('input', {type: 'text', 'aria-label': label, placeholder, spellcheck: false});
+    el.value = shown(values[key]);
+    el.oninput = () => { values[key] = el.value; };
+    return el;
+  };
+  const row = (label, el, hint) => h('label', {class: 'row'}, h('span', {}, label), el, hint && h('small', {}, hint));
+  const base = h('select', {'aria-label': 'based on'}, ...options.roles.map(r => h('option', {value: r.name}, `${r.name} (${r.kind})`)));
+  if (def.role && !options.roles.some(r => r.name === def.role)) base.append(h('option', {value: def.role}, `${def.role} (not found)`));
+  base.value = def.role || options.roles[0].name;
+  const name = input('name', 'name of the role', 'lowercase_name');
+  const notes = h('textarea', {rows: 4, class: 'code', spellcheck: false, 'aria-label': 'notes'});
+  notes.value = values.notes || '';
+  notes.oninput = () => { values.notes = notes.value; };
   const title = h('span', {}, '');
   const tag = h('span', {class: 'tag'}, '');
-  const sync = () => {
-    for (const r of rows) r.row.hidden = !!ONLY[r.key] && !ONLY[r.key].includes(kind.value);
-    const fixed = so.kind_runnable[kind.value];                    // sql and web roles run in their own executables
-    if (fixed) { els.runnable.value = fixed; els.runnable.disabled = true; }
-    else { els.runnable.disabled = false; if (Object.values(so.kind_runnable).includes(els.runnable.value)) els.runnable.value = 'bootagents.worker:Worker'; }
-    title.textContent = els.name.value.trim() || '(no name yet)';
-    tag.textContent = kind.value;
+  const own = h('div', {});
+  let keys = [];                                                      // the properties the base role lets a skillset set
+  const build = () => {
+    const role = options.roles.find(r => r.name === base.value);
+    const fields = (role ? role.settable : []).filter(p => !TEXTS.includes(p.name) && p.name !== 'param');
+    keys = fields.map(p => p.name);
+    own.replaceChildren(...fields.map(p => row(p.label, input(p.name, p.label, p.group === 'credential' && p.name !== 'credentials' ? '@name' : ''), p.text)),
+      h('small', {}, 'Each field takes a value or @name, a value in .env; a secret one only @name.'));
+    tag.textContent = `based on ${base.value}`;
+    title.textContent = name.value.trim() || '(no name yet)';
   };
-  kind.onchange = sync; els.name.oninput = sync;
-  sync();
+  base.onchange = () => { build(); };
+  name.addEventListener('input', () => { title.textContent = name.value.trim() || '(no name yet)'; });
   const remove = h('button', {type: 'button', title: 'remove this role from the skillset'}, 'Remove');
   const card = {
     el: h('details', {class: 'owncard', open: !!def.open},
       h('summary', {}, title, ' ', tag),
-      h('div', {class: 'ownbody'}, ...rows.map(r => r.row), h('label', {}, 'Instructions (what the agent is told)', instructions), h('div', {class: 'btns'}, remove))),
-    name: () => els.name.value.trim(),
+      h('div', {class: 'ownbody'},
+        row('Name', name), row('Based on', base),
+        row('Description', input('description', 'description'), 'the planner picks between roles by it'),
+        row('Use when', input('use_when', 'use when'), 'empty: as the standard role'),
+        row('Avoid when', input('avoid_when', 'avoid when'), 'empty: as the standard role'),
+        own,
+        h('label', {}, 'Notes (added after the standard instructions, for example which paths an API has)', notes),
+        h('div', {class: 'btns'}, remove))),
+    name: () => name.value.trim(),
     read: () => {
-      const out = {kind: kind.value};
-      for (const [key] of OWN_KEYS) {
-        const row = rows.find(r => r.key === key);
-        const value = els[key].value.trim();
-        if (value && !(row && row.row.hidden)) out[key] = value;
+      const out = {name: name.value.trim(), role: base.value};
+      for (const key of ['description', 'use_when', 'avoid_when', ...keys, 'notes']) {
+        const v = values[key];
+        const text = shown(v).trim();
+        if (text) out[key] = LISTS.includes(key) ? csv(text) : text;
       }
-      return {fields: out, instructions: instructions.value};
+      if (def.params) out.params = def.params;                        // parameter values are kept as they are
+      return out;
     },
   };
   remove.onclick = () => {
@@ -110,28 +109,56 @@ function ownCard(def, f) {
     f.showOwn();
     f.msg.className = ''; f.msg.textContent = `removed the role ${card.name()} from the form: Save to keep the change`;
   };
+  build();
   return card;
 }
 
-// A copy of a catalog role goes into the skillset under a new name (a role cannot take the name of another), and the original is no
-// longer ticked: the copy replaces it for this skillset.
-async function embedRole(f, role) {
-  const r = await getSkillTemplate(role).catch(err => { f.msg.className = 'e'; f.msg.textContent = String(err.message); return null; });
-  if (!r) return;
+// A new role of the skillset, based on a standard role, under a name no role has yet.
+function addRole(f, role) {
+  const found = options.roles.find(r => r.name === role) || options.roles[0];
   const taken = new Set([...options.roles.map(x => x.name), ...f.own.map(c => c.name())]);
-  const base = `custom_${role}`.slice(0, 36);
-  let name = base;
-  for (let i = 0; taken.has(name) && i < 26; i++) name = `${base}_${String.fromCharCode(97 + i)}`;
-  const fields = {...r.fields, name};
-  delete fields.spawnable;
-  const card = ownCard({fields, instructions: r.instructions, open: true}, f);
+  const stem = ({web: 'my_api', sql: 'my_database'}[found.kind] || `my_${found.name}`).slice(0, 36);
+  let name = stem;
+  for (let i = 0; taken.has(name) && i < 26; i++) name = `${stem}_${String.fromCharCode(97 + i)}`;
+  const card = overlayCard({name, role: found.name, open: true}, f);
   f.own.push(card);
-  f.roles.uncheck(role);
   f.showOwn();
-  f.refreshSecrets();
   f.msg.className = '';
-  f.msg.textContent = `${role} is copied into this skillset as ${name} and is no longer ticked: edit the copy below, then Save`;
+  f.msg.textContent = `${name} is added, based on ${found.name}: describe it, point it at what it works with, then Save (untick ${found.name} above if only yours should be used)`;
   card.el.scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+
+// The `values` of a skillset: a property set for every role that has it. The model and its key are always shown, with what is
+// inherited greyed in the empty field; the rest is folded away unless one is set.
+function sharedValues(shared) {
+  const inputs = shared.map(v => {
+    const el = h('input', {type: 'text', 'aria-label': `shared value ${v.name}`, spellcheck: false, maxLength: 2000,
+      placeholder: v.default ? `${v.default} (inherited)` : v.secret ? '@name' : 'as each role has it'});
+    const hint = `${v.text}${v.secret ? ' · only @name' : ''}${v.kinds.length ? ` · ${v.kinds.join(', ')}` : ''}`;
+    return {name: v.name, el, row: h('label', {class: 'row'}, h('span', {}, v.label), el, h('small', {}, hint))};
+  });
+  const first = inputs.filter(i => i.name === 'llm_model' || i.name === 'llm_key');
+  const more = h('details', {}, h('summary', {}, 'More shared values'), ...inputs.filter(i => !first.includes(i)).map(i => i.row));
+  const link = h('a', {href: 'setup'}, 'Setup page');
+  let unknown = {};                                              // values of the file that no field here stands for: kept
+  return {
+    el: h('div', {class: 'c'}, h('h3', {}, 'Shared values'),
+      h('p', {class: 'desc'}, 'Set for every role that has the property, over its own. A value, or @name for a value in .env (', link, '). Empty: inherited.'),
+      ...first.map(i => i.row), more),
+    set: values => {
+      for (const i of inputs) i.el.value = shown(values[i.name]);
+      unknown = Object.fromEntries(Object.entries(values).filter(([k]) => !inputs.some(i => i.name === k)));
+      more.open = inputs.some(i => !first.includes(i) && i.el.value);
+    },
+    get: () => ({...unknown, ...Object.fromEntries(inputs.filter(i => i.el.value.trim()).map(i => [i.name, i.el.value.trim()]))}),
+  };
+}
+
+// What an imported skillset points at: the addresses, databases and values a person should read before saving it.
+function showReaches(f, lines) {
+  if (!lines || !lines.length) return;
+  f.report.replaceChildren(h('b', {}, 'Before you save, check what this skillset points at:'), h('ul', {}, ...lines.map(t => h('li', {}, t))));
+  f.report.hidden = false;
 }
 
 function number(min, max, placeholder) {
@@ -167,10 +194,11 @@ function textView(f, key, label, media, extension, intro) {
     const r = await importSkillset(area.value);
     if (!r.ok) { note.className = 'e'; note.textContent = r.error; return; }
     const sk = r.data.skillset;
-    f.fill({...sk, secret_names: sk.name === loadedName ? [...f.stored] : []});    // (the stored secrets of the skillset being edited stay)
+    f.fill(sk, true);
     f.msg.className = '';
-    f.msg.textContent = 'applied to the form: review it and Save' + (r.data.secret_names_in_document.length ? ` · values for ${r.data.secret_names_in_document.join(', ')} are never loaded from a document: type them in the form` : '');
+    f.msg.textContent = 'applied to the form: review it and Save';
     if (r.data.problems.length) { f.msg.className = 'e'; f.msg.textContent += ' · ' + r.data.problems.join(' · '); }
+    showReaches(f, r.data.reaches);
   };
   copy.onclick = async () => { try { await navigator.clipboard.writeText(area.value); note.className = ''; note.textContent = 'copied'; } catch { note.className = 'e'; note.textContent = 'the browser did not allow copying: select the text and copy it'; } };
   down.onclick = () => saveText(area.value, media, `${f.name.value.trim() || 'skillset'}.${extension}`);
@@ -192,25 +220,25 @@ function buildForm() {
   const f = {};
   f.name = h('input', {type: 'text', size: 30, maxLength: 80});
   f.description = h('input', {type: 'text', maxLength: 400});
-  const changed = () => f.refreshSecrets && f.refreshSecrets();        // the secrets shown follow the roles and credentials ticked
   f.roles = allowList('Roles that may run', o.roles.map(r => ({value: r.name, ...r})),
     r => [h('span', {}, r.name, ' '), h('span', {class: 'tag' + (r.user ? ' user' : ''), title: r.description}, r.user ? `${r.kind} · yours` : r.kind),
-          h('button', {type: 'button', class: 'embedbtn', title: `copy ${r.name} into this skillset, to edit it there`, onclick: () => embedRole(f, r.name)}, 'embed')], changed);
-  f.deny_roles = h('input', {type: 'text', placeholder: 'role, role (refused even if allowed above)', oninput: changed});
-  f.own = [];                                                   // the roles this skillset defines: cards, see ownCard
+          h('button', {type: 'button', class: 'embedbtn', title: `add your own role to this skillset, based on ${r.name}`, onclick: () => addRole(f, r.name)}, '+ own')]);
+  f.deny_roles = h('input', {type: 'text', placeholder: 'role, role (refused even if allowed above)'});
+  f.own = [];                                                   // the roles this skillset defines: cards, see overlayCard
   f.ownList = h('div', {});
+  const addApi = h('button', {type: 'button'}, 'Add an API');
+  addApi.onclick = () => addRole(f, 'web_reader');
+  const addDatabase = h('button', {type: 'button'}, 'Add a database');
+  addDatabase.onclick = () => addRole(f, 'sql');
   f.ownEl = h('div', {class: 'c ownbox'}, h('h3', {}, 'Roles in this skillset'),
-    h('small', {}, 'Tick a role above and press its embed button to copy it into this skillset and edit it here. A role defined here exists only for sessions under this skillset, is stored in its file and is always allowed by it (the refused-roles list still refuses it). It brings no code: only the instructions and settings of a skill.'),
+    h('small', {}, 'Your own roles, each based on a standard one and never able to do more than it: add several for several APIs or databases. They exist only for sessions under this skillset, are stored in its file and are allowed by it (the refused-roles list still refuses them). The "+ own" button on a role above adds one based on it.'),
+    h('div', {class: 'btns'}, addApi, addDatabase),
     f.ownList);
   f.showOwn = () => { f.ownList.replaceChildren(...f.own.map(c => c.el), ...(f.own.length ? [] : [h('small', {class: 'none'}, 'None yet.')])); };
   f.tools = allowList('Tools that may be called', o.tools.map(t => ({value: t})), t => h('code', {}, t.value));
   f.deny_tools = h('input', {type: 'text', placeholder: 'tool, tool (refused even if allowed above)'});
-  f.credentials = allowList('Credentials handed down', o.credentials.map(c => ({value: c})), c => h('code', {}, c.value), changed);
-  f.stored = new Set();                                         // the credentials this skillset holds a value for (names only)
-  f.secretRows = buildSecretRows(o, f);
-  f.secretsEl = h('div', {class: 'c secretsbox'}, h('h3', {}, 'Secrets'),
-    h('small', {}, 'Values for the credentials the roles above need. They are kept in this skillset\'s file (works/skillsets/), never shown again (not in the JSON or Markdown view, a download or an export), and handed to the agents the way secrets.env values are. A blank field keeps what is stored; a value here wins over secrets.env.'),
-    h('div', {}, ...f.secretRows.map(r => r.el)), h('small', {class: 'none'}, ''));
+  f.credentials = allowList('Credentials handed down', o.credentials.map(c => ({value: c})), c => h('code', {}, c.value));
+  f.values = sharedValues(o.shared);
   f.max_depth = number(0, o.limits.max_depth, `${o.limits.max_depth} (standard)`);
   f.max_agents = number(0, o.limits.max_agents, `${o.limits.max_agents} (standard)`);
   f.max_children = number(0, o.limits.max_children, `${o.limits.max_children} (standard)`);
@@ -229,7 +257,7 @@ function buildForm() {
     row('Description', f.description),
     f.roles.el, f.ownEl, row('Refused roles', f.deny_roles),
     f.tools.el, row('Refused tools', f.deny_tools),
-    f.credentials.el, f.secretsEl,
+    f.credentials.el, f.values.el,
     h('div', {class: 'nums'},
       row('Max depth', f.max_depth, 'levels of sub-agents below the root'),
       row('Max agents', f.max_agents, 'sub-agents for the whole request'),
@@ -238,9 +266,9 @@ function buildForm() {
     h('label', {}, 'Rules for the planner', f.text));
 
   f.views = [textView(f, 'json', 'JSON', 'application/json', 'json',
-                      'The skillset as the JSON document that is stored (works/skillsets/<name>.json), without secret values. Edit it and press Apply to form, or copy or download it.'),
+                      'The skillset as the JSON document that is stored (works/skillsets/<name>.json). Edit it and press Apply to form, or copy or download it.'),
              textView(f, 'md', 'Markdown', 'text/markdown', 'md',
-                      'The same skillset as a Markdown document (a frontmatter block, then the rules for the planner), without secret values. Edit it and press Apply to form, or copy or download it.')];
+                      'The same skillset as a Markdown document (a frontmatter block, then the rules for the planner). Edit it and press Apply to form, or copy or download it.')];
   const tabs = [{key: 'form', label: 'Form', el: rows}, ...f.views.map(v => ({key: v.key, label: v.label, el: v.el}))];
   for (const t of tabs) t.btn = h('button', {type: 'button', role: 'tab'}, t.label);
   f.show = async key => {
@@ -249,7 +277,7 @@ function buildForm() {
     if (view && !view.dirty) await view.refresh();               // show what a save would write now
   };
   for (const t of tabs) t.btn.onclick = () => f.show(t.key);
-  f.body = () => { const secrets = f.readSecrets(); return {...f.read(), ...(Object.keys(secrets).length ? {secrets} : {})}; };
+  f.body = () => f.read();
   f.syncSave = () => { f.save.disabled = f.builtin || f.views.some(v => v.dirty); f.save.title = f.views.some(v => v.dirty) ? 'apply or undo your edits in the JSON or Markdown view first' : ''; };
 
   $('skform').replaceChildren(h('div', {class: 'tabs', role: 'tablist'}, ...tabs.map(t => t.btn)), ...tabs.map(t => t.el),
@@ -259,7 +287,7 @@ function buildForm() {
     for (const el of [f.name, f.description, f.deny_roles, f.deny_tools, f.max_depth, f.max_agents, f.max_children, f.max_tokens, f.text]) el.disabled = on;
     f.roles.lock(on); f.tools.lock(on); f.credentials.lock(on);
     for (const b of f.ownEl.querySelectorAll('button, input, select, textarea')) b.disabled = on;
-    for (const r of f.secretRows) r.input.disabled = r.remove.disabled = on;
+    for (const b of f.values.el.querySelectorAll('input')) b.disabled = on;
   };
   f.fill = sk => {                                              // sk: a skillset as the server gives it, or null for an empty form
     sk = sk || {name: '', description: '', roles: null, deny_roles: [], tools: null, deny_tools: [], credentials: null, text: ''};
@@ -267,16 +295,14 @@ function buildForm() {
     f.roles.set(sk.roles); f.deny_roles.value = (sk.deny_roles || []).join(', ');
     f.tools.set(sk.tools); f.deny_tools.value = (sk.deny_tools || []).join(', ');
     f.credentials.set(sk.credentials);
-    f.own = (sk.skills || []).map(d => ownCard(d, f));
+    f.own = (sk.overlays || []).map(d => overlayCard(d, f));
     f.showOwn();
     for (const k of ['max_depth', 'max_agents', 'max_children', 'max_tokens']) f[k].value = sk[k] == null ? '' : sk[k];
     f.text.value = sk.text || '';
     f.msg.className = 'e';
     f.msg.textContent = (sk.warnings || []).join(' · ');            // what it takes away from the roles it allows
-    f.stored = new Set(sk.secret_names || []);
-    for (const r of f.secretRows) { r.input.value = ''; r.remove.checked = false; }
+    f.values.set(sk.values || {});
     f.report.hidden = true;
-    f.refreshSecrets();
     const exists = knownNames.has(sk.name);
     loadedName = exists ? sk.name : null;
     $('skhead').textContent = '2. Edit: ' + (!sk.name ? 'a new skillset' : sk.builtin ? `${sk.name} (built in, read only)` : exists ? sk.name : `${sk.name} (not saved yet)`);
@@ -295,7 +321,8 @@ function buildForm() {
     name: f.name.value.trim(), description: f.description.value.trim(), text: f.text.value,
     roles: f.roles.get(), deny_roles: csv(f.deny_roles.value), tools: f.tools.get(), deny_tools: csv(f.deny_tools.value),
     credentials: f.credentials.get(), max_depth: numberOrNull(f.max_depth), max_agents: numberOrNull(f.max_agents),
-    max_children: numberOrNull(f.max_children), max_tokens: numberOrNull(f.max_tokens), skills: f.own.map(c => c.read()),
+    max_children: numberOrNull(f.max_children), max_tokens: numberOrNull(f.max_tokens), overlays: f.own.map(c => c.read()),
+    values: f.values.get(),
   });
 
   $('skform').onsubmit = async ev => {
@@ -303,7 +330,7 @@ function buildForm() {
     const r = await saveSkillset(f.body());
     f.msg.textContent = r.ok ? '' : r.error;
     if (r.ok) {
-      await loadSkillsets(); await edit(r.data.name, false);               // (the form is filled again: the secret fields are empty)
+      await loadSkillsets(); await edit(r.data.name, false);
       f.msg.className = '';
       f.msg.textContent = 'saved';
       showReport(f, r.data);
@@ -314,7 +341,7 @@ function buildForm() {
     const sk = f.read();
     f.fill({...sk, name: ''});
     f.name.focus();
-    f.msg.className = ''; f.msg.textContent = `copied from ${sk.name}: give it a name and save (the secrets are not copied: type them again)`;
+    f.msg.className = ''; f.msg.textContent = `copied from ${sk.name}: give it a name and save`;
   };
   f.del.onclick = async () => {
     if (!loadedName || !confirm(`Delete the skillset ${loadedName}? Sessions that used it keep their snapshot.`)) return;
@@ -326,63 +353,12 @@ function buildForm() {
   return f;
 }
 
-// One row per credential of the catalog: its name, the roles that use it, where its value comes from, a masked input and, for a
-// stored value, a remove tick. refresh() shows only the credentials a role this skillset lets run uses (plus any it stores).
-function buildSecretRows(o, f) {
-  const rows = Object.entries(o.credential_info).map(([name, info]) => {
-    const input = h('input', {type: 'password', autocomplete: 'new-password', maxLength: 4096, 'aria-label': `value of ${name}`});   // masked; 'new-password': the browser must not fill or save it
-    const remove = h('input', {type: 'checkbox', 'aria-label': `remove the stored value of ${name}`});
-    const removeEl = h('label', {class: 'chk'}, remove, 'remove');
-    const used = h('small', {}), state = h('small', {});
-    return {name, info, input, remove, removeEl, used, state, el: h('div', {class: 'srow'}, h('code', {}, name), input, removeEl, used, state)};
-  });
-  f.refreshSecrets = () => {
-    const rolesOn = f.roles.get(), denied = new Set(csv(f.deny_roles.value)), creds = f.credentials.get();
-    const known = new Set(o.roles.map(r => r.name));
-    const allowedRole = r => !known.has(r) || ((rolesOn == null || rolesOn.includes(r)) && !denied.has(r));   // (entry points are always there)
-    let shown = 0;
-    for (const r of rows) {
-      const using = r.info.roles.filter(allowedRole), stored = f.stored.has(r.name), handed = creds == null || creds.includes(r.name);
-      r.el.hidden = !using.length && !stored;
-      if (!r.el.hidden) shown++;
-      r.removeEl.hidden = !stored;
-      r.input.placeholder = stored ? 'a value is stored: type to replace it' : 'value (optional)';
-      r.used.textContent = using.length ? `used by ${using.join(', ')}${r.info.required_by.some(x => using.includes(x)) ? ' (required: it cannot run without it)' : ''}` : 'no role this skillset lets run uses it';
-      let text, bad = false;
-      if (stored) text = 'set in this skillset' + (r.info.file ? ' (replaces the value in secrets.env)' : r.info.environment ? ' (replaces the value in the environment)' : '');
-      else if (r.info.file) text = 'no value here: the one in secrets.env is used';
-      else if (r.info.environment) text = 'no value here: the environment (.env) has one, which every process inherits: prefer secrets.env';
-      else { text = 'missing: ' + (r.info.required_by.some(x => using.includes(x)) ? `${r.info.required_by.filter(x => using.includes(x)).join(', ')} cannot run without it` : 'a tool that needs it will fail'); bad = true; }
-      if (!handed) { text += ' · but it is not in "Credentials handed down" above, so it will not be handed to the roles'; bad = true; }
-      r.state.textContent = text;
-      r.state.className = bad ? 'e' : '';
-    }
-    f.secretsEl.querySelector('.none').textContent = shown ? '' : 'No role this skillset lets run needs a credential.';
-  };
-  f.readSecrets = () => {                                         // what the form changes: a typed value, or null to remove the stored one
-    const out = {};
-    for (const r of rows) {
-      if (r.remove.checked && f.stored.has(r.name)) out[r.name] = null;
-      else if (r.input.value.trim()) out[r.name] = r.input.value;
-    }
-    return out;
-  };
-  return rows;
-}
-
-// What a save did, said plainly and without a value: secrets added, changed, removed; what is still missing and what that costs.
+// What a save left to do: the secrets the roles need that .env does not have, and what that costs.
 function showReport(f, r) {
-  const lines = [];
-  const s = r.secrets || {};
-  for (const [verb, names] of [['added', s.added], ['changed', s.changed], ['removed', s.removed]]) {
-    if (names && names.length) lines.push(`Secrets ${verb}: ${names.join(', ')}.`);
-  }
-  if (!lines.length) lines.push('No secret was changed.');
-  if (s.unused && s.unused.length) lines.push(`Stored but not used (no role that may run needs it, or the skillset does not hand it down): ${s.unused.join(', ')}.`);
-  const items = [...lines.map(t => h('li', {}, t))];
+  const items = [];
   for (const c of r.status || []) {
-    const where = c.source === 'missing' ? 'missing' : `from ${c.source}`;
-    items.push(h('li', {class: c.source === 'missing' || !c.allowed ? 'e' : ''}, h('code', {}, c.name), ` ${where}, used by ${c.roles.join(', ')}.`, c.effect ? ` ${c.effect}.` : ''));
+    const where = c.set ? 'in .env' : 'not in .env';
+    items.push(h('li', {class: (c.required && !c.set) || !c.allowed ? 'e' : ''}, h('code', {}, `@${c.name}`), ` ${where}, used by ${c.roles.join(', ')}`, c.effect ? `; ${c.effect}.` : '.'));
   }
   for (const w of r.warnings || []) items.push(h('li', {class: 'e'}, w));
   f.report.replaceChildren(h('b', {}, 'Saved.'), h('ul', {}, ...items));
@@ -443,9 +419,9 @@ function buildTools() {
     if (!r.ok) { msg.className = 'e'; msg.textContent = `${chosen.name}: ${r.error}`; return; }
     form.fill(r.data.skillset);
     form.msg.className = ''; form.msg.textContent = `read from ${chosen.name} (${r.data.format}): not saved yet` +
-      (r.data.secret_names_in_document.length ? ` · values for ${r.data.secret_names_in_document.join(', ')} are not loaded from a file: type them in the form` : '') +
       (r.data.problems.length ? ' · ' + r.data.problems.join(' · ') : '');
     if (r.data.problems.length) form.msg.className = 'e';
+    showReaches(form, r.data.reaches);
     msg.textContent = '';
     $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'});
   };
@@ -462,7 +438,7 @@ function showUse(name, exists) {
 
 export async function loadSkillsets() {
   const first = !options;
-  if (first) { options = await getSkillsetOptions(); skillOptions = await getSkillOptions(); }
+  if (first) options = await getSkillsetOptions();
   const list = await getSkillsets();
   knownNames = new Set(list.filter(s => !s.error).map(s => s.name));
   const names = list.filter(s => !s.error).map(s => s.name);
