@@ -19,7 +19,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 import httpx
-from functions import filters, env, ports, vault
+from functions import auth, filters, env, ports, vault
 from functions.task import MAX_AGENTS, format_log
 
 IDLE_VAR = "BOOTAGENTS_IDLE_SECONDS"  # how long a kept child process may go unused before it is stopped (0: at once)
@@ -96,6 +96,7 @@ async def wait_for_http(url: str, proc=None, timeout: float = 30.0) -> None:
             try: await h.get(url, timeout=1.0); return
             except Exception: await asyncio.sleep(0.1)
     raise RuntimeError(f"{url} never came up")
+
 
 PARENT_PID_FLAG = "--parent-pid"           # taken off the command line by main, like --announce
 
@@ -317,8 +318,8 @@ class Runnable(ABC):
             return True
         child.users += 1                                     # it is not idle while it is asked
         try:
-            async with httpx.AsyncClient() as h:
-                await h.get(f"http://127.0.0.1:{child.port}/status", timeout=PROBE_SECONDS)
+            async with httpx.AsyncClient(headers=auth.headers()) as h:
+                await h.get(f"http://127.0.0.1:{child.port}/status", timeout=PROBE_SECONDS)       # any answer will do: it is alive
             return True
         except Exception:
             self.discard_child(child, "it did not answer")
