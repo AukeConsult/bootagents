@@ -1,6 +1,5 @@
 """Tests for functions.core.runnable.Runnable and the runnables built on it."""
-import os, sys
-
+import os, subprocess, sys, types
 import pytest
 from functions.core import runnable
 from functions.core.runnable import Runnable
@@ -163,7 +162,7 @@ def test_main_hands_the_watch_the_parents_process_and_takes_it_off_the_command_l
 def test_a_new_process_on_the_parents_port_is_not_the_parent(monkeypatch):
     import threading
     gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait(30)
-    monkeypatch.setattr(runnable.httpx, "get", lambda url, timeout: types.SimpleNamespace(status_code=200))   # it answers
+    monkeypatch.setattr(runnable.httpx, "get", lambda url, timeout, headers: types.SimpleNamespace(status_code=200))   # it answers
     dead, alive = threading.Event(), threading.Event()
     runnable.watch_parent(1, interval=0.01, pid=gone.pid, on_dead=dead.set)
     runnable.watch_parent(1, interval=0.01, pid=os.getpid(), on_dead=alive.set)

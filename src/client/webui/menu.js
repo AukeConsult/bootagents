@@ -3,7 +3,7 @@
 import {$, h} from './dom.js';
 import {getSettings} from './api.js';
 
-// The pages are grouped in four sections; the menu shows the sections, and under it the pages of the one you are in.
+// The pages are grouped in five sections; the menu shows the sections, and under it the pages of the one you are in.
 export const SECTIONS = [
   {label: 'Work', pages: [
     {href: './', label: 'Tasks'},                        // send a task, and the session it is in
@@ -23,8 +23,11 @@ export const SECTIONS = [
   {label: 'System', pages: [
     {href: 'agents', label: 'Agents'},                   // the agent processes
     {href: 'workers', label: 'Workers'},                 // the bare worker implementations, one class per kind of agent
-    {href: 'interfaces', label: 'Interfaces'},           // how agents talk to each other
     {href: 'mcp', label: 'MCP'},                         // read what an MCP server offers
+  ]},
+  {label: 'Documentation', pages: [
+    {href: 'docs', label: 'Documents'},                  // the project's documentation files
+    {href: 'interfaces', label: 'Interfaces'},           // how agents talk to each other
   ]},
 ];
 export const PAGES = SECTIONS.flatMap(s => s.pages);

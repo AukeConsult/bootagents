@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest"]
 build = ["pyinstaller"]
+pages = ["sphinx>=8", "myst-parser>=4", "furo", "sphinxcontrib-mermaid"]    # packaging/pages/build.py
 
 [project.scripts]
 bootagents = "bootagents.__main__:main"

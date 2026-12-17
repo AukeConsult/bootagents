@@ -32,6 +32,10 @@ BASE = ("functions", "handlers", "skills", "a2a", "uvicorn", "anthropic")      #
 ENTRY = [os.path.join(SRC, "bootagents", "__main__.py")]
 SKILLS = collect_data_files("skills", includes=["*.md"])                         # the skill catalog is read from these files
 WEBUI = collect_data_files("client.webui", includes=["*.html", "*.css", "*.js"])  # the monitor page, served from these files
+# The documentation the monitor's Documentation page shows (client.documents). The plans and review notes are not shipped.
+DOCS = [(os.path.join(SPECPATH, p), os.path.normpath(os.path.join("documentation", os.path.dirname(p))))
+        for p in ("README.md", "AGENT_INTERFACES.md", "src/client/API.md", "PROPERTIES.md", "SKILLS.md", "EVALUATION.md",
+                  "evals/README.md")]
 
 # The code that exists only in its own build (the main build's skill parser needs functions.web and functions.sql, which are
 # small: the heavy part, the browser, will be imported only by functions.core.web_agent's side).
@@ -39,8 +43,8 @@ ONLY_WEB, ONLY_SQL = ["functions.core.web_agent"], ["functions.core.sql_agent"]
 LEAF = ["bootagents", "bootagents.__main__", "bootagents.worker"]                # what a leaf build has of the bootagents package
 
 
-def build(name, hidden, excludes):
-    a = Analysis(ENTRY, pathex=[SRC], datas=SKILLS + WEBUI, hiddenimports=[m for m in hidden if m not in excludes],
+def build(name, hidden, excludes, docs=()):
+    a = Analysis(ENTRY, pathex=[SRC], datas=SKILLS + WEBUI + list(docs), hiddenimports=[m for m in hidden if m not in excludes],
                  excludes=["pytest", "tkinter", *excludes])
     exe = EXE(PYZ(a.pure), a.scripts, [], exclude_binaries=True, name=name, console=True)
     COLLECT(exe, a.binaries, a.datas, name=name)
@@ -52,7 +56,7 @@ def modules(*packages):
 
 # the main build: everything except the web and sql agent classes (it keeps the small bootagents.web_worker and
 # bootagents.sql_worker stubs, which is how a lead resolves the runnable of a web or sql role)
-build("bootagents", modules("bootagents", "client", *BASE), ONLY_WEB + ONLY_SQL + ["playwright"])
+build("bootagents", modules("bootagents", "client", *BASE), ONLY_WEB + ONLY_SQL + ["playwright"], docs=DOCS)
 # the web build: the worker plus the web agent class. Add the browser here when it exists, e.g.
 #     modules("playwright") + collect_data_files("playwright") in hidden, and its driver in binaries.
 build("bootagents-web", LEAF + ["bootagents.web_worker"] + modules(*BASE), ONLY_SQL)

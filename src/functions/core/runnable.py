@@ -104,9 +104,10 @@ PARENT_PID_FLAG = "--parent-pid"           # taken off the command line by main,
 def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, on_dead=None,
                  pid: int | None = None) -> threading.Thread:
     """Exit this process if the parent on this port stops answering, so a crashed parent leaves no orphans behind. With
-    `pid`, the parent's process must be alive too: a new one that takes over its port is not the parent."""
+    `pid`, the parent's process must be alive too: a new one that takes over its port is not the parent. The parent's
+    /status needs the agents' token (functions.auth), like every call to an agent."""
     check = check or (lambda: (pid is None or ports.pid_alive(pid))
-                      and httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5).status_code == 200)
+                      and httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5, headers=auth.headers()).status_code == 200)
     on_dead = on_dead or (lambda: os._exit(0))
     def loop():
         bad = 0

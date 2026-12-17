@@ -266,6 +266,42 @@ class Stack:
         finally: await client.close()
 
 
+def parent_pid(pid: int) -> int:
+    """The pid of the process that started this one, 0 if it cannot be told. Windows only."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):                                               # PROCESSENTRY32
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD), ("heap", ctypes.c_size_t),
+                    ("module", wintypes.DWORD), ("threads", wintypes.DWORD), ("parent", wintypes.DWORD),
+                    ("priority", wintypes.LONG), ("flags", wintypes.DWORD), ("exe", ctypes.c_char * 260)]
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateToolhelp32Snapshot.argtypes, kernel.CreateToolhelp32Snapshot.restype = [wintypes.DWORD] * 2, wintypes.HANDLE
+    for call in (kernel.Process32First, kernel.Process32Next):
+        call.argtypes, call.restype = [wintypes.HANDLE, ctypes.POINTER(Entry)], wintypes.BOOL
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    snapshot, entry = kernel.CreateToolhelp32Snapshot(0x2, 0), Entry(size=ctypes.sizeof(Entry))        # TH32CS_SNAPPROCESS
+    try:
+        more = kernel.Process32First(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.pid == pid: return entry.parent
+            more = kernel.Process32Next(snapshot, ctypes.byref(entry))
+        return 0
+    finally:
+        kernel.CloseHandle(snapshot)
+
+
+def agent_of(s: Stack, pid: int) -> int:
+    """The pid a sub-agent registers under, given the pid the lead knows it by. They differ with a virtual environment on
+    Windows: its python.exe is a launcher that runs the interpreter as a child process, and that child is the agent."""
+    listed = s.registered()
+    if pid in listed or os.name != "nt": return pid
+    found = next((p for p in listed if parent_pid(p) == pid), None)
+    check(found, f"no registered sub-agent belongs to process {pid}")
+    return found
+
+
 def suspend(pid: int):
     """Freeze a process: it keeps its port and answers nothing."""
     if os.name == "nt":
@@ -355,11 +391,12 @@ async def stops_when_idle(s: Stack):
     """No work for longer than the idle time: the process is gone, and so is its registry entry."""
     pid = (await s.run(echo("I1"))).pids["pool_echo"]
     since = time.monotonic()
-    check(pid in s.registered(), "the kept process is not in the registry")
-    await until(lambda: not ports.pid_alive(pid), s.idle + 20, "the idle process to stop")
+    agent = agent_of(s, pid)
+    check(agent in s.registered(), "the kept process is not in the registry")
+    await until(lambda: not ports.pid_alive(pid) and not ports.pid_alive(agent), s.idle + 20, "the idle process to stop")
     lasted = time.monotonic() - since
     check(lasted >= s.idle * 0.8, f"it was stopped after {lasted:.1f} s, the idle time is {s.idle}")
-    check(pid not in s.registered(), "it is still registered")
+    check(agent not in s.registered(), "it is still registered")
     check("unused for" in s.stopped().get(pid, ""), f"no stop line: {s.stopped()}")
 
 
@@ -583,11 +620,12 @@ async def frozen_sub_agent(s: Stack):
     held = s.start(asking("J1"))
     await held.asked.wait()
     pid = pid_in(held, "pool_asker")
-    suspend(pid)
+    agent = agent_of(s, pid)
+    suspend(agent)
     held.release()                                                  # the answer goes to a process that cannot take it
     reply, error = await asyncio.wait_for(finished(held), s.lost + 40)
     check(error is not None or reply.state != DONE, "the task of the frozen process succeeded")
-    await until(lambda: not ports.pid_alive(pid), 40, "the frozen process to be killed")
+    await until(lambda: not ports.pid_alive(pid) and not ports.pid_alive(agent), 40, "the frozen process to be killed")
     check("stopped answering" in s.stopped().get(pid, ""), f"why it was stopped: {s.stopped()}")
     again = s.start(asking("J2"))
     await again.asked.wait(); again.release()

@@ -1,5 +1,5 @@
 """A real agent process (offline stand-in model) and the token: what an outsider can and cannot do against its port."""
-import asyncio
+import asyncio, threading
 import httpx
 import pytest
 from functions import auth
@@ -37,6 +37,14 @@ def test_a_refused_task_is_never_started_and_the_same_call_with_the_token_is(age
     done = httpx.post(f"{agent}/", json=RPC, headers={**VERSION, **auth.headers()}, timeout=30)    # the control: the call itself is valid
     assert done.status_code == 200 and "TASK_STATE_COMPLETED" in done.text
     assert status()["completed"] == 1
+
+
+def test_a_child_that_watches_its_parent_gets_an_answer_from_an_agent_that_wants_the_token(agent):
+    """Without the token the parent answers 401, the child counts that as silence and exits after a few checks."""
+    from functions.core.runnable import watch_parent
+    dead = threading.Event()
+    watch_parent(int(agent.rsplit(":", 1)[1]), interval=0.05, on_dead=dead.set)      # three misses would take 0.15 s
+    assert not dead.wait(1.5)
 
 
 def test_the_page_that_shows_an_agents_status_asks_for_the_token_and_shows_none(agent):

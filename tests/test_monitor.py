@@ -167,8 +167,12 @@ def test_the_interfaces_page_numbers_come_from_the_code(client):
 
 
 def test_the_interfaces_page_mentions_every_metadata_key(client):
+    from functions import task
     page = client.get("/interfaces").text
-    assert all(f'data-fill="metadata.{k}"' in page for k in client.get("/api/interfaces").json()["metadata"])
+    served = client.get("/api/interfaces").json()["metadata"]
+    declared = {value for name, value in vars(task).items() if name.endswith("_KEY")}
+    assert declared <= set(served.values()), f"not on the Interfaces page: {sorted(declared - set(served.values()))}"
+    assert all(f'data-fill="metadata.{k}"' in page for k in served)
 
 
 def test_the_new_api_routes_are_local_only(registry):
@@ -581,3 +585,15 @@ def test_roles_skills_and_workers_are_three_pages_that_link_to_each_other(client
     assert 'id="workers"' in workers and 'id="skform"' not in workers
     assert 'href="roles"' in mine and 'href="roles"' in workers                                      # each points at where the rest is
     assert "roles?kind=" in client.get("/static/workers.js").text and "skills?edit=" in client.get("/static/roles.js").text
+
+
+def test_the_documentation_is_served_by_name_and_never_by_path(client):
+    listed = client.get("/api/docs").json()
+    assert {"readme", "agent-interfaces", "frontend-api", "properties", "skills"} <= {d["name"] for d in listed}
+    for d in listed:
+        doc = client.get(f"/api/docs/{d['name']}").json()
+        assert doc["path"] == d["path"] and doc["text"].strip(), d["name"]
+    for wrong in ("nope", "README.md", "..%2F.env", "review-..%2F..%2F.env"):
+        assert client.get(f"/api/docs/{wrong}").status_code == 404, wrong
+    assert client.get("/api/docs", headers={"Origin": "http://evil.example"}).status_code == 403
+    assert "'Documentation'" in client.get("/static/menu.js").text

@@ -42,7 +42,9 @@ with one result. See README.md for the full description.
   `works/mcp/` by `functions.mcp_definitions` (tool `access` is the human's mark; a definition never holds a key); no tool is
   called; a public server needs https, one on this computer or network may be http (the agent makes the call; the user's decision), link-local
   and reserved addresses are refused, `api` mode needs a public address, the key only as `@..._mcp_key`: keep it so; how roles use a saved
-  server is the MCP tools bullet below) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  server is the MCP tools bullet below) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). Documents at `/docs` (`docs.js`, drawn by `markdown.js`, DOM only and HTML in a file shown as text: the Markdown files listed in
+  `client.documents`, asked for by name, never a path; a new document is a line there and, if the exe should carry it, in `DOCS` of
+  `bootagents.spec` and the Linux Dockerfile). They share the top menu `menu.js` mounts (five sections, Work / Skillsets / Roles / System / Documentation, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -346,6 +348,11 @@ with one result. See README.md for the full description.
   Each has its own startup so it can be run and tested alone (`python -m mcpservers.<name>`, a `Runnable`): no monitor, lead or
   other agent needed, on 127.0.0.1, with a key. The saved definitions of the servers we call are
   `functions/mcp_definitions.py`.
+
+- **Documentation website** (GitHub Pages; `packaging/pages/`, `.github/workflows/pages.yml`; skill `update-github-docs`):
+  Sphinx builds it from the repository's Markdown (`build.py`, `DOCUMENTS`; each `##` of README.md is a page) plus one page per
+  agent type and built-in role that `catalog.py` writes from `functions.agents`, `functions.properties` and the skill files.
+  Never a second copy of a text, and built-in roles only (the site is public). A broken link or a warning fails the build.
 
 Call the contents of `src/bootagents/`, and `send`/`monitor`/`demo` in `src/client/`, "runnables" in docs.
 

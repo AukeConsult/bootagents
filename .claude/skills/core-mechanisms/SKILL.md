@@ -49,6 +49,14 @@ not keep per-task state on `self`, start processes itself, or finish a task by a
   sends it even if the task sending it is being cancelled. Lose either and the lead keeps the task on its tree, cancels it
   a second time and takes the process to be busy.
 
+**The agents' token** (`functions.auth`)
+- Every call to an agent carries `auth.headers()`; only its card and the static `/dashboard` page are public. That holds for
+  the A2A client (`serve`), the organizer's calls, a status probe, the monitor and a child's check on its parent
+  (`watch_parent`). Without it the agent answers 401, which a caller takes for silence: a sub-agent then thinks its parent
+  is dead and exits. A new call to an agent needs the header.
+- The token is a file in the registry folder, so every process and caller of one stack must see the same `A2A_REGISTRY`.
+  It never goes on a command line, into the environment, a message, a registry entry or a log.
+
 **Processes**
 - A child's parent is a process, not a port (`--parent-pid`): a restarted lead takes the same port, knows nothing of the
   old sub-agents and would never stop them.
@@ -64,13 +72,22 @@ not keep per-task state on `self`, start processes itself, or finish a task by a
 
 ## Testing
 
-Run these after any change to the above. The first two are part of `pytest`.
+Run these after any change to the above. All the test files at once (real processes, offline model, no API key):
+
+```powershell
+python -m pytest tests/test_task_queue.py tests/test_organizer.py tests/test_agent_pool.py tests/test_runnable.py tests/test_ports.py tests/test_auth_process.py tests/test_server.py
+```
 
 | what | command | covers |
 |---|---|---|
 | the line of a task | `python -m pytest tests/test_task_queue.py` | order, own results, stale answer, a request before a question, fail and cancel refuse the waiting, the limits, a caller that gives up |
 | the organizer's rules | `python -m pytest tests/test_organizer.py` | who may report, lease and release; what ending a task stops; a silent process; the reporter; the HTTP calls |
 | kept processes | `python -m pytest tests/test_agent_pool.py` | the lease bookkeeping with stand-ins, then every scenario below with real processes, offline |
+| start, stop, parent watch | `python -m pytest tests/test_runnable.py` | what a child is started with; `stop()` kills what will not end and never hangs; a child exits when its parent is gone |
+| ports | `python -m pytest tests/test_ports.py` | a child picks its port and tells its parent; a taken port gives another |
+| the token | `python -m pytest tests/test_auth_process.py` | a real agent refuses a call without it; a child watching its parent is answered |
+| the whole server | `python -m pytest tests/test_server.py` | page, lead and context agent start and run a task, also when the usual ports are taken |
+| start and stop scenarios | `python -m evals.pool_live --offline --only 5,6,7,8,9,11,13,19` | kept after a task, stopped when idle, started again, killed, lead or parent gone |
 | the scenarios alone | `python -m evals.pool_live --offline [--only 6,13]` | 23 scenarios; `evals/pool_live.py` |
 | the real model | `python -m evals.pool_live --runs 3` | the same; costs tokens, so only when the user asks |
 
@@ -99,3 +116,5 @@ the output means a scenario passed its time limit: treat it as the most serious 
 4. A process that never stops: it has a lease or a task that still reports. `GET /organizer/tasks` on the lead shows the
    tasks; look for a path that ends a job without `release_children` or `reporter.end`.
 5. A reused process that behaves like an old configuration: something fixed at start is missing from `parameter_set`.
+6. A sub-agent that exits a few seconds after it started: its check on its parent is refused (401, no token) or the parent
+   is gone.

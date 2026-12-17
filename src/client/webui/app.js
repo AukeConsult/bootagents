@@ -18,6 +18,7 @@ import {refreshDebug} from './debug.js';
 import {loadInterfaces} from './interfaces.js';
 import {loadSetup} from './setup.js';
 import {initMcp} from './mcp.js';
+import {loadDocs} from './docs.js';
 
 // Run fn now and then every `ms`, never two at once (a slow answer must not pile requests up); a failure is logged, not fatal.
 function every(fn, ms) {
@@ -61,6 +62,7 @@ if ($('sessionlist')) every(loadSessions, 3000);
 if ($('savedskillsets')) every(loadSaved, 5000);
 if ($('runview')) every(refreshRun, 1000);             // a run is live
 if ($('debugview')) every(refreshDebug, 1000);         // records arrive as the agents work
+if ($('doclist')) loadDocs();
 if ($('interfaces')) loadInterfaces();             // the definitions are files, so they are read once, not polled
 
 // The ruler between the Tasks page's main and right section: dragged (or moved with the arrow keys) it sizes the right
