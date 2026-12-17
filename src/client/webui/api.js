@@ -17,6 +17,8 @@ export const getAgents = () => get('api/agents');          // every agent proces
 export const getSkills = skillset => get(skillset ? `api/skills?skillset=${encodeURIComponent(skillset)}` : 'api/skills');   // every role with its definition, its values as under the skillset
 export const getWorkers = () => get('api/workers');          // the worker implementations, each with the text that explains it
 export const getInterfaces = () => get('api/interfaces');  // limits and metadata keys quoted on the Interfaces page
+export const getDocuments = () => get('api/docs');          // the documentation files there are: {name, title, group, path}
+export const getDocument = name => get(`api/docs/${encodeURIComponent(name)}`);       // one of them, with its Markdown as text
 export const getSettings = () => get('api/settings');        // the current session's settings: {service_id, skillset: {name, policy, user_skills}}
 export const getSetup = () => get('api/setup');            // {names: [{name, secret, set, value (not for a secret), used_by}], file}
 export const saveSetup = body => post('api/setup', body);    // {values: {name: value}} in .env; null removes

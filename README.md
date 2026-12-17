@@ -15,7 +15,8 @@ an API key too: an offline stand-in gives canned replies, so you can try the who
 > `/dashboard` page in a browser, add the token: `/dashboard#<token>`.
 
 **Contents:** [The agentic idea](#the-agentic-idea) · [How the system works](#how-the-system-works) ·
-[Quick start](#quick-start) · [Check that it works](#check-that-it-works) · [Reference](#reference)
+[Quick start](#quick-start) · [Check that it works](#check-that-it-works) · [Reference](#reference) ·
+[Documentation website](https://aukeconsult.github.io/bootagents/) (searchable, with a page for every agent type and role)
 
 ## The agentic idea
 
@@ -1521,7 +1522,9 @@ A skillset that does not parse fails the task; it never means "everything". To a
 
 #### The Skillsets pages: suggest, edit, run, saved list
 
-The pages are grouped in four menu sections (Work, Skillsets, Roles, System) with the pages of a section as tabs. **Skillsets** (`/skillsets`) is the
+The pages are grouped in five menu sections (Work, Skillsets, Roles, System, Documentation) with the pages of a section as tabs.
+**Documentation** holds **Documents** (`/docs`: this README, the other guides and references, the plans and the review notes, drawn
+from their Markdown files) and **Interfaces** (`/interfaces`). **Skillsets** (`/skillsets`) is the
 clean working page: *1. Suggest* (draft from a description), *2. Edit* (`?name=<skillset>` opens a saved one) and *3. Use*, a link to the **Tasks** page
 with the skillset picked. The Tasks page is a chat: the session's tasks, oldest first, above the input box, and a side
 column on the right with the session (its id, the skillset it stores, **new session**), the standard parameters (context,
@@ -1694,6 +1697,7 @@ src/client/         the human's side: the web page and the console clients (moni
     monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
     clientapi.py    The JSON API under /api that serves the page (monitor.py serves the page's files and runs the process)
     API.md          That API documented: every call, what it takes and answers
+    documents.py    The documentation files the Documentation page shows, by name
     runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
     webui/          the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared
                     top menu: html, css and ES modules (no build step); served by monitor.py

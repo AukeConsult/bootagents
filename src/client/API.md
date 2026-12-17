@@ -170,6 +170,8 @@ A draft takes one model call: one at a time, at most 120 seconds. Its `source` i
 |---|---|---|
 | `GET /api/workers` | `getWorkers` | the worker implementations, each with its text and roles |
 | `GET /api/interfaces` | `getInterfaces` | the limits, metadata keys and a sample agent card that the Interfaces page quotes |
+| `GET /api/docs` | `getDocuments` | the documentation files that are there: `[{name, title, group, path}]` |
+| `GET /api/docs/{name}` | `getDocument` | one of them with its Markdown as `text`; 404 for a name that is not in the list |
 
 ## Changing the API
 

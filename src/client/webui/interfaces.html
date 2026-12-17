@@ -150,7 +150,7 @@ it.</p>
   <tr><th>What travels</th><th>On the wire</th><th>Who handles it</th></tr>
   <tr><td>A task, down</td><td><code>SendMessage</code>, with the metadata of section 3</td><td>The sub-agent. Its parent wrote the text; the guardrails in the request only get tighter on the way down.</td></tr>
   <tr><td>Log lines and debug records, up</td><td><code>WORKING</code>, a record marked <code>debug</code></td><td>Every parent passes them on unchanged.</td></tr>
-  <tr><td>A question for the parent, and its answer</td><td><code>INPUT_REQUIRED</code> marked <code>ask: caller</code>; the answer is a new message with the same task id and context id</td><td>Only the parent. Its model may first use its own tools, ask the human, or ask its own parent.</td></tr>
+  <tr><td>A question for the parent, and its answer</td><td><code>INPUT_REQUIRED</code> marked <code>ask: caller</code>; the answer is a new message with the same task id and context id, naming the question</td><td>Only the parent. Its model may first use its own tools, ask the human, or ask its own parent.</td></tr>
   <tr><td>A question for the human, and the answer</td><td><code>INPUT_REQUIRED</code>; the answer as above</td><td>Every parent relays it up and the answer down.</td></tr>
   <tr><td>A result, up</td><td><code>COMPLETED</code> with an artifact, or <code>FAILED</code></td><td>The parent's model gets the text as the result of its call; files are added to the parent's own.</td></tr>
 </table>
@@ -169,7 +169,7 @@ registry plus each agent's <code>/status</code>.</p>
 <table class="t">
   <tr><th>URL</th><th>What it is</th></tr>
   <tr><td><code>GET /.well-known/agent-card.json</code></td><td>The A2A agent card: name (the role), description, the one skill every agent has, where to send messages. A card that answers means the agent is up.</td></tr>
-  <tr><td><code>POST /</code></td><td>A2A JSON-RPC: <code>SendMessage</code> and the other A2A methods. Tasks go in here.</td></tr>
+  <tr><td><code>POST /</code></td><td>A2A JSON-RPC: <code>SendMessage</code> and the other A2A methods. Tasks go in here. Needs the token.</td></tr>
   <tr><td><code>GET /status</code></td><td>Live numbers: pid, uptime, active, completed and failed tasks, recent tasks and the last log lines. The monitor polls it, and a child polls its parent's. Needs the token.</td></tr>
   <tr><td><code>GET /dashboard</code></td><td>A small page that shows <code>/status</code>, linked from the Agents page. The page itself is open; to show anything it needs the token in the address: <code>/dashboard#&lt;token&gt;</code>.</td></tr>
 </table>
@@ -189,8 +189,14 @@ exactly as <code>GET /.well-known/agent-card.json</code> returns it (the field n
 <p>The card carries no credentials, no state and nothing about the task. Because an agent only starts answering it once it is listening, a parent
 uses it as the "is it up?" check: it asks for the card until it gets one, and only then sends the task.</p>
 
-<p class="note">All of it is unauthenticated and bound to the loopback address only, which is why the monitor refuses other
-Host names and cross-site requests, and why web agents can never fetch a local address.</p>
+<h3>The token</h3>
+<p>Everything but the card and the <code>/dashboard</code> page needs the agents' <strong>token</strong>, sent as
+<code>Authorization: Bearer &lt;token&gt;</code>; a call without it gets <code>401</code>. It is a random value in the file
+<code>.token</code> in the registry folder, readable by its owner only, so the agents, <code>bootagents-send</code> and this monitor
+read it themselves and a web page cannot. A caller of your own reads the same file.</p>
+<p class="note">The token does not stop other programs of your own user, so every agent still checks what a message asks for. Agents
+listen on the loopback address only, the monitor refuses other Host names and cross-site requests, and web agents can never
+fetch a local address.</p>
 
 <h2>3. Sending a task</h2>
 <p>A task is a plain text message from the <em>user</em> role. The text is all an agent needs; a few optional metadata keys on the
@@ -204,6 +210,8 @@ message carry the context around it:</p>
   <tr><td><code data-fill="metadata.request">request</code></td><td>The <strong>task request</strong>: what the sender asks of <em>every</em> agent of the task, as JSON, for example <code>{"debug": true, "guardrails": {"read_only": true}}</code>. Set once by the sender; each parent passes it on to its sub-agents with what holds the parent added, never loosened. A model cannot set it. One that does not parse fails the task.</td></tr>
   <tr><td><code data-fill="metadata.organizer">organizer</code></td><td>On every message from an agent to a sub-agent: the lead's port and a ticket for that request. The sub-agent reports the status of its task straight to the lead. It refuses a task without it, or with another lead's port; a client of your own sends none.</td></tr>
   <tr><td><code data-fill="metadata.depth">depth</code></td><td>On a task going down: how deep in the tree it is. Sub-agent processes are shared, so it is not a property of the process.</td></tr>
+  <tr><td><code data-fill="metadata.budget">budget</code></td><td>On a task going down: how many sub-agents it may start. The receiver never takes more than it was started with.</td></tr>
+  <tr><td><code data-fill="metadata.answers">answers</code></td><td>On a reply: the id of the question it answers. A message for a running task without it is taken as a new request.</td></tr>
 </table>
 <p>How the agent was started (role, the most budget it may be given, the lead's port) is not in the message. It is on the agent's command line.</p>
 
@@ -219,6 +227,10 @@ message carry the context around it:</p>
 <p>Every <code>COMPLETED</code> and <code>FAILED</code> answer also says what the task cost. Its metadata holds
 <code data-fill="metadata.tokens">tokens</code>: input, output, total, model calls and the same for each role, for the whole tree
 (an agent's own calls plus whatever its sub-agents reported). The Tasks page shows it under the result.</p>
+<p>Tasks run side by side, but one task runs one request at a time: a message that names a running task and answers no question
+waits its turn. What an agent sends about a task carries <code data-fill="metadata.request_id">request_id</code>, the id of the
+message it belongs to. When a request has its result and another is waiting, the update is marked
+<code data-fill="metadata.request_done">request_done</code> and the task goes on.</p>
 <p>A result is always a <strong>text</strong> (its media type says whether it is JSON), never shortened, and possibly
 <strong>attachments</strong>: files that only the human needs. No model reads an attachment; each parent adds its sub-agents'
 files to its own result. A loop agent is told to compress its sub-agents' texts into its answer, and a role's
@@ -235,8 +247,10 @@ up unchanged, and are never mixed into the log. No agent keeps them: the Tasks p
 
 <h2>5. Asking a question</h2>
 <p>An agent that cannot go on sends <code>INPUT_REQUIRED</code> with its question and stops, keeping its place. The question travels up
-through every parent to the caller. The human's answer is a new message with the <em>same task id and context id</em> the question came with;
-it travels back down to the agent that asked, which carries on where it stopped. On the Tasks page that is the Answer box under the log.</p>
+through every parent to the caller. The human's answer is a new message with the <em>same task id and context id</em> the question came with,
+and it names the question: the question carries its id in <code data-fill="metadata.question">question</code>, the answer repeats it in
+<code data-fill="metadata.answers">answers</code>. It travels back down to the agent that asked, which carries on where it stopped. On the
+Tasks page that is the Answer box under the log.</p>
 <p>A sub-agent with a model can also ask <strong>the agent that started it</strong> (the tool <code>ask_caller</code>, at most three
 times in a task). The parent's model gets the question where it was waiting for the results, answers with
 <code>answer_subagent</code> (or with nothing to add), and then gets the results or the next question. A repeat agent has no model, so

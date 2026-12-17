@@ -20,6 +20,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 import skills
+from client import documents
 from client.runs import Runs
 from functions import agents as agent_list, context, tools, properties
 from functions import auth, task as task_contract, tokens
@@ -371,6 +372,17 @@ async def list_workers(request):
     """The worker implementations (one per kind of agent), each with the text that explains it and the roles that run as it."""
     return JSONResponse(agent_list.implementations())
 
+async def list_documents(request):
+    """The documentation files there are, for the Documentation page's list."""
+    return JSONResponse(documents.available())
+
+async def get_document(request):
+    """One of them with its Markdown. It is looked up by name in that list: a request never names a file."""
+    doc = documents.read(request.path_params["name"])
+    if doc is None:
+        return JSONResponse({"error": "no such document"}, status_code=404)
+    return JSONResponse(doc)
+
 async def get_interfaces(request):
     """The numbers and key names the Interfaces page quotes, read from the code that enforces them."""
     wait = inspect.signature(watch_parent).parameters
@@ -383,7 +395,9 @@ async def get_interfaces(request):
         "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "skillset": task_contract.SKILLSET_KEY,
                      "brief": "brief", "tokens": tokens.KEY, "request": task_contract.REQUEST_KEY,
                      "organizer": task_contract.HOOK_KEY, "depth": task_contract.DEPTH_KEY,
-                     "debug": task_contract.DEBUG_KEY, "ask": task_contract.ASK_KEY},
+                     "debug": task_contract.DEBUG_KEY, "ask": task_contract.ASK_KEY, "budget": task_contract.BUDGET_KEY,
+                     "answers": task_contract.ANSWER_KEY, "question": task_contract.QUESTION_KEY,
+                     "request_id": task_contract.REQUEST_ID_KEY, "request_done": task_contract.DONE_KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,
         "tool_timeout_s": tools.TIMEOUT,
@@ -616,6 +630,8 @@ routes = [
     Route("/api/settings", local_only(get_settings)),
     Route("/api/workers", local_only(list_workers)),
     Route("/api/interfaces", local_only(get_interfaces)),
+    Route("/api/docs", local_only(list_documents)),
+    Route("/api/docs/{name}", local_only(get_document)),
     Route("/api/tasks", local_only(list_tasks), methods=["GET"]),
     Route("/api/tasks", local_only(start_task, write=True), methods=["POST"]),
     Route("/api/tasks/{id}/answer", local_only(answer_task, write=True), methods=["POST"]),

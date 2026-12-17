@@ -85,6 +85,27 @@ The interface is the same for all types, so a caller does not need to know which
 | `GET /status` | JSON: `name, pid, port, uptime_s, active, completed, errors, recent[] (id, input, state, secs), logs[]` (the last log lines) |
 | `GET /dashboard` | a small HTML page that polls `/status` |
 
+### The token
+
+Every call to an agent carries `Authorization: Bearer <token>`. Only the agent card and the `/dashboard` page itself are
+open; anything else without the token gets `401` and never reaches the agent (`functions.auth.RequireToken`). That
+includes `POST /`, `/status` and the organizer's calls below. To show a status, the dashboard takes the token from its
+address: `/dashboard#<token>`.
+
+The token is a random value in the file `.token` in the registry folder (`A2A_REGISTRY`, or `bootagents-registry` in the
+temp folder), created by the first process that needs it and readable by its owner only. A caller and the agents it calls
+must see the same registry folder. In Python, `connect()` and `send_task()` add the header themselves; for a call of your
+own use `auth.headers()`:
+
+```python
+from functions import auth
+httpx.get("http://127.0.0.1:9300/status", headers=auth.headers())
+```
+
+A caller in another language reads the file and sends its content. Never put the token on a command line, in a message, a
+registry entry or a log. It keeps web pages and other users out, not other programs of your own user, and it is only for
+`127.0.0.1`: agents on other machines need TLS.
+
 ### Sending a task
 
 A task is a text message from the user role. The text must not be empty: an empty or blank task fails with `the task is
@@ -98,7 +119,6 @@ Optional metadata keys on the message:
 | `skillset` | the rules the task runs under: a JSON text (at most 20,000 characters) with `roles`, `deny_roles`, `tools`, `deny_tools`, `credentials` (lists, or `null` for everything), `max_depth`, `max_agents`, `max_children`, `max_tokens`, `text` and `value_names` (names only: the values are read from the skillset's file by each agent, see 4.7 and the README, "Values in a skillset"). Absent means the whole catalog; an open skillset is not sent. An agent combines it with its stack's (`BOOTAGENTS_SKILLSET`: what both allow), keeps it as `job.task.skillset`, refuses to run if it does not allow the agent's role (`Agent.admit`, except for roles that never run as sub-agents), hides and refuses the tools it does not allow (`LLMAgent.tool_specs`/`refuse_tool`), stops once it has used `max_tokens` (`check_tokens`), and a loop agent passes it down with each sub-agent's task after checking the roles, depth and children (`LoopAgent.refusal`, `max_depth`). A value that does not parse fails the task. `send_task(..., skillset=)` sets it. |
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
 | `request` | the **task request**: what the sender asks of every agent of the task, as a JSON text: `{"debug": true, "guardrails": {...}, "deadline": <seconds since 1970>}`, every field optional (`functions.request`). Absent means nothing is asked. It is kept as `job.task.request`. A loop agent stamps each sub-agent task with its `debug`, with **everything that holds it** (its role's guardrails and the request's) and with its deadline, so a sub-agent is never looser than its parent. A request with an unknown field or a wrong value fails the task. A model cannot set it. `send_task(..., request=Request(...))` sets it and counts `max_seconds` from then. |
-
 | `budget` | how many sub-agents this task may start; the receiver never takes more than its own `--budget`. A parent sends each sub-task its share |
 | `answers` | on a reply: the `question` id of the question it answers. **A message for a running task without it is a new request** |
 | `organizer` | **on every message from an agent to a sub-agent**: `{"port", "ticket"}`, where the task's status is reported (below). A sub-agent refuses a task without it, or with a port that is not the lead that started it; a top agent refuses one that has it. A client of your own sends none |
