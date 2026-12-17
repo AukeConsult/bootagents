@@ -87,7 +87,9 @@ The interface is the same for all types, so a caller does not need to know which
 
 ### Sending a task
 
-A task is a text message from the user role. Optional metadata keys on the message:
+A task is a text message from the user role. The text must not be empty: an empty or blank task fails with `the task is
+empty`, and a loop agent gives its model the same complaint for a sub-agent with no task, so that it tries again.
+Optional metadata keys on the message:
 
 | metadata key | meaning |
 |---|---|
@@ -228,6 +230,7 @@ bootagents.exe worker <role> <port> ...            (the PyInstaller build; see R
 | `--depth` | 0 for the root; one more per level | 0 |
 | `--budget` | how many more sub-agents this agent and its descendants may start | `MAX_AGENTS` (12) |
 | `--parent-port` | the port of the agent that started this one | none |
+| `--parent-pid` | that agent's process id: the child exits when the process is gone, also if another agent takes over the port; `Runnable.main` reads it, a runnable never sees it | none |
 | `--secrets-stdin` | credentials arrive as JSON on stdin (see 4.7); added by a parent, never by hand | off |
 
 Every runnable is started the same way (`MyClass.popen(*args)` runs `python -m <module> <args>`), so one process can
@@ -243,9 +246,10 @@ The fixed ports (9000, 9300, 9400, 9500) are preferences: `ports.preferred(name)
 `BOOTAGENTS_MONITOR_PORT` / `_LEAD_PORT` / `_DUMMY_PORT` / `_CONTEXT_PORT` / `_WEB_PORT` (9600) / `_SQL_PORT` (9700) from the environment or `.env`; a runnable's
 `default_port` is set from it. See `functions/ports.py`.
 
-**Lifetime.** A top-level agent (no `--parent-port`) stays up until stopped. A child checks its parent's `/status` every
-2 seconds and exits after 3 misses, so a crashed parent leaves no orphans. A parent ends its children with
-`terminate()` when the round or the task is over.
+**Lifetime.** A top-level agent (no `--parent-port`) stays up until stopped. A child checks every 2 seconds that its
+parent's process is alive and that its `/status` answers, and exits after 3 misses, so a crashed parent leaves no
+orphans, also when a restarted one takes over its port. The lead stops a sub-agent that has been idle long enough
+(see "The organizer").
 
 **Separate executables.** The `sql` and `web` types run in their own PyInstaller builds (`bootagents-sql`, `bootagents-web`; the
 web one will hold a browser, which is very large). A runnable opts in with `executable = "bootagents-web"`; when frozen,
@@ -427,7 +431,7 @@ An LLM agent that can also delegate. It has everything in 4.2 (but `max_steps = 
   started while one waits. A model that finishes without answering is reminded once; then the sub-agent is told there is
   nothing to add and the results are given to the model.
 - **Which code runs for a sub-agent** is the `runnable:` line of its skill. The class there is started with
-  `<role> <port> --depth <n> --budget <n> --parent-port <port>`, so a custom runnable for a role must accept those
+  `<role> <port> --depth <n> --budget <n> --parent-port <port> --parent-pid <pid>`, so a custom runnable for a role must accept those
   arguments (subclass `Worker`, or `Agent`, which parses them for you).
 
 A loop agent is the right choice for the root of a request. For a sub-agent, prefer `llm` or `plain`: delegation costs a

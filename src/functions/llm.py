@@ -152,7 +152,8 @@ def prompt_for(role: str, tools: list[dict], brief: str = "", skillset=None) -> 
 
 def subagent_list(value) -> list[dict]:
     """The `subagents` argument of a spawn call as a list of {"role", "task"}. A model sometimes sends the array as JSON text, or an
-    item without a field; ValueError says what is wrong (the model gets it back as the tool's error and tries again)."""
+    item without a field or with an empty task; ValueError says what is wrong (the model gets it back as the tool's error and
+    tries again)."""
     if isinstance(value, str):
         try: value = json.loads(value)
         except ValueError: raise ValueError("subagents must be an array of {role, task} objects, not text") from None
@@ -161,6 +162,8 @@ def subagent_list(value) -> list[dict]:
     for s in value:
         if not isinstance(s, dict) or not isinstance(s.get("role"), str) or not isinstance(s.get("task"), str):
             raise ValueError("every item of subagents must be an object with a text role and a text task")
+        if not s["task"].strip():
+            raise ValueError(f"the task of {s['role']!r} in subagents is empty: say what that sub-agent should do or look for")
     return value
 
 

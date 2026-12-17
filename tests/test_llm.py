@@ -200,6 +200,7 @@ def test_a_planner_is_told_the_current_roles_decide_what_can_be_done_not_earlier
 def test_a_spawn_call_with_the_array_as_text_or_a_bad_item_is_an_error_the_model_can_fix_not_a_crash():
     good = [{"role": "critic", "task": "x"}]
     assert llm.subagent_list(good) == good and llm.subagent_list(json.dumps(good)) == good          # JSON text is accepted
-    for bad in ("not json", "[]", None, [], ["critic"], [{"role": "critic"}], [{"role": 1, "task": "x"}], {"role": "critic", "task": "x"}):
+    for bad in ("not json", "[]", None, [], ["critic"], [{"role": "critic"}], [{"role": 1, "task": "x"}], {"role": "critic", "task": "x"},
+                [{"role": "critic", "task": ""}], [{"role": "critic", "task": "  "}]):
         with pytest.raises(ValueError, match="subagents"):
             llm.subagent_list(bad)

@@ -6,15 +6,16 @@ import {showSession} from './sessionview.js';
 import {getSession, getTasks, answerTask, renameSession, newSession, getSkillsets, setSessionSkillset, attachmentUrl} from './api.js';
 
 const cards = {};            // task id -> its card element
-const opened = {};           // task id -> whether the user left its log open
+const opened = {};           // task id (or `context:<task id>`) -> whether the user left that fold open
 
 const stateOf = (g, run) => g.result ? (g.result.ok ? 'completed' : 'failed') : (run ? run.state : 'running');
 
-function contextBlock(contexts) {
+// Folded like the log, and closed until opened.
+function contextBlock(contexts, taskId) {
   if (!contexts.length) return null;
-  const last = contexts[contexts.length - 1];
-  return h('div', {class: 'dctx'},
-    h('b', {}, `Context, after ${last.after}`), h('pre', {}, last.text),
+  const last = contexts[contexts.length - 1], id = `context:${taskId}`;
+  return h('details', {class: 'dctx', dataset: {id}, open: !!opened[id]},
+    h('summary', {}, `Context, after ${last.after}`), h('pre', {}, last.text),
     contexts.length > 1 && h('details', {},
       h('summary', {}, `earlier context (${contexts.length - 1})`),
       contexts.slice(0, -1).flatMap(c => [h('b', {}, `after ${c.after}`), h('pre', {}, c.text)])));
@@ -56,7 +57,7 @@ export function cardChildren(g, run) {
       input.guardrails && h('small', {}, 'guardrails: ' + JSON.stringify(input.guardrails))),
     g.debug && h('div', {}, h('a', {href: `debug?id=${encodeURIComponent(input.task_id)}`}, 'debug'),
       h('small', {}, ' what every agent was given, did and answered')),
-    contextBlock(g.contexts || []),
+    contextBlock(g.contexts || [], input.task_id),
     h('details', {dataset: {id: input.task_id}, open},
       h('summary', {}, `Log (${lines.length} lines)`), h('pre', {class: 'l'}, ...logNodes(lines))),
     state === 'asking' && run && h('div', {class: 'ask'},
@@ -141,14 +142,17 @@ export async function refreshSession(force) {
   else if ($('dmsg').textContent && Date.now() - saidAt > 8000) $('dmsg').textContent = '';
 
   const {groups, order} = groupSteps(doc.steps);
+  const chat = $('chat');                                                  // follow the newest, unless the user scrolled up to read
+  const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
   $('dempty').hidden = order.length > 0;
   for (const id in cards) if (!groups[id]) { cards[id].remove(); delete cards[id]; }     // after "new session"
   for (const id of order) {
     const g = groups[id], run = byId[id];
     let card = cards[id];
-    if (!card) { card = cards[id] = h('div', {class: 'c'}); $('doc').prepend(card); }    // newest on top
+    if (!card) { card = cards[id] = h('div', {class: 'c'}); $('doc').append(card); }     // in the order sent: newest at the bottom
     fillCard(card, g, run);
   }
+  if (atEnd) chat.scrollTop = chat.scrollHeight;
 }
 
 async function answer(button, refresh) {
@@ -158,9 +162,9 @@ async function answer(button, refresh) {
   refresh();
 }
 
-// Make the cards inside `root` work: remember which logs were opened or closed, and send an answer to an agent's question.
+// Make the cards inside `root` work: remember which folds were opened or closed, and send an answer to an agent's question.
 export function wireCards(root, refresh) {
-  root.addEventListener('toggle', ev => {                 // remember which logs the user opened or closed (toggle does not bubble)
+  root.addEventListener('toggle', ev => {                 // remember which folds the user opened or closed (toggle does not bubble)
     if (ev.target.dataset && ev.target.dataset.id) opened[ev.target.dataset.id] = ev.target.open;
   }, true);
   root.onclick = ev => { if (ev.target.classList.contains('sendans')) answer(ev.target, refresh); };

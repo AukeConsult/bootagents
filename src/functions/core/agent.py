@@ -41,7 +41,7 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
-from a2a.helpers import new_task_from_user_message, new_text_message
+from a2a.helpers import new_task, new_task_from_user_message, new_text_message
 from a2a.types import CancelTaskRequest, TaskState
 from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 import skills
@@ -402,6 +402,9 @@ class Agent(Runnable, AgentExecutor):
                     queue = self.queues[tid] = TaskQueue()               # this request holds the task until it has its result
                     await queue.lock.acquire()
                     if getattr(context, "current_task", None) is None:
+                        if not context.get_user_input().strip():    # the library makes no task of it, and without one the
+                            await event_queue.enqueue_event(new_task(tid, context.context_id, TaskState.TASK_STATE_SUBMITTED))
+                            raise ValueError("the task is empty")    # failure could not be reported
                         await event_queue.enqueue_event(new_task_from_user_message(context.message))
                 hook, depth = self.hook_for(context.message)             # refused before anything is loaded
                 asked = request_of(context.message)                      # a request that does not parse fails the task

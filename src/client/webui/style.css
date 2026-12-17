@@ -187,3 +187,63 @@ pre.sessiontext { max-height: 62vh; min-height: 120px; }
 .dstep pre { background: #f4f4f4; border-radius: 6px; padding: 8px 10px; margin: 4px 0 8px; font: 12px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .dstep b { font-size: 13px; }
 #guardbox input[type=number] { width: 6rem; }
+
+/* the Tasks page is a chat: the session's tasks scroll in the middle with the input box below them, and the session, its
+   standard parameters and the agents are in a column to the right. The window itself does not scroll; each column does. */
+body.tasks { margin: 0; padding: 2rem 2rem 1rem; height: 100vh; box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; }
+body.tasks > * { flex: none; }
+body.tasks > .frames { flex: 1; min-height: 0; }
+/* --side is the width the user dragged the ruler to (app.js); without it, the default of this window size */
+.frames { display: grid; grid-template-columns: minmax(0, 1fr) 11px clamp(220px, var(--side, 340px), 50vw); grid-template-rows: minmax(0, 1fr); grid-template-areas: "main split side"; column-gap: 8px; }
+.frames > main { grid-area: main; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.frames > aside { grid-area: side; min-width: 0; min-height: 0; overflow-y: auto; }
+#splitter { grid-area: split; position: relative; cursor: col-resize; touch-action: none; outline: 0; }
+#splitter::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 1px; background: #ddd; }
+#splitter:hover::after, #splitter:focus-visible::after, #splitter.dragging::after { left: 4px; width: 3px; background: #1a9; }
+aside h1 { font-size: 16px; margin: 12px 0 6px; }
+aside h1:first-of-type { margin-top: 0; }
+aside .c { padding: 10px 12px; }
+aside #mode { margin-bottom: 10px; padding: 6px 12px; }
+aside .arow { flex-wrap: wrap; row-gap: 0; }                 /* narrow: what an agent is doing gets a line of its own, not cut */
+aside .arow .what { order: 1; flex-basis: 100%; white-space: normal; padding-left: 18px; }
+aside .arow .cnt { margin-left: auto; }
+aside .sendrow { margin-bottom: 8px; }
+aside input:not([type]), aside select { width: 100%; box-sizing: border-box; }
+aside label:has(> select), aside label:has(> input:not([type])) { width: 100%; }
+aside #dfile { overflow-wrap: anywhere; }
+
+/* the dialog */
+#chat { flex: 1; min-height: 0; overflow-y: auto; }
+#chat > *, .composer { display: block; width: 100%; max-width: none; box-sizing: border-box; }      /* the whole width of the main section */
+#chat > .g { display: flex; gap: 32px; }
+#chat > [hidden] { display: none; }
+#chat .c { display: flex; flex-direction: column; border: 0; background: none; padding: 0; }
+#chat .din { order: -2; align-self: flex-end; max-width: 80%; margin: 0 0 12px; border: 0; border-radius: 16px; padding: 9px 15px; background: #ececec; }
+#chat .din > b { display: none; }
+#chat .c h3 { order: -1; font-size: 14px; }
+#chat .din pre, #chat .dout pre { margin: 0; font: inherit; overflow-wrap: anywhere; }
+#chat .dout { border: 0; padding: 0; background: none; }
+#chat .dout:not(.dfail) > b { display: none; }
+#chat .dout.dfail { border-left: 4px solid #c33; padding-left: 12px; }
+#chat .dctx { margin: 6px 0 0; padding: 0; border: 0; background: none; font-size: 13px; }
+#chat .dctx pre { font-size: 12px; color: #555; }
+
+/* the input box */
+.composer { margin-top: 10px; padding: 10px 14px; background: #fff; border: 1px solid #ccc; border-radius: 16px; box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
+.composer:focus-within { border-color: #1a9; }
+.composer textarea { margin: 0 0 8px; border: 0; outline: 0; resize: none; field-sizing: content; min-height: 2.8em; max-height: 30vh; }
+.composer .grow { flex: 1; }
+.composer select { border: 0; border-radius: 8px; background: #f2f2f2; padding: 3px 6px; }
+.composer button { border: 0; border-radius: 10px; padding: 6px 18px; background: #1a9; color: #fff; }
+
+@media (max-width: 1100px) {
+  .frames { grid-template-columns: minmax(0, 1fr) 11px clamp(220px, var(--side, 270px), 50vw); column-gap: 4px; }
+}
+@media (max-width: 760px) {                     /* one column: the session on top, the page scrolls, the input box stays in reach */
+  body.tasks { display: block; height: auto; overflow: visible; }
+  .frames { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "side" "main"; }
+  .frames > aside, #chat { overflow: visible; }
+  .frames > aside { border-bottom: 1px solid #ddd; padding-bottom: 12px; margin-bottom: 12px; }
+  #splitter { display: none; }
+  .composer { position: sticky; bottom: 8px; }
+}
