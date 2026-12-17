@@ -127,13 +127,14 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=Non
     uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
 
 
-async def connect(url):
-    """A2A client with no read timeout, so long-running agents can be awaited. It carries the agents' token (functions.auth)."""
+async def connect(url, registry=None):
+    """A2A client with no read timeout, so long-running agents can be awaited. It carries the agents' token (functions.auth): the one of this process's registry folder, or of `registry`
+    when the agent runs under another one (the eval rig starts each run's agents in a sandbox with its own)."""
     from a2a.client import create_client, ClientConfig
-    return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None), headers=auth.headers())))
+    return await create_client(url, ClientConfig(httpx_client=httpx.AsyncClient(timeout=httpx.Timeout(None), headers=auth.headers(registry))))
 
 
-async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None):
+async def send_task(url, text, on_status=None, ask=None, brief="", service=None, skillset=None, registry=None):
     """Hand one task to the agent at `url` and see it through: log lines go to on_status(state, text), and whenever the
     agent needs the human (INPUT_REQUIRED) the question goes to the async function `ask` and its answer is sent back.
     `brief` is what came before the task (see functions.context.brief); it rides along in the message metadata.
@@ -141,10 +142,11 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None,
     below it (None, or one that restricts nothing, sends none).
     `service` is the service id to send it under (default: BOOTAGENTS_SERVICE_ID); it is stamped on the task and on the human's
     answers, and the summary's "service_id" is the one the agent's answer carried.
+    `registry` is the registry folder of the agent's own stack when it is not this process's (see connect).
     The summary's "tokens" is what the task cost, sub-agents included (functions.tokens), or None. Returns the final summary from consume(); without `ask`, a question ends the call with its state INPUT_REQUIRED."""
     from a2a.helpers import new_text_message
     from a2a.types import SendMessageRequest, TaskState
-    client = await connect(url)
+    client = await connect(url, registry)
     try:
         sid = service_id() if service is None else service
         msg = with_skillset(with_service(with_brief(new_text_message(text, role=1), brief), sid), skillset)

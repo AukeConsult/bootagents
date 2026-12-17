@@ -42,3 +42,15 @@ def test_a_refused_task_is_never_started_and_the_same_call_with_the_token_is(age
 def test_the_page_that_shows_an_agents_status_asks_for_the_token_and_shows_none(agent):
     page = httpx.get(f"{agent}/dashboard")
     assert page.status_code == 200 and "location.hash" in page.text and auth.token() not in page.text
+
+
+def test_a_task_to_an_agent_under_another_registry_needs_that_registrys_token(agent, tmp_path, monkeypatch):
+    """The eval rig starts each run's agents under a registry of their own while its own process keeps the default one."""
+    from a2a.types import TaskState
+    from functions.serve import send_task
+    monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "caller-registry"))        # this process now has a different token
+    assert auth.token() != auth.token(tmp_path / "registry")
+    with pytest.raises(Exception):
+        asyncio.run(send_task(agent, "hello"))
+    result = asyncio.run(send_task(agent, "hello", registry=tmp_path / "registry"))
+    assert result["state"] == TaskState.TASK_STATE_COMPLETED
