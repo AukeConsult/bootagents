@@ -15,7 +15,7 @@ import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, t
 from abc import ABC, abstractmethod
 from pathlib import Path
 import httpx
-from functions import auth, env, ports, vault
+from functions import auth, filters, env, ports, vault
 from functions.task import MAX_AGENTS, format_log
 
 EMBEDDED_FLAG = "--skills-stdin"      # on the command line of a child that is handed its skillset's own roles, on its stdin after the credentials
@@ -194,8 +194,9 @@ class Runnable(ABC):
 
     # ---- logging
     def record(self, line: str) -> str:
-        """Keep an already formatted log line (for the monitor) and return it, with any credential value replaced."""
-        line = vault.scrub(line)
+        """Keep an already formatted log line (for the monitor) and return it, with any credential value replaced
+        and what the task's result filter takes out."""
+        line = filters.out(vault.scrub(line))
         self.logs.append(line)
         return line
 

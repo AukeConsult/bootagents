@@ -564,12 +564,10 @@ def validate(sk: Skillset) -> None:
     vault.check_names(sorted(sk.credentials or ()))
     with skills.view(sk.embedded):
         _validate_values(sk)
-    for k, top in (("max_depth", MAX_DEPTH), ("max_agents", MAX_AGENTS), ("max_children", MAX_CHILDREN)):
-        v = getattr(sk, k)
-        if v is not None and not 0 <= v <= top:
-            raise ValueError(f"{k} must be from 0 to {top} (the standard limit)")
-    if sk.max_tokens is not None and not 1_000 <= sk.max_tokens <= 10_000_000:
-        raise ValueError("max_tokens must be from 1000 to 10000000")
+    for k in INTS:                                                       # the same rule as for a role's and a task's
+        guard, v = properties.ALL_GUARDS[k], getattr(sk, k)
+        if v is not None and not guard.least <= v <= guard.most:
+            raise ValueError(f"{k} must be from {guard.least} to {guard.most}")
     if len(sk.text) > MAX_TEXT:
         raise ValueError(f"the instructions are at most {MAX_TEXT} characters")
 

@@ -46,7 +46,7 @@ function allowList(label, items, describe, onchange = () => {}) {
 // and only what differs: a subset of that role, pointed at its own database, API or token. Which fields a card has comes from
 // the server, which reads them from the declaration of the base role's kind; it refuses anything more on save.
 const TEXTS = ['name', 'description', 'use_when', 'avoid_when'];      // their own rows, the same for every kind
-const LISTS = ['table', 'tools', 'sites', 'credentials', 'files'];
+const LISTS = ['table', 'tools', 'sites', 'credentials', 'files', 'input_filter', 'result_filter'];
 // An api role's own operations are an object of name and line, shown one per line; a list is names to keep.
 const shown = v => Array.isArray(v) ? v.join(', ') : v == null ? ''
   : typeof v === 'object' ? Object.entries(v).map(([name, line]) => `${name}: ${line}`).join('\n') : String(v);

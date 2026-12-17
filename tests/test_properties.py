@@ -53,6 +53,19 @@ GROUPS = {
 }
 
 
+# the guardrails a role of each kind may state: in the skill file and in a skillset role, none of them needed
+_ANY, _ONE, _MANY = ("max_seconds", "result_filter", "read_only", "no_network"), ("max_tokens", "max_steps"), ("max_depth", "max_children", "max_agents")
+_MODEL = ("input_filter",)
+GUARDRAILS = {"plain": _ANY, "llm": _ANY + _ONE + _MODEL, "loop": _ANY + _ONE + _MODEL + _MANY,
+              "repeat": _ANY + ("max_tokens",) + _MODEL + _MANY, "sql": _ANY + _ONE + _MODEL, "web": _ANY + _ONE + _MODEL,
+              "api": _ANY, "files": _ANY}
+for _kind, _own in GUARDRAILS.items():
+    _needed, _group, _accepted = EXPECTED[_kind]
+    EXPECTED[_kind] = (_needed, _group, _accepted + _own)
+    SETTABLE[_kind] = SETTABLE[_kind] + _own
+GROUPS["setting"] |= {n for own in GUARDRAILS.values() for n in own}
+
+
 @pytest.fixture(autouse=True)
 def work_area(tmp_path, monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_WORKS", str(tmp_path / "works"))
