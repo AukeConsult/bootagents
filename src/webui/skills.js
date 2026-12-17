@@ -152,6 +152,12 @@ function buildSkillForm() {
   F.instructions = h('textarea', {rows: 8, placeholder: 'The instructions of the agent (what it is for, how it answers).'});
   F.msg = h('span', {class: 'e'});
   F.max_result_tokens = h('input', {type: 'number', min: 1, max: 16000, placeholder: 'no limit'});
+  // the guardrails a role may state, from the server: which kinds have each, and the values it takes
+  const guardInput = g => g.form === 'flag' ? h('input', {type: 'checkbox'})
+    : g.form === 'filter' ? h('input', {type: 'text', maxLength: 2000, spellcheck: false, 'aria-label': g.label,
+                                        placeholder: 'email, card, text:Project Falcon'})
+    : h('input', {type: 'number', min: g.least, step: 1, 'aria-label': g.label, placeholder: 'no limit of its own'});
+  F.guards = o.guardrails.map(g => ({...g, el: guardInput(g)}));
   F.need = h('p', {class: 'note'});
   F.del = h('button', {type: 'button'}, 'Delete');
   const groups = {                                          // which fields each kind shows
@@ -181,8 +187,17 @@ function buildSkillForm() {
     connection: field('Connection', F.connection, '@name of the value in .env that holds sqlite:///<file>; never the string itself'),
     table: field('Table(s)', F.table, 'optional: the only tables the role may use, comma-separated; empty means any table of the database'),
   };
+  const guardRows = F.guards.map(g => g.form === 'flag' ? h('label', {class: 'chk'}, g.el, `${g.label.toLowerCase()}: ${g.text}`)
+    : field(g.label, g.el, g.form === 'filter'
+      ? `guardrail: ${g.text}. Comma-separated: ${o.filter_types.join(', ')} or text:words (* for the rest of a word)`
+      : `guardrail: ${g.text}`));
   const show = () => {
     for (const [k, kinds] of Object.entries(groups)) rows[k].hidden = !kinds.includes(F.kind.value);
+    F.guards.forEach((g, i) => {
+      const top = g.kinds[F.kind.value], has = top !== undefined;
+      guardRows[i].hidden = !has; g.el.disabled = !has;               // a disabled field does not block the form
+      if (has && g.form === 'number') { if (top < 1e9) g.el.max = top; else g.el.removeAttribute('max'); }
+    });
     const keep = F.copy.value, same = o.by_kind[F.kind.value] || [];            // the roles of this kind, to start a new skill from
     F.copy.replaceChildren(h('option', {value: ''}, '(none: start from the defaults)'), ...same.map(n => h('option', {value: n}, n)));
     if (same.includes(keep)) F.copy.value = keep;
@@ -212,6 +227,7 @@ function buildSkillForm() {
     field('Returns', F.returns, 'JSON: the result is checked before it is sent, and the task fails if it is not JSON'),
     field('Parameters', F.params, 'optional, one per line: name: type; required; default=x; what it is. Types: string, int, number, bool, choice (choices=a|b), list, url. A skillset can set them. A secret one: name: secret; default=@name; what it is.'),
     field('Use when', F.std.use_when), field('Avoid when', F.std.avoid_when), field('Asks the user', F.asks_user, 'one of the fixed texts the planner reads'),
+    ...guardRows,
     h('label', {class: 'chk'}, F.spawnable, 'a loop agent may start it as a sub-agent'),
     h('label', {}, 'Instructions', F.instructions),
     h('div', {class: 'btns'}, h('button', {type: 'submit'}, 'Save'), F.del, h('button', {type: 'button', onclick: () => $('skform').hidden = true}, 'Close'), F.msg));
@@ -221,6 +237,11 @@ function buildSkillForm() {
     const fields = {name: F.name.value.trim(), kind: F.kind.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
     for (const k of KEYS_TEXT) fields[k] = F[k].value.trim();
     fields.asks_user = F.asks_user.value;
+    for (const g of F.guards) {
+      if (g.kinds[F.kind.value] === undefined) continue;
+      if (g.form !== 'flag') fields[g.name] = g.el.value;
+      else if (g.el.checked) fields[g.name] = 'yes';
+    }
     if (F.returns.value === 'json') fields.returns = 'json';
     for (const line of F.params.value.split('\n').map(l => l.trim()).filter(Boolean)) {
       const at = line.indexOf(':'), name = line.slice(0, at).trim();
@@ -306,6 +327,11 @@ function fillForm(fields, instructions, existing, copied = false) {
   F.max_result_tokens.value = fields.max_result_tokens || '';
   F.params.value = Object.entries(fields).filter(([k]) => k.startsWith('param.')).map(([k, v]) => `${k.slice(6)}: ${v}`).join('\n');
   F.spawnable.checked = fields.spawnable !== false;
+  const yes = v => ['yes', 'true'].includes(String(v || '').toLowerCase());
+  for (const g of F.guards) {
+    if (g.form === 'flag') g.el.checked = yes(fields[g.name]);
+    else g.el.value = fields[g.name] || '';
+  }
   F.instructions.value = instructions || '';
   F.msg.textContent = ''; F.del.hidden = !existing;
   F.show();
