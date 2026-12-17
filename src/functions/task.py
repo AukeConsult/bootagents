@@ -11,10 +11,11 @@ from functions import properties
 from functions import request as requests
 from functions import skillset as skillsets
 
-MAX_DEPTH = 2        # the root agent is depth 0; an agent at MAX_DEPTH cannot spawn
-MAX_CHILDREN = 4     # sub-agents one agent may start
-MAX_AGENTS = 12      # sub-agents a whole request may start, handed down the tree as each agent's budget
-MAX_ROUNDS = 10      # the most rounds a repeat role may ask for (each round starts a worker and a checker)
+# (declared with the guardrails, functions.properties, so that what a role may ask for and what the code allows are one number)
+MAX_DEPTH = properties.TOP_DEPTH          # the root agent is depth 0; an agent at MAX_DEPTH cannot spawn
+MAX_CHILDREN = properties.TOP_CHILDREN    # sub-agents one agent may start
+MAX_AGENTS = properties.TOP_AGENTS        # sub-agents a whole request may start, handed down the tree as each agent's budget
+MAX_ROUNDS = properties.TOP_ROUNDS        # the most rounds a repeat role may ask for (each round starts a worker and a checker)
 DEFAULT_ROUNDS = properties.DEFAULT_ROUNDS   # rounds a repeat role runs when its skill does not say
 
 SERVICE_VAR = "BOOTAGENTS_SERVICE_ID"     # names the service this stack runs for; set in .env or the environment

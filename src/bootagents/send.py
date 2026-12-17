@@ -12,7 +12,8 @@ task cost, sub-agents included. Exit code: 0 completed, 1 the task failed, 2 no 
 
 --debug writes a record of everything every agent was given, did and answered to a file (one JSON object a line) and says
 which. The guardrails (--read-only, --no-network, --no-questions, --max-tokens, --max-seconds, --max-agents, --deny-tool,
---deny-role) hold this task and every agent started for it; they only tighten what the roles already allow."""
+--deny-role,
+--input-filter, --result-filter) hold this task and every agent started for it; they only tighten what the roles already allow."""
 import argparse, asyncio, httpx, json, sys, time
 from pathlib import Path
 from a2a.types import TaskState
@@ -51,10 +52,14 @@ class Send(Runnable):
             p.add_argument("--" + name.replace("_", "-"), type=int, help=f"guardrail {name}")
         p.add_argument("--deny-tool", action="append", help="guardrail: a tool that must not be run (may be repeated)")
         p.add_argument("--deny-role", action="append", help="guardrail: a role that must not work on this (may be repeated)")
+        for name, what in (("input-filter", "a model is given"), ("result-filter", "is returned")):
+            p.add_argument(f"--{name}", action="append", help=f"guardrail: taken out of what {what}: email, phone, card, iban, "
+                           "ip, url, secret or text:words (may be repeated)")
         a = p.parse_args(argv)
         held = {name: True for name in FLAGS if getattr(a, name)}
         held.update({name: getattr(a, name) for name in NUMBERS if getattr(a, name) is not None})
-        held.update({name: value for name, value in (("deny_tools", a.deny_tool), ("deny_roles", a.deny_role)) if value})
+        held.update({name: value for name, value in (("deny_tools", a.deny_tool), ("deny_roles", a.deny_role),
+                                            ("input_filter", a.input_filter), ("result_filter", a.result_filter)) if value})
         try: request = Request(a.debug or bool(a.debug_file), guards.from_dict(held))
         except ValueError as e: p.error(str(e))
         debug_file = (a.debug_file or f"debug-{time.strftime('%Y-%m-%d-%H%M%S')}.jsonl") if request.debug else None

@@ -69,6 +69,16 @@ svg.flow .sub { font: 12px system-ui; fill: #777; }
 svg.flow .label { font: 12px system-ui; fill: #0b5a49; }
 svg.flow .link { stroke: #1a9; stroke-width: 1.8; }
 svg.flow .headfill { fill: #1a9; }
+svg.flow .life { stroke: #ccc; stroke-width: 1; stroke-dasharray: 3 4; }
+svg.flow .band { fill: #f3f5f6; }
+svg.flow .bandtitle { font: 600 12px system-ui; fill: #444; }
+svg.flow .msg { fill: none; stroke-width: 1.8; }
+svg.flow .msglabel { font: 12px system-ui; }
+svg.flow .msg.task { stroke: #1a9; }      svg.flow .tip.task { fill: #1a9; }      svg.flow .msglabel.task { fill: #0b5a49; }
+svg.flow .msg.log { stroke: #999; stroke-dasharray: 5 4; } svg.flow .tip.log { fill: #999; } svg.flow .msglabel.log { fill: #666; }
+svg.flow .msg.ask { stroke: #d80; }       svg.flow .tip.ask { fill: #d80; }       svg.flow .msglabel.ask { fill: #8a5300; }
+svg.flow .msg.human { stroke: #48c; }     svg.flow .tip.human { fill: #48c; }     svg.flow .msglabel.human { fill: #245a8d; }
+svg.flow .msg.result { stroke: #7a4fb5; stroke-width: 2.4; } svg.flow .tip.result { fill: #7a4fb5; } svg.flow .msglabel.result { fill: #553285; }
 
 .sendrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; }
 .sendrow label { font-size: 14px; }

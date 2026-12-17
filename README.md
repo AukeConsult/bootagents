@@ -458,10 +458,52 @@ agent classes**, at four levels, each only tighter than the one before:
 | `max_seconds`, `max_tokens`, `max_steps` | the task stops (tokens are counted per agent with its sub-agents, not exactly across parallel ones) |
 | `max_depth`, `max_children`, `max_agents`, `max_rounds` | fewer sub-agents and rounds |
 | `deny_roles`, `deny_tools` | those roles and tools are not used |
+| `input_filter` | what it names is taken out before a model is given it (below) |
+| `result_filter` | what it names is taken out before an agent returns it (below) |
 | `table`, `sites`, `operations`, `files`, `max_requests`, `max_bytes` | a narrower role of that kind |
 
 What an agent is held by, it hands on to its sub-agents. A refusal names the guardrail and whether the role or the task set it.
 The session keeps the guardrails with the task they were sent with. [PROPERTIES.md](PROPERTIES.md) has the list for each class.
+
+### Content filters
+
+`input_filter` guards what reaches a model, `result_filter` what an agent gives back. Both take a comma-separated list; an entry
+is a type the code knows, or words of your own:
+
+| entry | takes out |
+|---|---|
+| `email`, `phone`, `card`, `iban`, `ip`, `url` | addresses, numbers and links in their usual written forms (a card number only if its check digit is right) |
+| `secret` | the usual forms of API keys and tokens |
+| `text:Project Falcon` | those words, in any case |
+| `text:PRJ-*` | the same, with `*` for the rest of a word |
+
+A match becomes a mark such as `[filtered: email]`, so you see that something was taken out. A word that is neither a type nor
+`text:...` is refused, so that a misspelled type never leaves what it was meant for unfiltered.
+
+```powershell
+bootagents-send lead --input-filter email --input-filter phone --result-filter "text:Project Falcon" "summarize the tickets"
+```
+
+In a role file it is `input_filter: email, phone`; a skillset's role and a task can add filters, never remove one.
+
+- **Input:** the task, the earlier tasks sent with it, what tools, web pages, files, MCP servers and sub-agents return, and your
+  answers are filtered on their way to the model, in every agent of the task and in the summaries written about it. The role's own
+  instructions and settings are not filtered. The session keeps your task as you wrote it.
+- **Result:** the answer, text files, log lines, questions, failures and debug records are filtered before they leave the agent.
+  A file that is not text cannot be checked and is not returned. A call that changes data is refused if the filter would hide
+  part of it from you, because you cannot approve what you do not see.
+
+A filter goes by the form of what it looks for. It can miss what is written in an unusual way, and it does not stop someone who
+sets out to get round it (a model asked to spell an address out letter by letter does): it is a guard against passing data on
+by mistake.
+
+### One rule for each guardrail
+
+Each guardrail is declared once, in `functions/properties.py`, with the values it takes: its form, its smallest and largest
+value (the largest is the code's own limit, so `max_depth: 9` is refused, not silently ignored) and which kinds of role have it.
+Saving a role, saving a skillset's role, sending a task and the console all ask that declaration, and the Skills page builds its
+fields from it. A role that cannot work under its own guardrails (`read_only` with a tool that changes data) is refused when it
+is saved, with everything that is wrong listed at once.
 
 ## Debug records
 
@@ -474,6 +516,41 @@ agents with one fold per step. Records are whole, with credential values replace
 They are never part of the context sent with a later task. A session file may be 100 MB; a record that would pass that is not
 stored and the task's log says so. `bootagents-send --debug` writes them to a file and prints its path. `BOOTAGENTS_TRACE` still
 writes the same records to files in a folder.
+
+## How agents talk
+
+A sub-agent never talks to you or to another sub-agent: everything goes through the agent that started it. The
+[Interfaces page](#from-the-web-page) of the monitor shows the same with what each arrow is on the wire.
+
+```mermaid
+sequenceDiagram
+    participant H as Human
+    participant L as lead (depth 0)
+    participant G as generalist (depth 1)
+    participant R as researcher (depth 2)
+    Note over H,R: 1. The task goes down, each parent writing its sub-agents' tasks
+    H->>L: task + request
+    L->>G: sub-task
+    G->>R: sub-task
+    Note over H,R: 2. Log lines and debug records go up through every parent
+    R-->>G: log, debug (WORKING)
+    G-->>L: passed on
+    L-->>H: passed on
+    Note over G,R: 3. A question for the parent stops at the parent
+    R->>G: ask_caller "which year?" (INPUT_REQUIRED, ask: caller)
+    G->>R: answer_subagent "2026"
+    Note over H,R: 4. A question for the human is relayed by every parent, and so is the answer
+    R->>G: ask_user "a free one?" (INPUT_REQUIRED)
+    G->>L: [researcher] asks
+    L->>H: [generalist] asks
+    H->>L: answer
+    L->>G: answer
+    G->>R: answer
+    Note over H,R: 5. Results go up one level at a time
+    R->>G: result + files (COMPLETED)
+    G->>L: its own result + all files
+    L->>H: final result
+```
 
 ## Asking the agent above
 

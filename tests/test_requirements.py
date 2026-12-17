@@ -30,7 +30,7 @@ def test_every_kind_of_agent_has_its_requirements():
     assert set(req.KINDS) == set(agents.IMPLEMENTATIONS) == set(skills.KINDS)            # a new agent type adds its entry here
     t = req.table()
     assert t["sql"]["one_of"] == ["database", "connection"] and t["sql"]["body"] == ""
-    assert [f["key"] for f in t["plain"]["optional"]] == ["max_seconds", "read_only", "no_network"] and [f["key"] for f in t["repeat"]["required"]] == ["worker", "check"]
+    assert [f["key"] for f in t["plain"]["optional"]] == ["max_seconds", "result_filter", "read_only", "no_network"] and [f["key"] for f in t["repeat"]["required"]] == ["worker", "check"]
     assert {f["key"] for f in t["common"]["required"]} == {"name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output"}
 
 

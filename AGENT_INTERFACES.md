@@ -40,6 +40,38 @@ What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *
 
 Every agent process runs the same code (`Agent`); the types differ only in `work()`.
 
+### The messages, in order
+
+```mermaid
+sequenceDiagram
+    participant H as Human
+    participant L as lead (depth 0)
+    participant G as generalist (depth 1)
+    participant R as researcher (depth 2)
+    Note over H,R: 1. The task goes down, each parent writing its sub-agents' tasks
+    H->>L: task + request
+    L->>G: sub-task
+    G->>R: sub-task
+    Note over H,R: 2. Log lines and debug records go up through every parent
+    R-->>G: log, debug (WORKING)
+    G-->>L: passed on
+    L-->>H: passed on
+    Note over G,R: 3. A question for the parent stops at the parent
+    R->>G: ask_caller "which year?" (INPUT_REQUIRED, ask: caller)
+    G->>R: answer_subagent "2026"
+    Note over H,R: 4. A question for the human is relayed by every parent, and so is the answer
+    R->>G: ask_user "a free one?" (INPUT_REQUIRED)
+    G->>L: [researcher] asks
+    L->>H: [generalist] asks
+    H->>L: answer
+    L->>G: answer
+    G->>R: answer
+    Note over H,R: 5. Results go up one level at a time
+    R->>G: result + files (COMPLETED)
+    G->>L: its own result + all files
+    L->>H: final result
+```
+
 ## 2. Talking to any agent (the wire interface)
 
 The interface is the same for all types, so a caller does not need to know which type it is talking to.
@@ -605,10 +637,14 @@ and what a kind already has: `sites`, `table`, `operations`, `files`, `max_reque
 | `max_tokens`, `max_steps`, `deny_tools`, `no_questions` | llm and below | the task stops, or the call is refused |
 | `max_depth`, `max_children`, `max_agents` | loop, repeat | fewer sub-agents |
 | `max_rounds` / `table` / `sites`, `max_requests` / `operations`, `files`, `max_bytes` | repeat / sql / web / connectors | narrower than the role |
+| `input_filter` | llm and below | matches are taken out of what the model is given (`functions.filters`; the job keeps the whole) |
+| `result_filter` | all | matches are taken out of the result, text files, logs, questions, failures and debug records; a binary file is refused |
 
 A refused call comes back to the model as an error that names the guardrail and whether the role or the task set it. A function
 says it changes data with `@tool(..., writes=True)` and that it uses the network with `network=True`: **mark new tools**.
-A role that lists a tool its own `read_only` or `no_network` forbids is refused when it is saved. [PROPERTIES.md](PROPERTIES.md)
+A role that lists a tool its own `read_only` or `no_network` forbids is refused when it is saved. Which values a guardrail
+takes is declared once (`functions.properties.Guard`: form, smallest and largest, the class's ceiling) and verified by every
+way of writing one. A new agent type that sends anything out passes it through `filters.out`. [PROPERTIES.md](PROPERTIES.md)
 lists what each class has and why it cannot be concerned by the rest; a test keeps that complete.
 
 ### 4.7 Credentials (all types)

@@ -10,15 +10,14 @@ import re
 from dataclasses import dataclass
 
 from functions import properties, sql, stores, web
-from functions.properties import ALLOW, DENY, FLAG, NUMBER, PATTERNS
+from functions.properties import ALLOW, DENY, FILTER, FLAG, NUMBER, PATTERNS
 
 MAX_ITEMS = 100                      # names or patterns in one list
-MAX_NUMBER = 1_000_000_000
 NAME = re.compile(r"[A-Za-z0-9_]{1,100}")
 NETWORK_KINDS = ("web", "api")       # the kinds whose whole job is the network
 # the guardrails a role states as properties of its own (the others come from a task, or are a property the role already
 # enforces itself, such as its sites or max_rounds)
-ROLE_GUARDS = ("max_seconds", "read_only", "no_network", "max_tokens", "max_steps", "max_depth", "max_children", "max_agents")
+ROLE_GUARDS = properties.ROLE_GUARDS
 
 
 @dataclass(frozen=True)
@@ -44,6 +43,8 @@ class Guards:
             form = properties.ALL_GUARDS[name].form
             if form in (DENY, ALLOW):
                 out[name] = sorted(value)
+            elif form == FILTER:
+                out[name] = list(value)
             elif form == PATTERNS:
                 out[name] = [list(group) for group in value]
             else:
@@ -96,16 +97,15 @@ def _group(name: str, value) -> tuple[str, ...]:
     return tuple(stores.parse_files(", ".join(items)))
 
 
-def _value(name: str, form: str, least: int, value):
+def _value(guard, value):
     """One value from a message or a form, checked. None: it says nothing (a flag that is off, an empty refusal list)."""
+    name, form = guard.name, guard.form
     if form == FLAG:
-        if not isinstance(value, bool):
-            raise ValueError(f"the guardrail {name} is true or false")
-        return value or None
+        return guard.check(value) or None
     if form == NUMBER:
-        if not isinstance(value, int) or isinstance(value, bool) or not least <= value <= MAX_NUMBER:
-            raise ValueError(f"the guardrail {name} is a whole number from {least}")
-        return value
+        return guard.check(value)
+    if form == FILTER:
+        return tuple(guard.check(value)) or None
     if form in (DENY, ALLOW):
         items = _strings(name, value)
         if name == "table":
@@ -135,7 +135,7 @@ def from_dict(doc) -> Guards:
         guard = properties.ALL_GUARDS.get(name)
         if guard is None:
             raise ValueError(f"there is no guardrail {str(name)[:40]!r}; they are {', '.join(sorted(properties.ALL_GUARDS))}")
-        if (checked := _value(name, guard.form, guard.least, value)) is not None:
+        if (checked := _value(guard, value)) is not None:
             out[name] = checked
     return _make(out)
 
@@ -150,9 +150,20 @@ def combine(a: Guards, b: Guards) -> Guards:
             out[name] = value
             continue
         form, mine = properties.ALL_GUARDS[name].form, out[name]
+        if form == FILTER:                                           # both are taken out, in an order that stays
+            out[name] = tuple(dict.fromkeys((*mine, *value)))
+            continue
         out[name] = (True if form == FLAG else min(mine, value) if form == NUMBER else mine | value if form == DENY
                      else mine & value if form == ALLOW else tuple(dict.fromkeys((*mine, *value))))
     return _make(out)
+
+
+def filters_of(*held: Guards) -> Guards:
+    """Only the content filters of these, added up: what goes with a text that is sent to another model about a task."""
+    out = NONE
+    for guards in held:
+        out = combine(out, _make({n: v for n, v in guards.items if properties.ALL_GUARDS[n].form == FILTER}))
+    return out
 
 
 def of_role(skill) -> Guards:
@@ -160,6 +171,6 @@ def of_role(skill) -> Guards:
     out = {}
     for name in ROLE_GUARDS:
         value = getattr(skill, name, None)
-        if value is not None and value is not False:
+        if value is not None and value is not False and value != ():
             out[name] = value
     return _make(out)

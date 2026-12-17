@@ -60,8 +60,8 @@ def model(monkeypatch, *turns):
 # ---------------------------------------------------------------- the values
 
 def test_values_are_checked_by_their_form():
-    held = guards.from_dict({"read_only": True, "max_tokens": 500, "deny_tools": ["note_add"], "sites": ["example.com"]})
-    assert held.get("read_only") is True and held.get("max_tokens") == 500
+    held = guards.from_dict({"read_only": True, "max_tokens": 5000, "deny_tools": ["note_add"], "sites": ["example.com"]})
+    assert held.get("read_only") is True and held.get("max_tokens") == 5000
     assert held.get("deny_tools") == frozenset({"note_add"}) and held.get("sites") == (("example.com",),)
     assert guards.from_dict(held.to_dict()) == held                                  # what it writes, it reads back
     assert guards.from_dict({"read_only": False, "deny_tools": []}) == guards.NONE   # says nothing
@@ -72,19 +72,19 @@ def test_values_are_checked_by_their_form():
 
 
 def test_two_sets_together_are_never_looser_than_either():
-    a = guards.from_dict({"read_only": True, "max_tokens": 500, "deny_tools": ["a"], "table": ["x", "y"], "sites": ["one.org"]})
-    b = guards.from_dict({"max_tokens": 900, "deny_tools": ["b"], "table": ["y", "z"], "sites": ["two.org"], "max_agents": 0})
+    a = guards.from_dict({"read_only": True, "max_tokens": 5000, "deny_tools": ["a"], "table": ["x", "y"], "sites": ["one.org"]})
+    b = guards.from_dict({"max_tokens": 9000, "deny_tools": ["b"], "table": ["y", "z"], "sites": ["two.org"], "max_agents": 0})
     both = guards.combine(a, b)
-    assert both.get("read_only") is True and both.get("max_tokens") == 500 and both.get("max_agents") == 0
+    assert both.get("read_only") is True and both.get("max_tokens") == 5000 and both.get("max_agents") == 0
     assert both.get("deny_tools") == {"a", "b"} and both.get("table") == {"y"}
     assert both.get("sites") == (("one.org",), ("two.org",))                          # a host has to pass every list
     assert guards.combine(both, guards.NONE) == both == guards.combine(guards.NONE, both)
-    assert guards.combine(b, a) .to_dict()["max_tokens"] == 500
+    assert guards.combine(b, a) .to_dict()["max_tokens"] == 5000
 
 
 def test_the_lower_of_a_limit_and_the_standard():
-    held = guards.from_dict({"max_agents": 0, "max_tokens": 50})
-    assert held.low("max_agents", 12) == 0 and held.low("max_tokens", 10) == 10 and held.low("max_tokens", None) == 50
+    held = guards.from_dict({"max_agents": 0, "max_tokens": 5000})
+    assert held.low("max_agents", 12) == 0 and held.low("max_tokens", 10) == 10 and held.low("max_tokens", None) == 5000
     assert guards.NONE.low("max_agents", 12) == 12
 
 
@@ -167,7 +167,7 @@ def test_a_skillset_role_may_only_tighten_a_guardrail():
         with skills.view(sk.embedded):
             return guards.of_role(skills.get("stricter")).to_dict()
 
-    assert narrowed(max_tokens=100, no_network="yes") == {"max_tokens": 100, "no_network": True, "read_only": True}
+    assert narrowed(max_tokens=1000, no_network="yes") == {"max_tokens": 1000, "no_network": True, "read_only": True}
     for loosened in ({"max_tokens": 9000}, {"read_only": "no"}):
         with pytest.raises(ValueError):
             narrowed(**loosened)
@@ -215,8 +215,8 @@ def test_max_steps_and_max_tokens_stop_the_task(monkeypatch):
     with pytest.raises(RuntimeError, match="all 1 steps"):
         work(LLMAgent("archivist", 0), job("archivist", max_steps=1))
     model(monkeypatch, call("note_list"), text("done"))
-    made = job("archivist", max_tokens=1)
-    made.ledger.add("archivist", tokens.Tokens(input=10, output=10, calls=1))
+    made = job("archivist", max_tokens=1000)
+    made.ledger.add("archivist", tokens.Tokens(input=1000, output=10, calls=1))
     with pytest.raises(RuntimeError, match="max_tokens"):
         work(LLMAgent("archivist", 0), made)
 
@@ -261,7 +261,7 @@ def test_a_refused_role_goes_back_to_the_model_as_an_error(monkeypatch):
 
 
 def test_a_sub_agent_is_held_by_what_holds_its_parent(monkeypatch):
-    skills.save_user({**ROLE, "name": "boss", "kind": "loop", "read_only": "yes", "max_tokens": 700}, "Delegate.")
+    skills.save_user({**ROLE, "name": "boss", "kind": "loop", "read_only": "yes", "max_tokens": 7000}, "Delegate.")
     sent = []
 
     class Client:
@@ -289,7 +289,7 @@ def test_a_sub_agent_is_held_by_what_holds_its_parent(monkeypatch):
 
     asyncio.run(go())
     got = task_module.request_of(sent[0])
-    assert got.guardrails.to_dict() == {"deny_tools": ["note_add"], "max_tokens": 700, "read_only": True}
+    assert got.guardrails.to_dict() == {"deny_tools": ["note_add"], "max_tokens": 7000, "read_only": True}
     assert got.deadline == pytest.approx(made.deadline)
 
 

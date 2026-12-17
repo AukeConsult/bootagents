@@ -1,7 +1,7 @@
 """Type 2, LLMAgent: an LLM conversation that can call tools."""
 import json
 import skills
-from functions import agents, history, llm, mcp_tools, properties, results, tools, trace, vault
+from functions import agents, filters, history, llm, mcp_tools, properties, results, tools, trace, vault
 from functions.core.agent import Agent, Done, Job, Pause, Result
 from functions.tokens import estimate
 
@@ -16,7 +16,7 @@ class LLMAgent(Agent):
     offer more tools by overriding extra_tools (LoopAgent adds spawn_subagents) and handle them in run_call."""
     about = agents.about("llm")
     declares = properties.LLM                 # what it needs and accepts, with the defaults
-    max_steps = 6
+    max_steps = properties.LLM.tops["max_steps"]
     can_ask = True                    # False for an agent that has no one to ask (it is not offered the ask_user tool)
     can_attach = True                 # False for an agent whose answer is not a task result (it is not offered attach_file)
 
@@ -118,18 +118,30 @@ class LLMAgent(Agent):
         """The skillset the system prompt is made under."""
         return job.task.skillset
 
-    async def record_input(self, job: Job, up, specs: list[dict], skillset) -> None:
+    async def record_input(self, job: Job, up, specs: list[dict], skillset, messages: list, brief: str) -> None:
         """For debug: what this model call is given. Only what is new since the call before, so that a long conversation is
         not written over and over."""
         if not trace.on():
             return
-        system = llm.prompt_for(self.role, specs, job.task.brief, skillset)
+        system = llm.prompt_for(self.role, specs, brief, skillset)
         data = {"step": job.steps, "model": llm.model(self.role), "offline": not llm.live(self.role),
-                "messages": job.messages[job.sent_messages:]}
+                "messages": messages[job.sent_messages:]}
         if system != job.sent_system: data["system"] = job.sent_system = system
         if specs != job.sent_tools: data["tools"] = job.sent_tools = specs
         job.sent_messages = len(job.messages)
         await self.note(job, up, "model_input", **data)
+
+    async def model_input(self, job: Job, up) -> tuple[list, str]:
+        """The conversation and the brief as this task's model may be given them: without what the input filter takes out (the
+        job keeps them whole)."""
+        entries = job.guards.get("input_filter")
+        if not entries:
+            return job.messages, job.task.brief
+        messages, brief, found = filters.model_input(job.messages, job.task.brief, entries)
+        if found > job.filtered:                                         # said once for each time there is more
+            await self.say(up, f"guardrail input_filter: {found - job.filtered} match(es) kept from the model")
+            job.filtered = found
+        return messages, brief
 
     async def work(self, job, up):
         while True:
@@ -155,8 +167,9 @@ class LLMAgent(Agent):
             job.steps += 1
             specs, skillset = self.tool_specs(job), self.prompt_rules(job)
             rules = {"skillset": skillset} if skillset is not None else {}      # only a session with rules passes them
-            await self.record_input(job, up, specs, skillset)
-            turn = await llm.chat(self.role, job.messages, specs, job.task.brief, **rules)
+            messages, brief = await self.model_input(job, up)
+            await self.record_input(job, up, specs, skillset, messages, brief)
+            turn = await llm.chat(self.role, messages, specs, brief, **rules)
             job.ledger.add(self.role, turn.usage)                        # count the call, even if the task then fails
             await self.note(job, up, "model", step=job.steps, blocks=turn.blocks, usage=turn.usage.to_dict(),
                             seconds=round(turn.seconds, 2))
@@ -249,6 +262,9 @@ class LLMAgent(Agent):
                 return Result(f"bad input for {call.name}: " + "; ".join(errors), error=True)
             try: question = mcp_tools.question(call.name, call.input)
             except ValueError as e: return Result(str(e), error=True)
+            if filters.out(question) != question:        # nobody can approve what they are shown only part of
+                return Result(f"{call.name} cannot be approved: the result filter would hide part of the call from the human",
+                              error=True)
             job.approving, job.pending_answer = call.id, None
             return Pause(question, ("self", None))
         answer, job.pending_answer, job.approving = job.pending_answer, None, None
@@ -258,7 +274,7 @@ class LLMAgent(Agent):
 
     async def run_tool(self, up, tool: tools.Tool, call: llm.Call) -> Result:
         """Run one registered (or generated) tool for the model; an error goes back to the model as an error result."""
-        await self.say(up, f"tool {call.name} {json.dumps(call.input)[:60]}")
+        await self.say(up, f"tool {call.name} {filters.out(json.dumps(call.input))[:60]}")
         attached = results.task_list()
         before = len(attached)
         try:

@@ -40,7 +40,7 @@ from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message
 from a2a.types import TaskState
 import skills
-from functions import guards, llm, params, properties, requirements, skillset, trace, vault
+from functions import filters, guards, llm, params, properties, requirements, skillset, trace, vault
 from functions import request as requests
 from functions import results, tokens
 from functions.core.runnable import Runnable, wait_for_http
@@ -114,6 +114,7 @@ class Job:
         self.open_question = None              # (role, question) the model has been asked and not answered
         self.answering = None                  # the answer_subagent call whose round is being collected
         self.asked_by_sub = False              # a sub-agent has asked, so the model has the tool that answers
+        self.filtered = 0                      # matches the input filter has kept from the model so far
         self.questions_heard = 0               # sub-agents' questions given to the model: answering one is no step of its own
         self.reminded = False                  # the model was told once to answer before it finishes
         self.draining = False                  # the round is collected without the model's answer
@@ -250,8 +251,9 @@ class Agent(Runnable, AgentExecutor):
         return job.task.service_id if job else service_id()
 
     def message(self, up, text: str):
-        """A message to the caller about the task: scrubbed, with the task's service id."""
-        return with_service(new_text_message(vault.scrub(text)), self.service_for(up))
+        """A message to the caller about the task: scrubbed of credentials and of what the task's result filter takes out,
+        with the task's service id."""
+        return with_service(new_text_message(filters.out(vault.scrub(text))), self.service_for(up))
 
     async def send(self, up, line: str):
         await up.update_status(TaskState.TASK_STATE_WORKING, message=self.message(up, line))
@@ -261,7 +263,8 @@ class Agent(Runnable, AgentExecutor):
 
     # ---- debug: records go to the caller the way log lines do, marked so that nobody takes them for one
     async def send_record(self, up, record: str):
-        message = self.message(up, record)
+        # a record is a JSON text, filtered value by value where it was made (functions.trace): not again as one text
+        message = with_service(new_text_message(vault.scrub(record)), self.service_for(up))
         message.metadata.update({DEBUG_KEY: True})
         await up.update_status(TaskState.TASK_STATE_WORKING, message=message)
 
@@ -279,7 +282,7 @@ class Agent(Runnable, AgentExecutor):
     async def execute(self, context, event_queue):
         tid = context.task_id
         up = TaskUpdater(event_queue, tid, context.context_id)
-        held = own = given = layer = slots = box = sink = None           # the task's own credentials, roles, parameters and setup in this context, undone at the end
+        held = own = given = layer = slots = box = sink = shown = None           # the task's own credentials, roles, parameters and setup in this context, undone at the end
         records: list = []
         try:
             job = self.jobs.get(tid)
@@ -319,20 +322,22 @@ class Agent(Runnable, AgentExecutor):
                 if (seconds := job.guards.get("max_seconds")) is not None:       # the role's limit counts from here
                     job.deadline = min(job.deadline or float("inf"), time.time() + seconds)
                 job.left = job.guards.low("max_agents", job.left)
+                shown = filters.use(job.guards.get("result_filter", ()))    # from here on, what goes up is filtered
                 trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id, depth=self.depth, brief=task.brief,
                             parameters=values, credentials=sorted(vault.held()), guardrails=job.guards.to_dict(),
                             skillset=None if rules is None else rules.name)
                 await self.flush(job, up)
                 self.check_guards(job)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
-                await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
-                if values: await self.say(up, "parameters: " + ", ".join(f"{n}={str(v)[:40]}" for n, v in values.items()))
+                await self.say(up, f"started task {tid[:8]}{origin}: {filters.out(task.text)[:60]}")
+                if values: await self.say(up, "parameters: " + ", ".join(f"{n}={filters.out(str(v))[:40]}" for n, v in values.items()))
             else:                                                        # resumed: the question was answered
                 if job.task.request.debug: sink = trace.use(job.records)
                 held = vault.use_task_secrets(job.secrets)
                 own = skills.use_embedded(job.roles) if job.roles else None
                 given, layer, slots = params.use(job.params), params.use_layer(job.layer), vault.use_aliases(job.slots)
                 box = results.use(job.attachments)
+                shown = filters.use(job.guards.get("result_filter", ()))
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
@@ -346,7 +351,7 @@ class Agent(Runnable, AgentExecutor):
             if isinstance(e, (TypeError, KeyError, IndexError, AttributeError)) and e.__traceback__:      # a bug, not a refusal: say where
                 last = traceback.extract_tb(e.__traceback__)[-1]
                 where = f" (at {Path(last.filename).name}:{last.lineno} in {last.name})"
-            failure = with_service(new_text_message(vault.scrub(f"{self.role} failed: {e!r}{where}")),
+            failure = with_service(new_text_message(filters.out(vault.scrub(f"{self.role} failed: {e!r}{where}"))),
                                    job.task.service_id if job else service_of(context.message) or service_id())
             if job: failure.metadata.update({tokens.KEY: job.ledger.to_dict()})     # a failed task cost tokens too
             await up.failed(failure)
@@ -358,6 +363,7 @@ class Agent(Runnable, AgentExecutor):
             if slots is not None: vault.reset_aliases(slots)
             if box is not None: results.reset(box)
             if sink is not None: trace.reset(sink)
+            if shown is not None: filters.reset(shown)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
@@ -385,7 +391,7 @@ class Agent(Runnable, AgentExecutor):
 
     def result_text(self, text: str) -> tuple[str, str]:
         """(the text to send, its media type). A role that `returns: json` sends nothing but JSON."""
-        text = vault.scrub(text)
+        text = filters.out(vault.scrub(text))
         if skills.get(self.role).returns != "json":
             return text, results.type_of(text)
         checked = results.as_json(text)

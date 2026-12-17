@@ -18,15 +18,16 @@ function history() {
 
 const FLAGS = ['read_only', 'no_network', 'no_questions'];
 const NUMBERS = ['max_seconds', 'max_tokens', 'max_agents'];
-const LISTS = ['deny_roles', 'deny_tools'];
+const LISTS = ['deny_roles', 'deny_tools', 'input_filter', 'result_filter'];
 
-// What is set of the guardrails; an empty or unusable field sets nothing.
+// What is set of the guardrails; an empty field sets nothing. A number out of range is sent as typed: the server says what is
+// wrong with it, rather than the task running without the limit that was asked for.
 function guardrails() {
   const out = {};
   for (const name of FLAGS) if ($('g_' + name).checked) out[name] = true;
   for (const name of NUMBERS) {
-    const box = $('g_' + name), n = Number(box.value);
-    if (box.value.trim() !== '' && Number.isInteger(n) && n >= Number(box.min)) out[name] = n;
+    const box = $('g_' + name);
+    if (box.value.trim() !== '') out[name] = Number(box.value);
   }
   for (const name of LISTS) {
     const items = $('g_' + name).value.split(',').map(s => s.trim()).filter(Boolean);
@@ -65,6 +66,7 @@ export function initSendOptions() {
     number.value = history();                            // show what will really be sent
     try { localStorage.setItem(KEY, JSON.stringify(sendOptions())); } catch (err) { /* storage may be off: not fatal */ }
     summarize();
+    if ($('guardbox').querySelector(':invalid')) $('guardbox').open = true;   // a folded field cannot show what is wrong with it
   };
   box.onchange = number.onchange = $('debug').onchange = apply;
   for (const name of [...FLAGS, ...NUMBERS, ...LISTS]) $('g_' + name).onchange = apply;

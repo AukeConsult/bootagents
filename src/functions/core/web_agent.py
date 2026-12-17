@@ -20,7 +20,7 @@ class WebAgent(LLMAgent):
     """Base class of every web agent (see the module docstring)."""
     about = agents.about("web")
     declares = properties.Web                 # what it needs and accepts, with the defaults
-    max_steps = 10                      # a few searches and reads, then the answer
+    max_steps = properties.Web.tops["max_steps"]      # a few searches and reads, then the answer
 
     @functools.cached_property
     def web_tools(self) -> dict:

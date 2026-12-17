@@ -44,12 +44,14 @@
       <label title="no web or API role, no MCP server, no function that uses the network"><input type="checkbox" id="g_no_network"> no network</label>
       <label title="no question to you, so what needs your approval is refused"><input type="checkbox" id="g_no_questions"> no questions</label>
       <label><small>max seconds</small> <input type="number" id="g_max_seconds" min="1" aria-label="max seconds"></label>
-      <label title="for each agent, its sub-agents included"><small>max tokens</small> <input type="number" id="g_max_tokens" min="1" aria-label="max tokens"></label>
-      <label title="sub-agents the task may start; 0: none"><small>max agents</small> <input type="number" id="g_max_agents" min="0" aria-label="max sub-agents"></label>
+      <label title="for each agent, its sub-agents included"><small>max tokens</small> <input type="number" id="g_max_tokens" min="1000" max="10000000" aria-label="max tokens"></label>
+      <label title="sub-agents the task may start; 0: none"><small>max agents</small> <input type="number" id="g_max_agents" min="0" max="12" aria-label="max sub-agents"></label>
     </div>
     <div class="sendrow">
       <label title="roles that must not work on this task, comma-separated"><small>deny roles</small> <input id="g_deny_roles" size="28" aria-label="denied roles"></label>
       <label title="tools that must not be run, comma-separated"><small>deny tools</small> <input id="g_deny_tools" size="28" aria-label="denied tools"></label>
+      <label title="taken out of what a model is given: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>input filter</small> <input id="g_input_filter" size="28" aria-label="input filter"></label>
+      <label title="taken out of what is returned: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>result filter</small> <input id="g_result_filter" size="28" aria-label="result filter"></label>
     </div>
   </details>
 </form>

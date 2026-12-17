@@ -89,13 +89,23 @@ class Runs:
         run.lines_seen = run.lines_total
         run.summary_task = asyncio.create_task(self.summarize(run, after, event, fresh, run.summary_task))
 
+    @staticmethod
+    def filters(run: Run) -> guards.Guards:
+        """The content filters that hold the task: the request's and those of the role it was sent to."""
+        import skills
+        try: role = guards.of_role(skills.get(run.role))
+        except Exception: role = guards.NONE              # a role that is not in the catalog states none
+        return guards.filters_of(run.request.guardrails, role)
+
     async def summarize(self, run: Run, after: str, event: str, fresh: list[str], before: asyncio.Task | None) -> None:
         if before is not None:
             await before                                     # never raises: this method swallows its own errors
         try:
             # the first summary of a task continues the session's newest one, so the context runs on from task to task
             previous = self.session.latest_context(run.id) or self.session.earlier(run.id)[1]
-            text = await self.summarizer(context.payload(run.text, run.role, previous, fresh, event))
+            payload = context.payload(run.text, run.role, previous, fresh, event)
+            held = self.filters(run)                  # the context agent is a model too: the task's filters go with it
+            text = await (self.summarizer(payload, held) if held else self.summarizer(payload))
         except Exception:                                    # no context agent, or it failed: the session just has no summary
             return
         if text:

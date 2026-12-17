@@ -24,6 +24,7 @@ import inspect
 from dataclasses import replace
 from google.protobuf.json_format import MessageToDict
 import skills, webui
+from functions.request import Request
 from functions import agents as agent_list, context, tools, properties
 from functions import task as task_contract, tokens
 from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
@@ -42,12 +43,13 @@ def context_agent():
     """The registry entry of the running top-level context agent, or None."""
     return next((d for d in agents().values() if d.get("role") == context.CONTEXT and not d.get("parent_port")), None)
 
-async def summarize(text):
+async def summarize(text, held=None):
     """Ask the context agent to write the context of a task (see functions.context). None if it is not running or fails."""
     target = context_agent()
     if target is None:
         return None
-    r = await asyncio.wait_for(send_task(f"http://127.0.0.1:{target['port']}", text), CONTEXT_TIMEOUT)
+    more = {"request": Request(guardrails=held)} if held else {}             # the summarized task's content filters
+    r = await asyncio.wait_for(send_task(f"http://127.0.0.1:{target['port']}", text, **more), CONTEXT_TIMEOUT)
     if r["state"] != TaskState.TASK_STATE_COMPLETED:
         return None
     return ("\n".join(r["artifacts"]) or r["text"]).strip() or None
@@ -163,6 +165,8 @@ async def skill_options(request):
         "mcp": mcp_definitions.offered(),                  # the saved servers' read tools a skill may name
         "search": list(web.SEARCHES), "max_rounds": task_contract.MAX_ROUNDS, "name_rule": skills.USER_NAME.pattern,
         "requirements": requirements.table(), "asks_user": list(requirements.ASKS_USER),
+        "guardrails": properties.role_guards(),            # the form builds its limit fields from this
+        "filter_types": list(properties.FILTER_TYPES),
         "by_kind": {k: [s.name for s in skills.load().values() if s.kind == k] for k in skills.KINDS}})      # roles to copy from, per kind                      # what each kind must say: the form marks it
 
 async def skill_source(request):
@@ -236,7 +240,8 @@ async def skillset_options(request):
                          "credential_info": skillset.credential_info(),          # who uses each, and whether .env has it (yes/no only)
                          "shared": shared_options(),                             # what the `values` section may set
                          "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,
-                                    "max_children": task_contract.MAX_CHILDREN, "max_tokens": [1000, 10_000_000]},
+                                    "max_children": task_contract.MAX_CHILDREN,
+                                    "max_tokens": [properties.MAX_TOKENS.least, properties.MAX_TOKENS.most]},
                          "text_chars": skillset.MAX_TEXT})
 
 async def get_skillset(request):

@@ -9,12 +9,12 @@ running agent refuses a role that sets a property its class does not declare.
 ## The hierarchy
 
 ```
-Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, returns, spawnable, param, max_seconds; credentials: credentials
+Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, returns, spawnable, param, max_seconds, result_filter; credentials: credentials
   Plain         properties: handler, read_only, no_network
     Connector   properties: endpoint, auth, max_bytes; credentials: auth_token; not: handler
       API       properties: operations, auth_name, auth_user
       FileStore properties: store, files, operations; not: auth, auth_token
-  LLM           properties: tools, mcp, llm_model, max_result_tokens, max_tokens, max_steps, read_only, no_network; credentials: llm_key
+  LLM           properties: tools, mcp, llm_model, max_result_tokens, max_tokens, max_steps, read_only, no_network, input_filter; credentials: llm_key
     Loop        properties: max_depth, max_children, max_agents
       Repeat    properties: worker, check, max_rounds; not: tools, mcp, llm_model, llm_key, max_result_tokens, max_steps
     SQL         properties: database, table; credentials: connection; not: mcp
@@ -83,12 +83,12 @@ An agent hands what holds it on to every sub-agent it starts.
 
 | Class | Always on | A role, skillset or task may tighten |
 |---|---|---|
-| Agent | runs only a role of the catalog that the skillset allows; credentials are removed from all it sends | `max_seconds`, `deny_roles` |
+| Agent | runs only a role of the catalog that the skillset allows; credentials are removed from all it sends | `max_seconds`, `deny_roles`, `result_filter` |
 | Plain | its input is checked against the function's schema; a call times out | `read_only`, `no_network` |
 | Connector | its address and key come from configuration only | `max_bytes` |
 | API | GET only, no redirects, public addresses only | `operations`, `no_network` |
 | FileStore | it only reads, inside its folder, and never gives key-like or hidden files | `operations`, `files` |
-| LLM | its model calls only registered tools; a limit of model turns; at most 2 questions to the human; a call that changes data on an MCP server needs the human's yes; an answer that was cut off fails the task | `max_tokens`, `max_steps`, `no_questions`, `deny_tools`, `read_only`, `no_network` |
+| LLM | its model calls only registered tools; a limit of model turns; at most 2 questions to the human; a call that changes data on an MCP server needs the human's yes; an answer that was cut off fails the task | `max_tokens`, `max_steps`, `no_questions`, `deny_tools`, `read_only`, `no_network`, `input_filter` |
 | Loop | depth 2, 4 sub-agents at a time, 12 in all | `max_depth`, `max_children`, `max_agents` |
 | Repeat | at most 10 rounds | `max_rounds` |
 | SQL | no delete, drop or raw SQL; values are bound and type-checked; each write is one transaction | `table` |
@@ -114,6 +114,7 @@ A class has everything of the class above it. A kind that drops an inherited gua
 | `spawnable` | skill |  | `yes` |  |  | no: the planner never picks it |
 | `param.<name>` | setting |  |  | point | yes | its own settings, each declared as param.<name> |
 | `max_seconds` | setting |  |  | narrow |  | guardrail: how long one task may take |
+| `result_filter` | setting |  |  | narrow |  | guardrail: taken out of what it returns (email, phone, card, iban, ip, url, secret or text:<words>, comma-separated) |
 
 ## Plain (kind `plain`)
 
@@ -171,6 +172,7 @@ Everything of Agent, and:
 | `max_steps` | setting |  |  | narrow |  | guardrail: the model turns one task may take |
 | `read_only` | setting |  |  | narrow |  | guardrail (yes): nothing that changes data is offered or run |
 | `no_network` | setting |  |  | narrow |  | guardrail (yes): no MCP server and no function that uses the network |
+| `input_filter` | setting |  |  | narrow |  | guardrail: taken out before a model is given it (email, phone, card, iban, ip, url, secret or text:<words>, comma-separated) |
 
 ## Loop (kind `loop`)
 

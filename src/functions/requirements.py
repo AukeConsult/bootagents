@@ -114,10 +114,11 @@ def guard_problems(fields: dict, kind: str) -> list[str]:
     """What a role asks for that its own guardrails forbid: a read_only role with a tool that changes data, a no_network role
     of a kind, a function or a server that is nothing but network."""
     from functions import tools
+    out = [p for name in properties.ROLE_GUARDS if _filled(fields.get(name))           # a value it cannot take, or a kind
+           if (p := properties.role_guard_problem(kind, name, fields[name]))]          # that does not have the guardrail
     read_only, offline = _yes(fields.get("read_only")), _yes(fields.get("no_network"))
     if not (read_only or offline):
-        return []
-    out = []
+        return out
     if offline and kind in guards.NETWORK_KINDS:
         out.append(f"no_network: a {kind} role does nothing but use the network")
     if offline and any(str(k).startswith("mcp.") and _filled(v) for k, v in fields.items()):
@@ -139,6 +140,12 @@ def guard_problems(fields: dict, kind: str) -> list[str]:
     return out
 
 
+def guard_fields(skill) -> dict:
+    """What `guard_problems` reads of a parsed role."""
+    return {**{name: value for name in properties.ROLE_GUARDS if (value := getattr(skill, name, None)) is not None},
+            "handler": skill.handler, "tools": skill.tools, **{f"mcp.{s}": ", ".join(c) for s, c in skill.mcp}}
+
+
 def check(skill) -> list[str]:
     """`static_problems` for a parsed skill."""
     fields = {k: getattr(skill, k, "") for k in (*(f.key for f in COMMON), "kind", "handler", "worker", "check", "database", "connection",
@@ -148,7 +155,8 @@ def check(skill) -> list[str]:
     if skill.kind == "files":
         fields["files"] = ", ".join(skill.files)
     fields["max_rounds"] = skill.max_rounds or ""
-    fields.update(read_only=skill.read_only, no_network=skill.no_network, tools=", ".join(skill.tools))
+    fields.update(guard_fields(skill))
+    fields["tools"] = ", ".join(skill.tools)
     fields.update({f"mcp.{server}": ", ".join(chosen) for server, chosen in skill.mcp})
     fields["table"] = ", ".join(getattr(skill, "table", ()))
     fields.update(dict(skill.refs))                                  # a setting written @name is written all the same
@@ -203,8 +211,7 @@ def runtime_problems(skill, held=None) -> list[Problem]:
         from functions import mcp_tools
         for problem in mcp_tools.problems(skill):
             error(problem)
-    for problem in guard_problems({"read_only": skill.read_only, "no_network": skill.no_network, "handler": skill.handler,
-                                   "tools": skill.tools, **{f"mcp.{s}": ", ".join(c) for s, c in skill.mcp}}, skill.kind):
+    for problem in guard_problems(guard_fields(skill), skill.kind):
         error(problem)
     for problem in skill.problems:
         error(problem)

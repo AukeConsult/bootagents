@@ -18,9 +18,10 @@ The caller can be the human (this page, <code>bootagents-send</code>) or another
 
 <svg class="flow" viewBox="0 0 760 330" role="img" aria-labelledby="flowtitle flowdesc">
   <title id="flowtitle">Who talks to whom</title>
-  <desc id="flowdesc">The human sends a task to the lead agent. The lead sends a task to each of its sub-agents. Every task is answered by a stream of updates going back up. All agents write their entry into the registry.</desc>
+  <desc id="flowdesc">The human sends a task to the lead agent. The lead sends a task to each of its sub-agents. Every task is answered by a stream of updates going back up. A sub-agent can also ask its parent a question, which the parent answers. All agents write their entry into the registry.</desc>
   <defs>
     <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="headfill"/></marker>
+    <marker id="head-ask" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="tip ask"/></marker>
   </defs>
   <rect class="box human" x="20" y="20" width="200" height="56" rx="8"/>
   <text class="name" x="120" y="44" text-anchor="middle">Human</text>
@@ -55,6 +56,9 @@ The caller can be the human (this page, <code>bootagents-send</code>) or another
   <line class="link" x1="380" y1="78" x2="380" y2="148" marker-start="url(#head)" marker-end="url(#head)"/>
   <line class="link" x1="410" y1="78" x2="570" y2="148" marker-start="url(#head)" marker-end="url(#head)"/>
   <text class="label" x="390" y="136">task ↓ · updates ↑</text>
+  <path class="msg ask" d="M112,148 Q128,90 278,68" marker-start="url(#head-ask)" marker-end="url(#head-ask)"/>
+  <text class="msglabel ask" x="20" y="108">asks its parent ↑</text>
+  <text class="msglabel ask" x="20" y="124">answer ↓</text>
 
   <rect class="box registry" x="60" y="250" width="640" height="56" rx="8"/>
   <text class="name" x="380" y="274" text-anchor="middle">registry: one small file per running agent</text>
@@ -63,6 +67,95 @@ The caller can be the human (this page, <code>bootagents-send</code>) or another
 <p class="note">Arrows point both ways because every task is a conversation: the task goes down, and log lines, questions and
 the result come back up the same connection. A sub-agent can have sub-agents of its own, down to a depth of
 <code data-fill="limits.max_depth">2</code>.</p>
+
+<h2>The messages, in order</h2>
+<p>Read from the top. A sub-agent never talks to the human or to another sub-agent: everything goes through the agent that started
+it.</p>
+<svg class="flow seq" viewBox="0 0 760 598" role="img" aria-labelledby="seqtitle seqdesc">
+  <title id="seqtitle">How tasks, questions and results travel between agents</title>
+  <desc id="seqdesc">Three levels of agents below the human. A task goes down one level at a time. Log lines and debug records go up through every parent. A sub-agent's question for its parent is answered by that parent and goes no further. A question for the human is relayed by every parent and the answer comes back down the same way. Each agent sends its result to its parent, which makes its own result from it.</desc>
+  <defs>
+    <marker id="m-task" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip task"/></marker>
+    <marker id="m-log" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip log"/></marker>
+    <marker id="m-ask" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip ask"/></marker>
+    <marker id="m-human" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip human"/></marker>
+    <marker id="m-result" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="tip result"/></marker>
+  </defs>
+  <line class="life" x1="80" y1="56" x2="80" y2="590"/>
+  <rect class="box human" x="5" y="8" width="150" height="48" rx="8"/>
+  <text class="name" x="80" y="28" text-anchor="middle">Human</text>
+  <text class="sub" x="80" y="46" text-anchor="middle">page · console</text>
+  <line class="life" x1="280" y1="56" x2="280" y2="590"/>
+  <rect class="box" x="205" y="8" width="150" height="48" rx="8"/>
+  <text class="name" x="280" y="28" text-anchor="middle">lead</text>
+  <text class="sub" x="280" y="46" text-anchor="middle">loop agent · depth 0</text>
+  <line class="life" x1="480" y1="56" x2="480" y2="590"/>
+  <rect class="box" x="405" y="8" width="150" height="48" rx="8"/>
+  <text class="name" x="480" y="28" text-anchor="middle">generalist</text>
+  <text class="sub" x="480" y="46" text-anchor="middle">loop agent · depth 1</text>
+  <line class="life" x1="680" y1="56" x2="680" y2="590"/>
+  <rect class="box" x="605" y="8" width="150" height="48" rx="8"/>
+  <text class="name" x="680" y="28" text-anchor="middle">researcher</text>
+  <text class="sub" x="680" y="46" text-anchor="middle">llm agent · depth 2</text>
+  <rect class="band" x="0" y="68" width="760" height="20" rx="3"/>
+  <text class="bandtitle" x="8" y="82">1 · The task goes down: each parent writes its sub-agents' tasks</text>
+  <line class="msg task" x1="84" y1="114" x2="276" y2="114" marker-end="url(#m-task)"/>
+  <text class="msglabel task" x="180" y="108" text-anchor="middle">task + request</text>
+  <line class="msg task" x1="284" y1="140" x2="476" y2="140" marker-end="url(#m-task)"/>
+  <text class="msglabel task" x="380" y="134" text-anchor="middle">sub-task</text>
+  <line class="msg task" x1="484" y1="166" x2="676" y2="166" marker-end="url(#m-task)"/>
+  <text class="msglabel task" x="580" y="160" text-anchor="middle">sub-task</text>
+  <rect class="band" x="0" y="180" width="760" height="20" rx="3"/>
+  <text class="bandtitle" x="8" y="194">2 · Log lines and debug records go up through every parent</text>
+  <line class="msg log" x1="676" y1="226" x2="484" y2="226" marker-end="url(#m-log)"/>
+  <text class="msglabel log" x="580" y="220" text-anchor="middle">log · debug</text>
+  <line class="msg log" x1="476" y1="226" x2="284" y2="226" marker-end="url(#m-log)"/>
+  <text class="msglabel log" x="380" y="220" text-anchor="middle">passed on</text>
+  <line class="msg log" x1="276" y1="226" x2="84" y2="226" marker-end="url(#m-log)"/>
+  <text class="msglabel log" x="180" y="220" text-anchor="middle">passed on</text>
+  <rect class="band" x="0" y="240" width="760" height="20" rx="3"/>
+  <text class="bandtitle" x="8" y="254">3 · A question for the parent stops at the parent</text>
+  <line class="msg ask" x1="676" y1="290" x2="484" y2="290" marker-end="url(#m-ask)"/>
+  <text class="msglabel ask" x="580" y="284" text-anchor="middle">ask_caller: which year?</text>
+  <text class="sub" x="480" y="312" text-anchor="middle">the parent's model answers</text>
+  <line class="msg ask" x1="484" y1="340" x2="676" y2="340" marker-end="url(#m-ask)"/>
+  <text class="msglabel ask" x="580" y="334" text-anchor="middle">answer_subagent: 2026</text>
+  <text class="sub" x="180" y="316" text-anchor="middle">not asked</text>
+  <rect class="band" x="0" y="354" width="760" height="20" rx="3"/>
+  <text class="bandtitle" x="8" y="368">4 · A question for the human is relayed by every parent, and so is the answer</text>
+  <line class="msg human" x1="676" y1="402" x2="484" y2="402" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="580" y="396" text-anchor="middle">ask_user: a free one?</text>
+  <line class="msg human" x1="476" y1="402" x2="284" y2="402" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="380" y="396" text-anchor="middle">[researcher] asks</text>
+  <line class="msg human" x1="276" y1="402" x2="84" y2="402" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="180" y="396" text-anchor="middle">[generalist] asks</text>
+  <line class="msg human" x1="84" y1="434" x2="276" y2="434" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="180" y="428" text-anchor="middle">answer</text>
+  <line class="msg human" x1="284" y1="434" x2="476" y2="434" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="380" y="428" text-anchor="middle">answer</text>
+  <line class="msg human" x1="484" y1="434" x2="676" y2="434" marker-end="url(#m-human)"/>
+  <text class="msglabel human" x="580" y="428" text-anchor="middle">answer</text>
+  <rect class="band" x="0" y="448" width="760" height="20" rx="3"/>
+  <text class="bandtitle" x="8" y="462">5 · Results go up one level at a time</text>
+  <line class="msg result" x1="676" y1="494" x2="484" y2="494" marker-end="url(#m-result)"/>
+  <text class="msglabel result" x="580" y="488" text-anchor="middle">result + files</text>
+  <text class="sub" x="480" y="514" text-anchor="middle">makes its own result</text>
+  <line class="msg result" x1="476" y1="538" x2="284" y2="538" marker-end="url(#m-result)"/>
+  <text class="msglabel result" x="380" y="532" text-anchor="middle">result + all files</text>
+  <text class="sub" x="280" y="558" text-anchor="middle">writes the answer</text>
+  <line class="msg result" x1="276" y1="580" x2="84" y2="580" marker-end="url(#m-result)"/>
+  <text class="msglabel result" x="180" y="574" text-anchor="middle">final result</text>
+</svg>
+<table class="t">
+  <tr><th>What travels</th><th>On the wire</th><th>Who handles it</th></tr>
+  <tr><td>A task, down</td><td><code>SendMessage</code>, with the metadata of section 3</td><td>The sub-agent. Its parent wrote the text; the guardrails in the request only get tighter on the way down.</td></tr>
+  <tr><td>Log lines and debug records, up</td><td><code>WORKING</code>, a record marked <code>debug</code></td><td>Every parent passes them on unchanged.</td></tr>
+  <tr><td>A question for the parent, and its answer</td><td><code>INPUT_REQUIRED</code> marked <code>ask: caller</code>; the answer is a new message with the same task id and context id</td><td>Only the parent. Its model may first use its own tools, ask the human, or ask its own parent.</td></tr>
+  <tr><td>A question for the human, and the answer</td><td><code>INPUT_REQUIRED</code>; the answer as above</td><td>Every parent relays it up and the answer down.</td></tr>
+  <tr><td>A result, up</td><td><code>COMPLETED</code> with an artifact, or <code>FAILED</code></td><td>The parent's model gets the text as the result of its call; files are added to the parent's own.</td></tr>
+</table>
+<p class="note">The content filters act on these arrows: <code>input_filter</code> takes matches out of what reaches an agent's model
+(1, 3, 4 and 5, as they arrive), and <code>result_filter</code> takes them out of everything an agent sends up (2 to 5).</p>
 
 <h2>1. Finding an agent</h2>
 <p>Nothing assigns ports. An agent asks the operating system for its port when it starts (the fixed ones, 9000, 9300, 9400 and
@@ -216,8 +309,13 @@ tighter than the one before:</p>
   <tr><td>Class</td><td>the code; nothing turns it off</td><td>a web agent reads public addresses only; a sql agent has no delete or raw SQL; an MCP write needs your yes</td></tr>
   <tr><td>Role</td><td>its skill file</td><td><code>read_only: yes</code>, <code>max_tokens: 50000</code>, <code>asks_user: never</code></td></tr>
   <tr><td>Skillset</td><td>the session's rules</td><td>which roles, tools and credentials there are, and its limits</td></tr>
-  <tr><td>Task</td><td>the sender, in the task request</td><td>read only, no network, no questions, max seconds, max tokens, max agents, denied roles and tools</td></tr>
+  <tr><td>Task</td><td>the sender, in the task request</td><td>read only, no network, no questions, max seconds, max tokens, max agents, denied roles and tools, input and result filters</td></tr>
 </table>
+<p><code>input_filter</code> takes what it names out of everything on its way to a model, <code>result_filter</code> out of
+everything an agent returns. An entry is <code>email</code>, <code>phone</code>, <code>card</code>, <code>iban</code>,
+<code>ip</code>, <code>url</code>, <code>secret</code> or <code>text:words</code>; a match is replaced by a
+<code>[filtered]</code> mark. They go by the form of what they look for, so they guard against mistakes, not against someone who
+sets out to get round them.</p>
 <p>Each class enforces its own and says in the log which guardrail and level refused something. The full list per class is in
 <code>PROPERTIES.md</code> under Guardrails.</p>
 

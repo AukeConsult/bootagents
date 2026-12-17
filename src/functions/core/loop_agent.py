@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 import skills
-from functions import agents, llm, properties, request as requests, results, skillset as skillsets, vault
+from functions import agents, filters, llm, properties, request as requests, results, skillset as skillsets, vault
 from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import Runnable, child_port, resolve_runnable
@@ -29,7 +29,7 @@ class LoopAgent(LLMAgent):
     skill names the runnable (see runnable_for)."""
     about = agents.about("loop")
     declares = properties.Loop                 # what it needs and accepts, with the defaults
-    max_steps = 8
+    max_steps = properties.Loop.tops["max_steps"]
 
     def runnable_for(self, role: str) -> type[Runnable]:
         """The runnable to start for a sub-agent of this role: the one its skill names (`runnable:`). It is started as
@@ -133,7 +133,7 @@ class LoopAgent(LLMAgent):
     async def reply(self, job: Job, up, role: str, answer: str) -> None:
         """Give a sub-agent the answer to its question ("" : there is nothing to add)."""
         job.open_question = None
-        await self.say(up, f"answered {role}: {answer[:200]}" if answer else f"nothing to add for {role}")
+        await self.say(up, f"answered {role}: {filters.out(answer)[:200]}" if answer else f"nothing to add for {role}")
         job.answers[role].set_result(answer or llm.NOTHING)
 
     async def caller_question(self, job: Job, up, role: str, text: str) -> "Question | Pause | None":

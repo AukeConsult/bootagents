@@ -54,9 +54,11 @@ GROUPS = {
 
 
 # the guardrails a role of each kind may state: in the skill file and in a skillset role, none of them needed
-_ANY, _ONE, _MANY = ("max_seconds", "read_only", "no_network"), ("max_tokens", "max_steps"), ("max_depth", "max_children", "max_agents")
-GUARDRAILS = {"plain": _ANY, "llm": _ANY + _ONE, "loop": _ANY + _ONE + _MANY, "repeat": _ANY + ("max_tokens",) + _MANY,
-              "sql": _ANY + _ONE, "web": _ANY + _ONE, "api": _ANY, "files": _ANY}
+_ANY, _ONE, _MANY = ("max_seconds", "result_filter", "read_only", "no_network"), ("max_tokens", "max_steps"), ("max_depth", "max_children", "max_agents")
+_MODEL = ("input_filter",)
+GUARDRAILS = {"plain": _ANY, "llm": _ANY + _ONE + _MODEL, "loop": _ANY + _ONE + _MODEL + _MANY,
+              "repeat": _ANY + ("max_tokens",) + _MODEL + _MANY, "sql": _ANY + _ONE + _MODEL, "web": _ANY + _ONE + _MODEL,
+              "api": _ANY, "files": _ANY}
 for _kind, _own in GUARDRAILS.items():
     _needed, _group, _accepted = EXPECTED[_kind]
     EXPECTED[_kind] = (_needed, _group, _accepted + _own)

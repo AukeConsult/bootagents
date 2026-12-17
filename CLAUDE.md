@@ -288,6 +288,18 @@ with one result. See README.md for the full description.
   `read_only`/`no_network` go by: **mark every new tool**. `combine` can never loosen; keep it so, and keep the parent's
   `job.guards` going down to sub-agents (`LoopAgent.run_child`). A role written against its own guardrails is refused
   (`requirements.guard_problems`).
+- **One rule per guardrail** (`functions.properties.Guard`; `tests/test_guardrail_rules.py`): form, least, most, label and
+  whether a role states it are declared there and nowhere else; `Guard.check/read` is what skill files, skillset roles and
+  limits, task requests and the console verify with, `top_of(kind, name)` is the class's ceiling (`tops`; agent classes take
+  `max_steps` from it, `functions.task` takes `MAX_DEPTH/CHILDREN/AGENTS/ROUNDS` from the `TOP_*`), and `role_guards()` is what
+  `/api/skill-options` gives the form. The send box's `min`/`max` in `index.html` must equal them (a test checks). Never add
+  a range or a field list of its own for a guardrail somewhere else.
+- **Content filters** (`functions.filters`, form `FILTER`): `input_filter` is applied at the one model call
+  (`LLMAgent.model_input`, on a copy; the job keeps the whole), `result_filter` through a ContextVar set in `Agent.execute` at
+  the points that already scrub credentials (`Agent.message`, `result_text`, the failure text, `Runnable.record`,
+  `trace._clean`, `results.make`). A new way out of an agent must go through `filters.out`, and an excerpt is filtered before
+  it is cut (`filters.out(x)[:60]`). Every filter pattern keeps bounded repetitions; entries are a `FILTER_TYPES` name or
+  `text:`, anything else refused.
 - **The task request** (`functions.request`, `task.with_request/request_of`, metadata `request`; README "The task request"):
   a fixed list of fields (`debug`, `guardrails`, `deadline`) set by the sender and passed down; a new field is declared there.
   A model never sets it, it never holds parameters, values or credentials, and one that does not parse fails the task.

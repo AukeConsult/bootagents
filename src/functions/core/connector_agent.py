@@ -8,7 +8,7 @@ outside. Where it goes, how it authenticates and what it offers are the role's c
 A subclass says which operations a role offers (`offered`) and runs one (`handle`)."""
 from dataclasses import replace
 import skills
-from functions import connectors, properties, tools
+from functions import connectors, filters, properties, tools
 from functions.core.agent import Agent, Done
 from functions.core.plain_agent import PlainAgent
 
@@ -50,7 +50,7 @@ class ConnectorAgent(PlainAgent):
     async def work(self, job, up):
         s = self.guarded(job, skills.get(self.role))
         operation, params = connectors.parse_call(job.task.text, self.offered(s))
-        await self.say(up, f"calling {operation} {connectors.dumps(params)[:60]}")
+        await self.say(up, f"calling {operation} {filters.out(connectors.dumps(params))[:60]}")
         tool = tools.Tool(f"{self.role}_call", f"one call of {self.role}", SCHEMA,
                           lambda operation, params: self.handle(s, operation, params),
                           ("auth_token",) if self.uses_token(s) else ())

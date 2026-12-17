@@ -138,6 +138,8 @@ class Skill:
     max_seconds: int | None = None  # how long one task may take
     read_only: bool = False         # nothing that changes data is offered or run
     no_network: bool = False        # no MCP server and no function that uses the network
+    input_filter: tuple = ()        # taken out of what its model is given (functions.filters)
+    result_filter: tuple = ()       # taken out of what it returns
     max_tokens: int | None = None   # llm agents: the tokens one task may use
     max_steps: int | None = None    # llm agents: the model turns one task may take
     max_depth: int | None = None    # loop agents: how deep sub-agents may nest
@@ -290,7 +292,7 @@ def parse(text: str) -> Skill:
         if meta.get(name) and name in supported:
             written = literal(name)
             if name not in used:
-                extra[name] = _guard(name, written)
+                extra[name] = _guard(name, written, kind)
     if meta.get("mcp"):
         raise ValueError("write one mcp.<server>: tool, tool line per server")
     if attached := {k[len(MCP):]: v for k, v in meta.items() if k.startswith(MCP) and v}:
@@ -342,16 +344,14 @@ def _flag(prop: str, value) -> bool:
     return value
 
 
-def _guard(prop: str, value):
-    """A guardrail a role states, checked by its form."""
+def _guard(prop: str, value, kind: str):
+    """A guardrail a role of this kind states, held to what the guardrail declares and the class allows."""
     guard = properties.ALL_GUARDS[prop]
     if guard.form == properties.FLAG:
-        return _flag(prop, value)
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
-    if not isinstance(value, int) or isinstance(value, bool) or not guard.least <= value <= guards.MAX_NUMBER:
-        raise ValueError(f"{prop} must be a number from {guard.least}")
-    return value
+        return guard.read(value)
+    if guard.form == properties.FILTER:
+        return tuple(guard.read(value))
+    return guard.read(value, properties.top_of(kind, prop))
 
 
 def _change(s: Skill, prop: str, value, narrow: str) -> dict:
@@ -391,11 +391,13 @@ def _change(s: Skill, prop: str, value, narrow: str) -> dict:
             raise ValueError(f"{prop} must be from 1 to {have} (what {s.name} may)")
         return {prop: min(number, have) if narrow == "lower" else number}
     if prop in guards.ROLE_GUARDS:                   # a guardrail only gets tighter, from whatever level
-        checked, have = _guard(prop, value), getattr(s, prop)
+        checked, have = _guard(prop, value, s.kind), getattr(s, prop)
         if isinstance(checked, bool):
             if narrow == "strict" and have and not checked:
                 raise ValueError(f"{prop} cannot be turned off: {s.name} has it")
             return {prop: checked or (bool(have) and bool(narrow))}
+        if properties.ALL_GUARDS[prop].form == properties.FILTER:       # a skillset's role adds filters, never drops one
+            return {prop: tuple(dict.fromkeys((*have, *checked))) if narrow else checked}
         if have is None or not narrow:
             return {prop: checked}
         if narrow == "strict" and checked > have:
@@ -787,6 +789,8 @@ def normalize_def(d) -> dict:
                 raise ValueError("operations is a list of names, or an object of name and GET line")
         elif k not in _REFS and k not in ("notes",) and refs.is_ref(v):
             out[k] = v.strip()
+        elif k in guards.ROLE_GUARDS and properties.ALL_GUARDS[k].form == properties.FILTER:
+            if items := properties.ALL_GUARDS[k].read(v): out[k] = items
         elif k in properties.ALL_GUARDS and properties.ALL_GUARDS[k].form == properties.FLAG and k in guards.ROLE_GUARDS:
             out[k] = _flag(k, v)
         elif k in ("max_requests", "max_rounds", "max_bytes", "max_result_tokens") or k in guards.ROLE_GUARDS:
@@ -898,6 +902,9 @@ def overlay(base: Skill, d: dict) -> Skill:
     if "endpoint" not in given and s.endpoint and "sites" in given:       # the standard role's endpoint still decides the host
         s = replace(s, sites=(web.check_endpoint(s.endpoint, s.sites, s.search),))
     kept = tuple((p, n) for p, n in base.absent if p not in given)
+    from functions import requirements                                    # it must not be written against its own guardrails
+    if bad := requirements.guard_problems(requirements.guard_fields(s), s.kind):
+        raise ValueError("; ".join(bad))
     if s.kind == "api" and not any(refs.is_ref(x) for x in (s.auth, s.auth_name, s.auth_user)) and not missing and not kept:
         if why := api.auth_problem(s.auth, s.auth_name, s.auth_user):
             raise ValueError(why)

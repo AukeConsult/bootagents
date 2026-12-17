@@ -14,7 +14,7 @@ import os
 import time
 from pathlib import Path
 
-from functions import vault
+from functions import filters, vault
 
 VAR = "BOOTAGENTS_TRACE"
 _sink: contextvars.ContextVar = contextvars.ContextVar("debug_records", default=None)     # the records of the task being worked on
@@ -37,14 +37,14 @@ def on() -> bool:
 def _clean(value):
     """The value with every held credential replaced, in every text of it (keys too)."""
     if isinstance(value, str):
-        return vault.scrub(value)
+        return filters.out(vault.scrub(value))
     if isinstance(value, dict):
         return {_clean(str(k)): _clean(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_clean(v) for v in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return vault.scrub(str(value))
+    return filters.out(vault.scrub(str(value)))
 
 
 def write(role: str, task_id: str, event: str, **data) -> None:
