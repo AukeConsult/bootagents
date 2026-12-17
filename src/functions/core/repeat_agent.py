@@ -52,7 +52,7 @@ class RepeatAgent(LoopAgent):
 
     async def begin(self, job: Job, up, phase: str, role: str, task: str):
         """Start the one sub-agent of this phase."""
-        if self.depth >= self.max_depth(job) or job.left < 1:
+        if job.task.depth >= self.max_depth(job) or job.left < 1:
             raise RuntimeError(f"cannot start the {phase}er {role}: depth or budget exhausted")
         job.phase = phase
         await self.start_round(job, up, f"{phase}-{job.round}", [{"role": role, "task": task}], leaf=True)

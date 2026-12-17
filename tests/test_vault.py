@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from a2a.helpers import new_text_message
 import skills
 from functions import request as requests
 from a2a.types import TaskState
@@ -248,7 +249,7 @@ def test_a_plain_agents_failure_message_is_scrubbed(vaulted_role, monkeypatch):
         up = FakeUp()
         class Ctx:
             task_id, context_id = "t3", "c3"
-            message = SimpleNamespace(metadata={})
+            message = new_text_message("x", role=1)
             def get_user_input(self): return "x"
         class Events:
             async def enqueue_event(self, e): pass

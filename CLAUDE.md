@@ -112,6 +112,16 @@ with one result. See README.md for the full description.
 - `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
   class (`agent_class`; a loop agent is just `LoopAgent`, it starts sub-agents by the role's `runnable`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
   change the classes in `functions.core`. Roles differ only by skill file.
+- **Concurrency and kept processes** (the mechanisms everything rests on; skill `.claude/skills/core-mechanisms/SKILL.md`
+  has the details, the invariants and how to test them; read it before changing `core/`, `serve.py` or how tasks and answers
+  are sent): tasks run side by side; one task runs one request at a time (`core.task_queue.TaskQueue`, `Agent.wait_turn`,
+  `serve.QueueingHandler`), and **a message for a running task is an answer only if it names the open question**
+  (`with_answer`). Sub-agent processes belong to the **organizer**, the top agent of the tree (`core.organizer`): it lends
+  them per parameter set (`LoopAgent.parameter_set`, `Runnable.lease_child/release_child`) and stops idle ones. Every
+  message to a sub-agent carries its hook (`with_hook`: port and ticket, never logged or shown) and depth, and every task
+  reports its status there; a sub-agent refuses a task without its lead's hook. Cancelling cascades to tasks, never to
+  processes (`BOOTAGENTS_IDLE_SECONDS`, `_QUEUE_SECONDS`, `_LOST_SECONDS`): anything that ends a job must go through
+  `Agent.cleanup/release_children`, never kill a pooled process for one task, and nothing may wait without a limit.
 - `functions.tools` is the registry of Python functions (`@tool(name, description, schema)`), used both as a plain
   agent's `handler` and as an LLM `tools:` entry. Put your functions in `src/handlers/` (every module there is imported
   automatically). Inputs are validated against the schema and calls time out; the LLM can only name registered tools.

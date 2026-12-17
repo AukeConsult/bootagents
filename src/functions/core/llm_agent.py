@@ -20,6 +20,11 @@ class LLMAgent(Agent):
     can_ask = True                    # False for an agent that has no one to ask (it is not offered the ask_user tool)
     can_attach = True                 # False for an agent whose answer is not a task result (it is not offered attach_file)
 
+    def follow_up(self, job: Job, previous: Job) -> None:
+        """A request that waited for the task is the next turn of the same conversation."""
+        job.messages = [*previous.messages, {"role": "user", "content": llm.NEXT + job.task.text}]
+        job.child_texts = dict(previous.child_texts)
+
     def extra_tools(self, job: Job) -> list[dict]:
         return []
 
@@ -149,6 +154,7 @@ class LLMAgent(Agent):
             if held := await self.between_steps(job, up): return held
             if job.queue:                                                # run the tool calls of the last model turn
                 call = job.queue[0]
+                self.activity(job, f"running the tool {call.name}")
                 out = self.refuse_tool(job, call) or await self.run_call(job, up, call)
                 if isinstance(out, Pause): return out
                 job.queue.pop(0)
@@ -169,6 +175,7 @@ class LLMAgent(Agent):
             rules = {"skillset": skillset} if skillset is not None else {}      # only a session with rules passes them
             messages, brief = await self.model_input(job, up)
             await self.record_input(job, up, specs, skillset, messages, brief)
+            self.activity(job, "calling the model")
             turn = await llm.chat(self.role, messages, specs, brief, **rules)
             job.ledger.add(self.role, turn.usage)                        # count the call, even if the task then fails
             await self.note(job, up, "model", step=job.steps, blocks=turn.blocks, usage=turn.usage.to_dict(),

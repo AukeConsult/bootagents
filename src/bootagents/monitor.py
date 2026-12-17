@@ -386,6 +386,7 @@ async def get_interfaces(request):
                    "default_rounds": task_contract.DEFAULT_ROUNDS},
         "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "skillset": task_contract.SKILLSET_KEY,
                      "brief": "brief", "tokens": tokens.KEY, "request": task_contract.REQUEST_KEY,
+                     "organizer": task_contract.HOOK_KEY, "depth": task_contract.DEPTH_KEY,
                      "debug": task_contract.DEBUG_KEY, "ask": task_contract.ASK_KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,

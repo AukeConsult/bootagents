@@ -4,6 +4,7 @@ Every agent run goes through the agent's own intake (Agent.execute); only the ne
 import asyncio, json, os, subprocess, sys
 from types import SimpleNamespace
 import httpx
+from a2a.helpers import new_text_message
 import pytest
 import skills
 from functions import request as requests
@@ -326,7 +327,7 @@ def run_task(monkeypatch, cls, role, sk, call) -> str:
 
     class Context:
         task_id, context_id = "t1", "c1"
-        message = SimpleNamespace(metadata={})
+        message = new_text_message("x", role=1)
         def get_user_input(self): return json.dumps(call)
 
     class Events:

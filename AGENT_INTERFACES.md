@@ -20,7 +20,7 @@ An agent is one OS process that serves the [A2A protocol](https://a2a-protocol.o
    has the answer.
 3. **Spawn** (loop and repeat agents only): it starts sub-agents, relays their logs and questions upward and waits for
    their results.
-4. **Finish**: it returns exactly one result (or one failure), then stops the sub-agents it started.
+4. **Finish**: it returns exactly one result (or one failure) and gives back the sub-agent processes it borrowed.
 
 What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *does* is decided by its **type**
 (`kind` in the skill):
@@ -97,7 +97,22 @@ A task is a text message from the user role. Optional metadata keys on the messa
 | `brief` | what came before this task: earlier tasks and their results as one text. An `llm`/`loop` agent adds it to its system prompt; a `plain` agent ignores it. Never sent to sub-agents (the parent writes their tasks). |
 | `request` | the **task request**: what the sender asks of every agent of the task, as a JSON text: `{"debug": true, "guardrails": {...}, "deadline": <seconds since 1970>}`, every field optional (`functions.request`). Absent means nothing is asked. It is kept as `job.task.request`. A loop agent stamps each sub-agent task with its `debug`, with **everything that holds it** (its role's guardrails and the request's) and with its deadline, so a sub-agent is never looser than its parent. A request with an unknown field or a wrong value fails the task. A model cannot set it. `send_task(..., request=Request(...))` sets it and counts `max_seconds` from then. |
 
+| `budget` | how many sub-agents this task may start; the receiver never takes more than its own `--budget`. A parent sends each sub-task its share |
+| `answers` | on a reply: the `question` id of the question it answers. **A message for a running task without it is a new request** |
+| `organizer` | **on every message from an agent to a sub-agent**: `{"port", "ticket"}`, where the task's status is reported (below). A sub-agent refuses a task without it, or with a port that is not the lead that started it; a top agent refuses one that has it. A client of your own sends none |
+| `depth` | on a task going down: how deep in the tree it is (a shared process serves tasks of different depths) |
+
 The agent itself is started with the rest of the task's context (role, depth, budget); see section 3.
+
+### Several requests for one task
+
+Tasks run side by side. One task runs one request at a time: a message that names a running task and answers no question
+waits until the preceding request has its result, then runs as the next one (`functions.core.task_queue`,
+`Agent.wait_turn`, held in front of the library by `serve.QueueingHandler`). What an agent sends about a task carries
+`request_id`, the message id of the request it belongs to. A request that is followed by another gets its artifact and then
+a `WORKING` update with the metadata `request_done` (to its caller this is `COMPLETED`); the last one completes the task. A
+waiting request is refused with `UnsupportedOperationError` when more than 10 wait, after `BOOTAGENTS_QUEUE_SECONDS`, or
+when the task fails or is cancelled. `send_task(..., task=task_id)` sends the next request; `on_task=` tells the id.
 
 ### What comes back
 
@@ -136,10 +151,29 @@ counts include prompt-cache writes and reads. A new agent type gets this by call
 each model call; `Agent.finish` and the failure path attach it. `functions.tokens` has the types (`Tokens`, `Ledger`) and
 `describe()` for a one-line form. A client reads it as `r["tokens"]` from `send_task()`/`consume()` (None if absent).
 
-To **answer a question**, send a new message with the same `task_id` and `context_id` the question came with. The agent
-resumes where it stopped. A task that is cancelled (`cancel`) drops its state and stops its sub-agents.
+To **answer a question**, send a new message with the same `task_id` and `context_id` the question came with, and the
+metadata `answers` = the question message's `question`. The agent resumes where it stopped. A task that is cancelled
+(`cancel`) drops its state and cancels its sub-tasks; the sub-agent processes are kept.
 
 A result and every log line, question and failure are scrubbed of credential values the process holds (section 4.7).
+
+### The organizer (the lead)
+
+A top agent serves three calls on its own port, for its sub-agents (`functions.core.organizer`). All are `POST` with a JSON
+body that holds the `ticket` and the caller's `port`; a request with an `Origin`, another `Host` or another content type is
+refused.
+
+| call | body | answer |
+|---|---|---|
+| `/organizer/status` | `task`, `parent`, `role`, `depth`, `state`, `activity`, `step`, `tokens`, `queued` | `{"ok": true}` or `{"cancel": true, "why"}` |
+| `/organizer/lease` | `task` (the asking one), `role` | `{"id", "port", "pid", "reused", "given", "withheld"}` (names only), once the process serves |
+| `/organizer/release` | `lease` | `{"ok": true}` |
+
+The first report of a task has the state `accepted` and must succeed, or the task is not run. Then one goes at every change
+and at least every 5 seconds, and a last one with `finished`, `failed` or `cancelled`. `GET /organizer/tasks` lists the
+running tasks and the last that ended, without tickets, task text or results.
+
+A custom agent gets all of this from `Agent`. One written without it cannot be a sub-agent.
 
 ### As a client in Python
 
@@ -368,7 +402,8 @@ An LLM agent that can also delegate. It has everything in 4.2 (but `max_steps = 
 
 - `role` is one of the skills that are `spawnable` (the model is given the catalog: each role's kind, runnable, input and
   output format, so it can write a task a plain agent accepts). `lead` and `context` are `spawnable: no`.
-- Each call is a **round**: the parent starts one process per sub-agent, each on a free port, runs them in parallel,
+- Each call is a **round**: the parent borrows one process per sub-agent from the organizer (the lead: a kept one for the
+  same parameter set, else a new one on a free port; see README "Concurrency"), runs them in parallel,
   forwards their log lines upward verbatim and relays a sub-agent's question as its own (`[role] asks: ...`, answered
   by the same human), and waits for all of them. The results go back to the model as the tool result, one block per role:
 

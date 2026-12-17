@@ -18,6 +18,8 @@ os.environ.pop("BOOTAGENTS_TRACE", None)               # nor a developer's trace
 os.environ["BOOTAGENTS_WORKS"] = tempfile.mkdtemp(prefix="bootagents-test-works-")
 os.environ["BOOTAGENTS_ENV"] = os.path.join(tempfile.gettempdir(), "bootagents-test-no-such-values.env")
 os.environ.pop("BOOTAGENTS_MODEL_ENV", None)
+os.environ["BOOTAGENTS_IDLE_SECONDS"] = "0"            # sub-agents are not kept between tests (test_agent_pool sets its own)
+os.environ.pop("BOOTAGENTS_QUEUE_SECONDS", None)
 
 
 @pytest.fixture
