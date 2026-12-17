@@ -16,6 +16,7 @@ import {loadSessions} from './sessions.js';
 import {refreshRun} from './run.js';
 import {loadInterfaces} from './interfaces.js';
 import {loadSetup} from './setup.js';
+import {initMcp} from './mcp.js';
 
 // Run fn now and then every `ms`, never two at once (a slow answer must not pile requests up); a failure is logged, not fatal.
 function every(fn, ms) {
@@ -48,6 +49,7 @@ if ($('sendform')) {
 
 if ($('skmine')) loadSkills();
 if ($('setuplist')) loadSetup();                   // a form: read once and after a save, never polled over what is typed
+if ($('mcpform')) initMcp();                       // asks a server only when the button is pressed
 if ($('skills')) loadRoles();
 if ($('workers')) loadWorkers();                  // the classes come from the code, so they are read once, not polled
 if ($('skillsets')) every(loadSkillsets, 5000);       // the files can change on disk, so this page is read again now and then

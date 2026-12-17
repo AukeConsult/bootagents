@@ -3,7 +3,7 @@
 import {$, h} from './dom.js';
 import {logLine} from './roleview.js';
 import {showSession} from './sessionview.js';
-import {getSession, getTasks, answerTask, renameSession, newSession, getSkillsets, setSessionSkillset} from './api.js';
+import {getSession, getTasks, answerTask, renameSession, newSession, getSkillsets, setSessionSkillset, attachmentUrl} from './api.js';
 
 const cards = {};            // task id -> its card element
 const opened = {};           // task id -> whether the user left its log open
@@ -36,6 +36,14 @@ function tokenLine(t) {
     + (t.estimated ? ' · estimated' : '') + (roles ? ' · ' + roles : ''));
 }
 
+// The files that came with a result, each a download link. One that could not be saved says why instead.
+function attachmentList(files) {
+  if (!files || !files.length) return null;
+  return h('ul', {class: 'dfiles'}, files.map(a => h('li', {},
+    a.file ? h('a', {href: attachmentUrl(a.file), download: a.name}, a.name) : a.name,
+    h('small', {}, ` ${a.media_type}, ${(a.size || 0).toLocaleString()} bytes` + (a.error ? ` · ${a.error}` : '')))));
+}
+
 export function cardChildren(g, run) {
   const input = g.input, lines = g.log ? g.log.lines : [], state = stateOf(g, run), result = g.result;
   const open = input.task_id in opened ? opened[input.task_id] : !result;
@@ -49,11 +57,12 @@ export function cardChildren(g, run) {
     h('details', {dataset: {id: input.task_id}, open},
       h('summary', {}, `Log (${lines.length} lines)`), h('pre', {class: 'l'}, ...logNodes(lines))),
     state === 'asking' && run && h('div', {class: 'ask'},
-      h('b', {}, run.question), h('br'),
-      h('input', {class: 'ans', placeholder: 'your answer'}), ' ',
-      h('button', {class: 'sendans', dataset: {id: input.task_id}}, 'Answer')),
+      h('div', {class: 'q'}, run.question),
+      h('input', {class: 'ans', placeholder: 'your answer', dataset: {asked: run.asked}}), ' ',
+      h('button', {class: 'sendans', dataset: {id: input.task_id, asked: run.asked}}, 'Answer')),
     result && h('div', {class: result.ok ? 'dout' : 'dout dfail'},
-      h('b', {}, result.ok ? 'Result' : 'Failed'), h('pre', {}, result.text), tokenLine(result.tokens)),
+      h('b', {}, result.ok ? (result.media_type === 'application/json' ? 'Result (JSON)' : 'Result') : 'Failed'),
+      h('pre', {}, result.text), attachmentList(result.attachments), tokenLine(result.tokens)),
   ];
 }
 
@@ -106,14 +115,15 @@ async function showSkillsetNow(doc, sel, mine, started) {
 // Show one task in its card: rebuilt only when something in it changed, so a half-typed answer stays put.
 export function fillCard(card, g, run) {
   const lastLine = g.log && g.log.lines.length ? g.log.lines[g.log.lines.length - 1].at : 0;
-  const sig = JSON.stringify([g.log ? g.log.lines.length : 0, lastLine, !!g.result, run && run.state, run && run.question,
+  const sig = JSON.stringify([g.log ? g.log.lines.length : 0, lastLine, !!g.result, run && run.state, run && run.question, run && run.asked,
                               (g.contexts || []).length]);
   if (card.dataset.sig === sig) return;
   const old = card.querySelector('.ans'), typed = old ? old.value : '', focused = old && document.activeElement === old;
+  const typedFor = old && old.dataset.asked;
   card.replaceChildren(...cardChildren(g, run).filter(Boolean));
   card.dataset.sig = sig;
   const input = card.querySelector('.ans');
-  if (input) { input.value = typed; if (focused) input.focus(); }
+  if (input && input.dataset.asked === typedFor) { input.value = typed; if (focused) input.focus(); }    // never into another question
 }
 
 export async function refreshSession(force) {
@@ -140,7 +150,7 @@ export async function refreshSession(force) {
 
 async function answer(button, refresh) {
   const input = button.parentElement.querySelector('.ans');
-  await answerTask(button.dataset.id, input.value);
+  await answerTask(button.dataset.id, input.value, Number(button.dataset.asked));
   input.value = '';
   refresh();
 }

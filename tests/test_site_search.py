@@ -235,7 +235,7 @@ def test_the_model_is_offered_only_the_site_tools_and_searches_then_reads(intern
                   llm._call_turn("site_read", {"url": "https://docs.example.com/docs/alpha"}), text("Alpha text, from https://docs.example.com/docs/alpha"))
     job = job_for("site_searcher", "Find alpha beam on https://docs.example.com")
     assert work(WebAgent("site_searcher", 9400), job).text.startswith("Alpha text")
-    assert [t["name"] for t in seen[0][1]] == ["ask_user", "site_find_search", "site_search", "site_read"]
+    assert [t["name"] for t in seen[0][1]] == ["ask_user", "site_find_search", "site_search", "site_read", "attach_file"]
     found, read = (json.loads(b["content"]) for b in tool_results(job))
     assert found["search_url"] == SEARCH and read["text"] == "Alpha text."
 

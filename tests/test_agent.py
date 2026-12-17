@@ -149,7 +149,7 @@ def test_llm_agent_runs_a_tool_then_answers(db, monkeypatch):
     out = work(LLMAgent("archivist", 9400), job)
     assert out == Done("stored it")
     assert [n["text"] for n in notes.note_list()] == ["buy milk"]
-    assert {t["name"] for t in seen[0][1]} == {"ask_user", "note_add", "note_update", "note_search", "note_list"}
+    assert {t["name"] for t in seen[0][1]} == {"ask_user", "note_add", "note_update", "note_search", "note_list", "attach_file"}
     assert json.loads(tool_results(job)[0]["content"])["text"] == "buy milk"       # the model saw the tool's result
     assert seen[1][0][-1]["role"] == "user" and seen[1][0][-1]["content"][0]["type"] == "tool_result"
 
@@ -172,7 +172,7 @@ def test_a_brief_travels_in_the_message_metadata_and_a_message_without_one_has_n
 def test_llm_agent_does_not_offer_tools_it_was_not_given(monkeypatch):
     seen = script(monkeypatch, text("hi"))
     work(LLMAgent("critic", 9400), job_for("critic"))
-    assert [t["name"] for t in seen[0][1]] == ["ask_user"]
+    assert [t["name"] for t in seen[0][1]] == ["ask_user", "attach_file"]
 
 
 def test_tool_failure_goes_back_to_the_model_instead_of_failing_the_agent(db, monkeypatch):

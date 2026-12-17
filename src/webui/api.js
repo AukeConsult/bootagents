@@ -20,6 +20,11 @@ export const getInterfaces = () => get('api/interfaces');  // limits and metadat
 export const getSettings = () => get('api/settings');        // the current session's settings: {service_id, skillset: {name, policy, user_skills}}
 export const getSetup = () => get('api/setup');            // {names: [{name, secret, set, value (not for a secret), used_by}], file}
 export const saveSetup = body => post('api/setup', body);    // {values: {name: value}} in .env; null removes
+export const inspectMcp = body => post('api/mcp/inspect', body);   // {url, key: '@name', header} -> what the MCP server offers; calls no tool
+export const getMcpServers = () => get('api/mcp/servers');    // [{name, mode, url, auth_key, read, write, tools, error}]
+export const getMcpServer = name => get(`api/mcp/servers/${encodeURIComponent(name)}`);
+export const saveMcpServer = (server, replace) => post('api/mcp/servers', {server, replace});
+export const deleteMcpServer = name => post(`api/mcp/servers/${encodeURIComponent(name)}/delete`, {});
 export const getSkillsets = () => get('api/skillsets');      // [{name, description, builtin, summary, error}]
 export const getSkillsetOptions = () => get('api/skillset-options');   // what the skillset form offers: roles, tools, credentials, limits
 export const getSkillset = name => get(`api/skillsets/${encodeURIComponent(name)}`);
@@ -30,11 +35,12 @@ export const getSkillSource = name => get(`api/skills/${encodeURIComponent(name)
 export const getTasks = () => get('api/tasks');            // the runs: {id, state, question, ...}
 export const getSessions = () => get('api/sessions');      // the saved sessions, newest first: {name, current, tasks, first, last, at, skillset, ...}
 export const sessionFileUrl = (name, kind) => name ? `api/sessions/${encodeURIComponent(name)}/${kind}` : `api/session.${kind}`;   // kind: md | json; null = the current session
+export const attachmentUrl = file => `api/session/attachments/${encodeURIComponent(file)}`;   // a file of a result of the current session
 export const openSession = name => post('api/session/open', {name});   // make a saved session the current one (409 while a task runs)
 export const getSession = () => get('api/session');      // {name, file, steps: [input, log, result, context ...]}
 
 export const sendTask = (port, text, options = {}) => post('api/tasks', {port, text, ...options});   // options: {context: bool, history: number}
-export const answerTask = (id, text) => post(`api/tasks/${encodeURIComponent(id)}/answer`, {text});
+export const answerTask = (id, text, asked) => post(`api/tasks/${encodeURIComponent(id)}/answer`, {text, asked});
 export const renameSession = name => post('api/session/name', {name});
 export const newSession = (name, skillset) => post('api/session/new', {...(name ? {name} : {}), ...(skillset ? {skillset} : {})});
 export const setSessionSkillset = name => post('api/session/skillset', {name});   // only while the session has no task

@@ -15,6 +15,7 @@ from functions import env
 
 REF = re.compile(r"^@[a-z][a-z0-9_]{0,63}$")
 SECRET_ENDINGS = ("_key", "_token", "_secret", "_password")
+MCP_KEY_ENDING = "_mcp_key"             # the key of an MCP server: it means the value of that name and no other
 MODEL_KEY = "llm_key"
 
 

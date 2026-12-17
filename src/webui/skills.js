@@ -106,12 +106,27 @@ function buildSkillForm() {
   for (const k of KEYS_TEXT) F[k] = textField();
   F.std = Object.fromEntries(Object.keys(STANDARD).map(k => [k, withStandard(k)]));       // the field and its picker, as one cell of the row
   F.asks_user = h('select', {}, ...o.asks_user.map(t => h('option', {value: t}, t)));      // the fixed texts, from the server
+  F.returns = h('select', {}, h('option', {value: 'text'}, 'text'), h('option', {value: 'json'}, 'JSON, checked'));
   F.kind = h('select', {}, ...o.kinds.map(k => h('option', {value: k.kind}, k.label)));
   F.copy = h('select', {'aria-label': 'copy from an existing role'});
   F.runnable = h('select', {}, ...o.runnables.map(r => h('option', {value: r}, r)));
   F.handler = h('select', {}, ...o.tools.map(t => h('option', {value: t.handler}, `${t.handler}  (${t.name})`)));
   F.tools = o.tools.map(t => ({name: t.name, box: h('input', {type: 'checkbox', value: t.name})}));
   F.toolsEl = h('div', {class: 'chks'}, ...F.tools.map(t => h('label', {class: 'chk', title: o.tools.find(x => x.name === t.name).description}, t.box, h('code', {}, t.name))));
+  F.mcp = [];                                                             // the MCP tools offered, one checkbox each
+  F.mcpEl = h('div', {class: 'chks'});
+  F.fillMcp = fields => {                       // the saved servers' tools, and any the skill names that are not offered now
+    const attached = Object.entries(fields).filter(([k]) => k.startsWith('mcp.'))
+      .flatMap(([k, v]) => String(v).split(',').map(t => t.trim()).filter(Boolean).map(t => ({server: k.slice(4), tool: t})));
+    const same = (a, b) => a.server === b.server && a.tool === b.tool;
+    const gone = attached.filter(a => !o.mcp.some(t => same(a, t)))
+      .map(a => ({...a, description: 'named by this skill, but no saved server offers it for reading', gone: true}));
+    F.mcp = [...o.mcp, ...gone].map(t => ({...t, box: h('input', {type: 'checkbox', checked: attached.some(a => same(a, t))})}));
+    F.mcpEl.replaceChildren(...F.mcp.length
+      ? F.mcp.map(t => h('label', {class: 'chk', title: t.description}, t.box, h('code', {}, `${t.server}: ${t.tool}`), t.gone ? ' (not offered)' : t.writes ? ' (changes data: asks you first)' : ''))
+      : [h('small', {}, 'none yet: save a server and mark its tools on System > MCP')]);
+  };
+  F.fillMcp({});
   F.worker = h('select', {}, ...o.roles.map(r => h('option', {value: r}, r)));
   F.check = h('select', {}, ...o.roles.map(r => h('option', {value: r}, r)));
   F.max_rounds = h('input', {type: 'number', min: 1, max: o.max_rounds, value: 3});
@@ -136,10 +151,11 @@ function buildSkillForm() {
   F.spawnable = h('input', {type: 'checkbox', checked: true});
   F.instructions = h('textarea', {rows: 8, placeholder: 'The instructions of the agent (what it is for, how it answers).'});
   F.msg = h('span', {class: 'e'});
+  F.max_result_tokens = h('input', {type: 'number', min: 1, max: 16000, placeholder: 'no limit'});
   F.need = h('p', {class: 'note'});
   F.del = h('button', {type: 'button'}, 'Delete');
   const groups = {                                          // which fields each kind shows
-    handler: ['plain'], llm_model: ['llm', 'loop', 'sql', 'web'], llm_key: ['llm', 'loop', 'sql', 'web'], tools: ['llm', 'loop', 'web'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'],
+    handler: ['plain'], llm_model: ['llm', 'loop', 'sql', 'web'], llm_key: ['llm', 'loop', 'sql', 'web'], max_result_tokens: ['llm', 'loop', 'sql', 'web'], tools: ['llm', 'loop', 'web'], mcp: ['llm', 'loop'], worker: ['repeat'], check: ['repeat'], max_rounds: ['repeat'],
     sites: ['web'], search: ['web'], max_requests: ['web'], endpoint: ['web', 'api', 'files'], auth_header: ['web'], database: ['sql'], connection: ['sql'], table: ['sql'],
     auth: ['api'], auth_name: ['api'], auth_user: ['api'], operations: ['api'], fileops: ['files'], files: ['files'], max_bytes: ['api', 'files'],
   };
@@ -147,6 +163,8 @@ function buildSkillForm() {
     handler: field('Function', F.handler, 'a function registered with @tool in src/handlers'),
     llm_model: field('Model', F.llm_model, 'optional: a model name, or @name of a value in .env'),
     llm_key: field('Model key', F.llm_key, 'optional: @name of the API key in .env, a name starting with llm_key'),
+    max_result_tokens: field('Max result size', F.max_result_tokens, 'optional, in tokens (about 4 characters each): the model is told to compress its result to this'),
+    mcp: field('MCP tools', F.mcpEl, 'tools of saved MCP servers its model may call; what they return is data from outside; a tool that changes data waits for your yes'),
     tools: field('Tools', F.toolsEl), worker: field('Worker role', F.worker), check: field('Checker role', F.check),
     max_rounds: field('Max rounds', F.max_rounds), sites: field('Sites', F.sites), search: field('Search', F.search),
     max_requests: field('Max requests', F.max_requests),
@@ -191,6 +209,7 @@ function buildSkillForm() {
     field('Description', F.description), field('Kind', F.kind), F.copyRow, F.need, field('Runnable', F.runnable),
     ...Object.values(rows),
     field('Input', F.std.input, 'the format of the task it takes'), field('Output', F.std.output, 'the format of the result it returns'),
+    field('Returns', F.returns, 'JSON: the result is checked before it is sent, and the task fails if it is not JSON'),
     field('Parameters', F.params, 'optional, one per line: name: type; required; default=x; what it is. Types: string, int, number, bool, choice (choices=a|b), list, url. A skillset can set them. A secret one: name: secret; default=@name; what it is.'),
     field('Use when', F.std.use_when), field('Avoid when', F.std.avoid_when), field('Asks the user', F.asks_user, 'one of the fixed texts the planner reads'),
     h('label', {class: 'chk'}, F.spawnable, 'a loop agent may start it as a sub-agent'),
@@ -202,6 +221,7 @@ function buildSkillForm() {
     const fields = {name: F.name.value.trim(), kind: F.kind.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
     for (const k of KEYS_TEXT) fields[k] = F[k].value.trim();
     fields.asks_user = F.asks_user.value;
+    if (F.returns.value === 'json') fields.returns = 'json';
     for (const line of F.params.value.split('\n').map(l => l.trim()).filter(Boolean)) {
       const at = line.indexOf(':'), name = line.slice(0, at).trim();
       if (at < 1 || `param.${name}` in fields) {
@@ -210,9 +230,15 @@ function buildSkillForm() {
       }
       fields[`param.${name}`] = line.slice(at + 1).trim();
     }
-    if (groups.llm_key.includes(F.kind.value)) Object.assign(fields, {llm_model: F.llm_model.value.trim(), llm_key: F.llm_key.value.trim()});
+    if (groups.llm_key.includes(F.kind.value)) Object.assign(fields, {llm_model: F.llm_model.value.trim(), llm_key: F.llm_key.value.trim(),
+      max_result_tokens: F.max_result_tokens.value});
     if (F.kind.value === 'plain') fields.handler = F.handler.value;
     if (groups.tools.includes(F.kind.value)) fields.tools = F.tools.filter(t => t.box.checked).map(t => t.name);
+    if (groups.mcp.includes(F.kind.value)) {
+      for (const t of F.mcp.filter(t => t.box.checked)) {
+        fields[`mcp.${t.server}`] = [...(fields[`mcp.${t.server}`] || []), t.tool];
+      }
+    }
     if (F.kind.value === 'sql') Object.assign(fields, {database: F.database.value.trim(), connection: F.connection.value.trim(), table: F.table.value.trim()});
     if (F.kind.value === 'repeat') Object.assign(fields, {worker: F.worker.value, check: F.check.value, max_rounds: F.max_rounds.value});
     if (F.kind.value === 'api') {
@@ -259,12 +285,14 @@ function fillForm(fields, instructions, existing, copied = false) {
   for (const k of KEYS_TEXT) F[k].value = fields[k] || '';
   setTimeout(growAll);                                           // once the form is shown, so the heights can be measured
   F.asks_user.value = fields.asks_user || DEFAULTS.asks_user;
+  F.returns.value = fields.returns || 'text';
   F.kind.value = fields.kind || 'llm';
   if (fields.runnable) F.runnable.value = fields.runnable;
   else if (F.fresh && options.runnables.includes(WORKER)) F.runnable.value = WORKER;
   if (fields.handler) F.handler.value = fields.handler;
   const names = (fields.tools || '').split(',').map(s => s.trim());
   for (const t of F.tools) t.box.checked = names.includes(t.name);
+  F.fillMcp(fields);
   if (fields.worker) F.worker.value = fields.worker;
   if (fields.check) F.check.value = fields.check;
   F.max_rounds.value = fields.max_rounds || 3;
@@ -275,6 +303,7 @@ function fillForm(fields, instructions, existing, copied = false) {
   F.operations.value = Object.entries(fields).filter(([k]) => k.startsWith('operation.')).map(([k, v]) => `${k.slice(10)}: ${v}`).join('\n');
   F.fileops.value = fields.operations || ''; F.files.value = fields.files || ''; F.max_bytes.value = fields.max_bytes || '';
   F.llm_model.value = fields.llm_model || ''; F.llm_key.value = fields.llm_key || '';
+  F.max_result_tokens.value = fields.max_result_tokens || '';
   F.params.value = Object.entries(fields).filter(([k]) => k.startsWith('param.')).map(([k, v]) => `${k.slice(6)}: ${v}`).join('\n');
   F.spawnable.checked = fields.spawnable !== false;
   F.instructions.value = instructions || '';

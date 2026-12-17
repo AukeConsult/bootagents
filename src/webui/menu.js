@@ -23,6 +23,7 @@ export const SECTIONS = [
     {href: 'agents', label: 'Agents'},                   // the agent processes
     {href: 'workers', label: 'Workers'},                 // the bare worker implementations, one class per kind of agent
     {href: 'interfaces', label: 'Interfaces'},           // how agents talk to each other
+    {href: 'mcp', label: 'MCP'},                         // read what an MCP server offers
   ]},
 ];
 export const PAGES = SECTIONS.flatMap(s => s.pages);

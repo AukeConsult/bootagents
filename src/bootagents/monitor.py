@@ -7,8 +7,10 @@ rebinding), a cross-site Origin is refused, and writes must be JSON (a browser c
 CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent.
 
 The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
-all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/setup (and the page /setup), /api/session(.md|.json),
-/api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/sessions and /api/sessions/<name>/md|json, and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
+all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/setup (and the page /setup), /api/mcp/inspect and /api/mcp/servers... (and the page /mcp), /api/session(.md|.json),
+/api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/session/attachments/<file>,
+/api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file> (a file of a result, only ever as a
+download), and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
 import asyncio, httpx, time, uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, PlainTextResponse, Response
@@ -24,7 +26,7 @@ from google.protobuf.json_format import MessageToDict
 import skills, webui
 from functions import agents as agent_list, context, tools, properties
 from functions import task as task_contract, tokens
-from functions import params, ports, registry, requirements, setup, skillset, skillset_draft, vault, web
+from functions import mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
 from functions.registry import REG
 from functions.core.runnable import Runnable, watch_parent
 from functions.session import Session, sessions_dir
@@ -158,6 +160,7 @@ async def skill_options(request):
         "tools": [{"name": n, "description": t.description, "handler": f"{t.fn.__module__}:{t.fn.__name__}"}
                   for n, t in sorted(tools._REGISTRY.items())],
         "roles": [s.name for s in skills.load().values() if s.kind != "repeat"],
+        "mcp": mcp_definitions.offered(),                  # the saved servers' read tools a skill may name
         "search": list(web.SEARCHES), "max_rounds": task_contract.MAX_ROUNDS, "name_rule": skills.USER_NAME.pattern,
         "requirements": requirements.table(), "asks_user": list(requirements.ASKS_USER),
         "by_kind": {k: [s.name for s in skills.load().values() if s.kind == k] for k in skills.KINDS}})      # roles to copy from, per kind                      # what each kind must say: the form marks it
@@ -380,7 +383,9 @@ async def get_interfaces(request):
                      "brief": "brief", "tokens": tokens.KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,
-        "tool_timeout_s": tools.TIMEOUT})
+        "tool_timeout_s": tools.TIMEOUT,
+        "attachments": {"each_mb": results.MAX_BYTES // 1_000_000, "count": results.MAX_COUNT,
+                        "total_mb": results.MAX_TOTAL // 1_000_000}})
 
 async def get_settings(request):
     """What the page's session was made under: {"service_id": BOOTAGENTS_SERVICE_ID or None}. The menu shows it on every page."""
@@ -412,7 +417,10 @@ async def answer_task(request):
     body = await body_of(request)
     if body is None or not isinstance(body.get("text"), str):
         return error('send {"text": string}', 400)
-    try: RUNS.answer(request.path_params["id"], body["text"].strip())
+    asked = body.get("asked")
+    if asked is not None and type(asked) is not int:
+        return error('"asked" is the number of the question', 400)
+    try: RUNS.answer(request.path_params["id"], body["text"].strip(), asked)
     except LookupError: return error("no such task", 404)
     except ValueError as e: return error(str(e), 409)
     return JSONResponse({"ok": True})
@@ -485,6 +493,63 @@ async def saved_session_json(request):
     s, err = saved_session(request)
     return err or named_download(json.dumps(s.to_json(), indent=2, ensure_ascii=False), "application/json", f"{s.name}.json", "download" in request.query_params)
 
+async def get_attachment(request):
+    """A file of a result of the current session, or of a saved one. Only ever a download: it may hold anything an agent or an
+    outside system made, so it is never shown on this page's own address (where a script could start agents' work)."""
+    name = request.path_params.get("name")
+    session = RUNS.session
+    if name is not None and name != session.name:
+        session, err = saved_session(request)
+        if err: return err
+    try: entry, data = session.attachment(request.path_params["file"])
+    except LookupError: return error("there is no such attachment", 404)
+    return Response(data, media_type="application/octet-stream",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(results.clean_name(entry.get('name')))}",
+                             "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox",
+                             "Cache-Control": "no-store"})
+
+async def inspect_mcp(request):
+    """Read what an MCP server offers, for the MCP page. It calls no tool and saves nothing; the address is https and public,
+    and the key only an @name ending in _mcp_key (functions.mcp_client)."""
+    body = await body_of(request)
+    if body is None or not all(isinstance(body.get(k, ""), str) for k in ("url", "key", "header")) or not body.get("url"):
+        return error("send {url, key, header}: the address of the server, and optionally @name of its key and the header", 400)
+    try:
+        url, key, header = mcp_client.settings(body["url"], body.get("key", ""), body.get("header", ""))
+        found = await asyncio.to_thread(mcp_client.inspect, url, key, header)
+    except ValueError as e:
+        return error(str(e), 400)
+    return JSONResponse(found, headers={"Cache-Control": "no-store"})
+
+async def list_mcp_servers(request):
+    return JSONResponse(mcp_definitions.listing())
+
+async def get_mcp_server(request):
+    try:
+        return JSONResponse(mcp_definitions.load(request.path_params["name"]))
+    except ValueError as e:
+        return error(str(e), 404)
+
+async def save_mcp_server(request):
+    """Save the definition of an MCP server, with the tool texts the human saw and the marks they gave (functions.mcp_definitions)."""
+    body = await body_of(request)
+    if body is None or not isinstance(body.get("server"), dict):
+        return error("send {server: {name, mode, url, auth_key, tools, ...}, replace}", 400)
+    try:
+        saved = mcp_definitions.save(body["server"], replace=body.get("replace") is True)
+    except mcp_definitions.Exists as e:
+        return error(str(e), 409)
+    except ValueError as e:
+        return error(str(e), 400)
+    return JSONResponse(saved)
+
+async def delete_mcp_server(request):
+    try:
+        mcp_definitions.delete(request.path_params["name"])
+    except ValueError as e:
+        return error(str(e), 404)
+    return JSONResponse({"deleted": request.path_params["name"]})
+
 async def set_session_skillset(request):
     """Choose the skillset of a session that has no task yet."""
     body = await body_of(request)
@@ -499,8 +564,8 @@ async def set_session_skillset(request):
 # The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
 # served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
 # the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html", "/setup": "setup.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
+PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html", "/setup": "setup.html", "/mcp": "mcp.html"}          # the pages (each has the menu, see webui/menu.js)
+STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "mcp.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
 MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
 WEBUI = Path(webui.__file__).parent
 PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
@@ -537,6 +602,11 @@ app = Starlette(routes=[
     Route("/api/skillsets/{name}/delete", local_only(delete_skillset, write=True), methods=["POST"]),
     Route("/api/setup", local_only(get_setup), methods=["GET"]),
     Route("/api/setup", local_only(save_setup, write=True), methods=["POST"]),
+    Route("/api/mcp/inspect", local_only(inspect_mcp, write=True), methods=["POST"]),
+    Route("/api/mcp/servers", local_only(list_mcp_servers), methods=["GET"]),
+    Route("/api/mcp/servers", local_only(save_mcp_server, write=True), methods=["POST"]),
+    Route("/api/mcp/servers/{name}", local_only(get_mcp_server), methods=["GET"]),
+    Route("/api/mcp/servers/{name}/delete", local_only(delete_mcp_server, write=True), methods=["POST"]),
     Route("/api/settings", local_only(get_settings)),
     Route("/api/workers", local_only(list_workers)),
     Route("/api/interfaces", local_only(get_interfaces)),
@@ -550,6 +620,8 @@ app = Starlette(routes=[
     Route("/api/session/new", local_only(new_session, write=True), methods=["POST"]),
     Route("/api/session/skillset", local_only(set_session_skillset, write=True), methods=["POST"]),
     Route("/api/session/open", local_only(open_session, write=True), methods=["POST"]),
+    Route("/api/session/attachments/{file}", local_only(get_attachment)),
+    Route("/api/sessions/{name}/attachments/{file}", local_only(get_attachment)),
     Route("/api/sessions", local_only(list_sessions)),
     Route("/api/sessions/{name}/md", local_only(saved_session_markdown)),
     Route("/api/sessions/{name}/json", local_only(saved_session_json)),

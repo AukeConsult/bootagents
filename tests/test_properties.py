@@ -13,41 +13,43 @@ ROOT = Path(__file__).resolve().parent.parent
 CANARY = "LITERAL-KEY-9f3a2b7c"
 KINDS = ("plain", "llm", "loop", "repeat", "sql", "web", "api", "files")
 COMMON_NEEDED = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output")
-COMMON_ACCEPTED = ("kind", "credentials", "spawnable", "param")
+COMMON_ACCEPTED = ("kind", "returns", "credentials", "spawnable", "param")
 
 # kind: (needed besides the common ones, exactly one of, accepted besides the common ones)
 EXPECTED = {
     "plain": (("handler",), (), ()),
-    "llm": ((), (), ("tools", "llm_model", "llm_key")),
-    "loop": ((), (), ("tools", "llm_model", "llm_key")),
+    "llm": ((), (), ("tools", "mcp", "llm_model", "llm_key", "max_result_tokens")),
+    "loop": ((), (), ("tools", "mcp", "llm_model", "llm_key", "max_result_tokens")),
     "repeat": (("worker", "check"), (), ("max_rounds",)),
-    "sql": ((), ("database", "connection"), ("tools", "table", "llm_model", "llm_key")),
-    "web": (("sites",), (), ("tools", "search", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key")),
+    "sql": ((), ("database", "connection"), ("tools", "table", "llm_model", "llm_key", "max_result_tokens")),
+    "web": (("sites",), (), ("tools", "search", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key", "max_result_tokens")),
     "api": (("endpoint", "operations"), (), ("auth", "auth_token", "auth_name", "auth_user", "max_bytes")),
     "files": (("endpoint",), (), ("store", "files", "operations", "max_bytes")),
 }
 MODEL = {"llm_model": "@llm_model", "llm_key": "@llm_key"}
 DEFAULTS = {
-    "plain": {}, "llm": {"tools": (), **MODEL}, "loop": {"tools": (), **MODEL}, "repeat": {"max_rounds": 3},
+    "plain": {}, "llm": {"tools": (), "mcp": (), **MODEL}, "loop": {"tools": (), "mcp": (), **MODEL}, "repeat": {"max_rounds": 3},
     "sql": {"tools": (), "table": (), **MODEL},
     "web": {"tools": (), "search": "", "max_requests": 10, "endpoint": "", "auth_header": "", "auth_token": "@{role}_auth_token", **MODEL},
     "api": {"auth": "none", "auth_name": "", "auth_user": "", "auth_token": "@{role}_auth_token", "max_bytes": 2_000_000},
     "files": {"store": "folder", "files": "*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log",
               "operations": "list, find, read", "max_bytes": 2_000_000},
 }
-COMMON_DEFAULTS = {"kind": "llm", "credentials": (), "spawnable": "yes"}
+COMMON_DEFAULTS = {"kind": "llm", "returns": "text", "credentials": (), "spawnable": "yes"}
 SETTABLE_COMMON = ("name", "description", "use_when", "avoid_when", "credentials", "param")
 SETTABLE = {
-    "plain": (), "llm": ("tools", "llm_model", "llm_key"), "loop": ("tools", "llm_model", "llm_key"), "repeat": ("max_rounds",),
-    "sql": ("tools", "database", "connection", "table", "llm_model", "llm_key"),
-    "web": ("tools", "sites", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key"),
+    "plain": (), "llm": ("tools", "llm_model", "llm_key", "max_result_tokens"), "loop": ("tools", "llm_model", "llm_key", "max_result_tokens"),
+    "repeat": ("max_rounds",),
+    "sql": ("tools", "database", "connection", "table", "llm_model", "llm_key", "max_result_tokens"),
+    "web": ("tools", "sites", "max_requests", "endpoint", "auth_header", "auth_token", "llm_model", "llm_key",
+            "max_result_tokens"),
     "api": ("endpoint", "operations", "auth", "auth_name", "auth_user", "auth_token", "max_bytes"),
     "files": ("endpoint", "operations", "files", "max_bytes"),
 }
 GROUPS = {
     "credential": {"credentials", "connection", "auth_token", "llm_key"},
     "setting": {"param", "max_rounds", "database", "table", "sites", "max_requests", "endpoint", "auth_header", "llm_model",
-                "auth", "auth_name", "auth_user", "operations", "max_bytes", "files"},
+                "auth", "auth_name", "auth_user", "operations", "max_bytes", "files", "max_result_tokens"},
 }
 
 
@@ -85,7 +87,7 @@ def test_every_property_is_complete_and_in_the_right_group():
     for group, names in GROUPS.items():
         assert {p.name for p in P.ALL if p.group == group} == names
     assert P.per_role() == params.PER_ROLE == {"auth_token"}
-    assert [p.name for p in P.ALL if not p.skill_file] == ["auth_token"]
+    assert [p.name for p in P.ALL if not p.skill_file] == ["mcp", "auth_token"]            # mcp: written mcp.<server> lines
 
 
 def test_a_class_gets_everything_of_the_class_above_it_but_what_it_drops():
@@ -119,7 +121,7 @@ def test_the_form_and_the_workers_page_read_the_same_declarations():
         needed, group, accepted = EXPECTED[kind]
         assert {f["key"] for f in table[kind]["required"]} == set(needed)
         assert table[kind]["one_of"] == list(group)                                          # exactly one of these, listed apart
-        assert {f["key"] for f in table[kind]["optional"]} == set(accepted) - {"auth_token"}       # never written in a skill file
+        assert {f["key"] for f in table[kind]["optional"]} == set(accepted) - {"auth_token", "mcp"}       # not one field of a skill file
     shown = {w["kind"]: w["properties"] for w in agents.implementations()}
     for kind in KINDS:
         assert [p["name"] for p in shown[kind]] == list(P.names(kind))
@@ -152,6 +154,7 @@ SAMPLE = {
     "max_rounds": "2", "database": "y.db", "connection": "@my_db", "llm_model": "claude-x", "llm_key": "@llm_key_x", "table": "people", "sites": "example.com", "search": "brave",
     "max_requests": "5", "endpoint": "https://api.example.com/v1", "auth_header": "X-API-Key",
     "auth": "bearer", "auth_name": "X-API-Key", "auth_user": "ann", "max_bytes": "100", "store": "folder", "files": "*.md",
+    "max_result_tokens": "100",
 }
 
 
@@ -274,6 +277,7 @@ NARROWED = {
     "operations": (["read"], ("operations", (("read", ""),))),
     "files": (["*.md"], ("files", ("*.md",))),
     "max_bytes": (100, ("max_bytes", 100)),
+    "max_result_tokens": (100, ("max_result_tokens", 100)),
 }
 TOOLS_OF = {"sql": ["sql_describe", "sql_select"], "web": ["web_fetch"]}
 

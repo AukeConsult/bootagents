@@ -4,7 +4,7 @@ Every name comes from the catalog and the saved skillsets (a skill file's `@name
 credential slots mean). A secret's value goes in only: nothing here returns one. The program's own settings (env.RESERVED) are
 never listed or written."""
 import skills
-from functions import env, params, refs, skillset
+from functions import env, mcp_definitions, params, refs, skillset
 
 DEFAULT_LABEL = "default"
 
@@ -70,7 +70,14 @@ def listing() -> dict:
     """What the page shows: every referenced name, whether .env has it, its value when it is not secret, and who uses it."""
     have = env.values()
     rows = []
-    for name, row in sorted(references().items()):
+    found = references()
+    for server in mcp_definitions.listing():                       # the key (and address) of a saved MCP server can be set here too
+        for prop, value in (("auth_key", server["auth_key"]), ("url", server["url"])):
+            if refs.is_ref(value):
+                row = found.setdefault(value.strip()[1:], {"secret": False, "used_by": [], "required": False})
+                row["secret"] = row["secret"] or prop == "auth_key"
+                row["used_by"].append(f"MCP server {server['name']}.{prop}")
+    for name, row in sorted(found.items()):
         entry = {"name": name, "secret": row["secret"], "set": name in have, "required": row["required"],
                  "used_by": sorted(row["used_by"])}
         if not row["secret"]:

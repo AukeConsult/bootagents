@@ -72,6 +72,7 @@ class RepeatAgent(LoopAgent):
             if not isinstance(out, dict): return out                     # a sub-agent asked the human: resume after
             result = next(iter(out.values()))
             if job.phase == "work":
+                job.attachments[:] = job.round_attachments               # only those of the attempt that is returned
                 job.last = result
                 await self.begin(job, up, "check", s.check, self.check_task(job, checker))
                 continue

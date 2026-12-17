@@ -173,6 +173,14 @@ def model_key(stored: str) -> str:
     return _view().get(stored, "")
 
 
+def found_in(data: bytes) -> str | None:
+    """The name of a held credential whose value is in the bytes, or None: for a binary file, which cannot be scrubbed."""
+    for name, value in _view().items():
+        if len(value) >= MIN_SCRUB and any(value.encode(enc) in data for enc in ("utf-8", "utf-16-le")):
+            return name
+    return None
+
+
 def scrub(text: str) -> str:
     """The text with every held value replaced by [secret:name]."""
     view = _view()

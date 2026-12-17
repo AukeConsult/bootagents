@@ -8,13 +8,14 @@ folder the person never listed. Inside it:
   - only the files the role names (`files`) are given, and never hidden ones or ones that look like keys. A pattern without "/"
     is a file name in any folder (budget.csv, *.md); one with "/" is a path from the root (reports/*.csv), where "*" stays in
     its folder and "**" is any number of folders
-  - a file over `max_bytes`, or one that is not text, is not read; a long one is given in pieces"""
+  - a file over `max_bytes` is not read; a long text is given in pieces; a file that is not text is attached to the task's
+    result whole (functions.results), and only its name, type and size are answered"""
 import fnmatch
 import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from functions import connectors, env, properties
+from functions import connectors, env, properties, results
 from functions.connectors import ConnectorError
 
 STORES = ("folder",)
@@ -25,7 +26,8 @@ MAX_SEEN = 5_000                      # files and folders one search looks at
 PARAMS = {"list": [("path", False)], "find": [("pattern", True), ("path", False)],
           "read": [("path", False), ("start", False), ("max_chars", False)]}
 TEXT = {"list": "the files and folders in a folder", "find": "files by name, such as *budget*, in the folder and below it",
-        "read": "the text of one file, in pieces from `start`; without a path, the text of the files the role is set to"}
+        "read": "the text of one file, in pieces from `start`; without a path, the text of the files the role is set to "
+                "(a file that is not text is attached to the result)"}
 MAX_READ = 20                         # files one `read` without a path gives the text of
 
 
@@ -229,12 +231,23 @@ class FolderStore(FileStore):
             raise ConnectorError("the file cannot be read") from None
         if data.startswith((b"\xff\xfe", b"\xfe\xff")):
             text = data.decode("utf-16", errors="replace")
-        elif b"\x00" in data:
-            raise ConnectorError("the file is not text")
+        elif b"\x00" in data or "." + real.name.rpartition(".")[2].lower() in results.BINARY_TYPES:
+            return self.attach(real, data, start)
         else:
             text = data.decode("utf-8-sig", errors="replace")
         end = start + max_chars
         return {"path": self.name_of(real), "length": len(text), "text": text[start:end], "next_start": end if end < len(text) else None}
+
+    def attach(self, real: Path, data: bytes, start: int) -> dict:
+        """A file that is not text goes to the human whole, as an attachment of the result."""
+        if start:
+            raise ConnectorError("the file is not text: it cannot be read from a position")
+        kind = results.guess_type(real.name)
+        if results.is_textual(kind):                              # it says text and is not
+            kind = results.OCTETS
+        try: info = results.attach(real.name, data, kind)
+        except ValueError as e: raise ConnectorError(str(e)) from None
+        return {"path": self.name_of(real), "attached": info, "note": "not a text file: it is attached to the result"}
 
     def read_all(self, max_chars: int) -> dict:
         """The text of the files the role is set to, in the order of their paths, `max_chars` in all."""
@@ -247,7 +260,7 @@ class FolderStore(FileStore):
             try:
                 one = self.read(paths[at], 0, left)
                 files.append(one)
-                left -= len(one["text"])
+                left -= len(one.get("text", ""))
             except ConnectorError as e:
                 skipped.append({"path": paths[at], "why": str(e)})
             at += 1

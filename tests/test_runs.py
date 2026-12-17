@@ -442,3 +442,21 @@ def test_a_task_can_be_sent_without_context_or_with_a_chosen_number_of_earlier_t
     assert default.count("Human:") == 4 and without == ""                                 # no context: nothing is sent at all
     assert two.count("Human:") == 2 and "Human: task 3" in two and "Human: task 1" not in two     # the newest two
     assert none.count("Human:") == 0                                                       # 0 earlier tasks: only the summary, if there is one
+
+
+def test_an_answer_for_an_earlier_question_is_refused(monkeypatch):
+    async def send(url, text, on_status=None, ask=None):
+        return outcome(DONE, artifacts=[await ask("first?") + " " + await ask("second?")])
+    fake_send(monkeypatch, send)
+
+    async def go():
+        runs = Runs(); run = runs.start("http://x", "critic", "pick")
+        while run.state != "asking": await asyncio.sleep(0)
+        first = runs.list()[0]["asked"]
+        runs.answer(run.id, "yes", first)
+        while run.question != "second?": await asyncio.sleep(0)
+        with pytest.raises(ValueError, match="earlier question"): runs.answer(run.id, "yes", first)   # a second click
+        runs.answer(run.id, "no", runs.list()[0]["asked"])
+        await run.task
+        return run
+    assert asyncio.run(go()).result == "yes no"

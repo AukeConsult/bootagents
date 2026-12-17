@@ -9,16 +9,16 @@ running agent refuses a role that sets a property its class does not declare.
 ## The hierarchy
 
 ```
-Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, spawnable, param; credentials: credentials
+Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, returns, spawnable, param; credentials: credentials
   Plain         properties: handler
     Connector   properties: endpoint, auth, max_bytes; credentials: auth_token; not: handler
       API       properties: operations, auth_name, auth_user
       FileStore properties: store, files, operations; not: auth, auth_token
-  LLM           properties: tools, llm_model; credentials: llm_key
+  LLM           properties: tools, mcp, llm_model, max_result_tokens; credentials: llm_key
     Loop        (nothing more)
-      Repeat    properties: worker, check, max_rounds; not: tools, llm_model, llm_key
-    SQL         properties: database, table; credentials: connection
-    Web         properties: sites, search, max_requests, endpoint, auth_header; credentials: auth_token
+      Repeat    properties: worker, check, max_rounds; not: tools, mcp, llm_model, llm_key, max_result_tokens
+    SQL         properties: database, table; credentials: connection; not: mcp
+    Web         properties: sites, search, max_requests, endpoint, auth_header; credentials: auth_token; not: mcp
 ```
 
 ## The three groups
@@ -46,7 +46,8 @@ level 0   .env               what `@name` refers to
 - A level may write a literal or `@name`; a credential only `@name`.
 - **Shared** properties (the column below, and every role parameter) may be set in `values`; the others only per role.
 - A shared value never widens a role: for a limit the lower number wins, and a site or table outside the role's own list
-  is refused when the skillset is saved.
+  is refused when the skillset is saved. `max_result_tokens` is a size, not a permission: the highest level that sets it
+  wins, up or down.
 - A name that is not in `.env` stops the role (it refuses its tasks), except the defaults `@llm_key` and `@llm_model`:
   without them the offline stand-in answers and the built-in model name is used.
 
@@ -82,6 +83,7 @@ Notes added by a skillset role follow the standard instructions; they never repl
 | `input` | skill | yes |  |  |  | what the task must contain, and its format |
 | `output` | skill | yes |  |  |  | the format of the result |
 | `kind` | skill |  | `llm` |  |  | which agent class runs it |
+| `returns` | skill |  | `text` |  |  | what its result is: text, or json (checked before it is sent; a result that is not JSON fails the task) |
 | `credentials` | credential |  |  | narrow |  | names of extra credentials it holds |
 | `spawnable` | skill |  | `yes` |  |  | no: the planner never picks it |
 | `param.<name>` | setting |  |  | point | yes | its own settings, each declared as param.<name> |
@@ -132,8 +134,10 @@ Everything of Agent, and:
 | Name | Group | Needed | Default | A skillset role may | Shared | What it is |
 |---|---|---|---|---|---|---|
 | `tools` | skill |  |  | narrow |  | names of registered tools its model may call |
+| `mcp` | skill |  |  |  |  | the tools of saved MCP servers it may call, one line per server: `mcp.<server>: tool, tool`; a skillset's role narrows them with `tools` |
 | `llm_model` | setting |  | `@llm_model` | point | yes | the model it runs on |
 | `llm_key` | credential |  | `@llm_key` | point | yes | the API key of that model; without one the offline stand-in answers |
+| `max_result_tokens` | setting |  |  | point | yes | how long its result may be, in tokens (about 4 characters each): its model is told to compress to that and asked once more when it is longer; a result is never cut |
 
 ## Loop (kind `loop`)
 
@@ -141,7 +145,7 @@ Everything of LLM, and nothing more.
 
 ## Repeat (kind `repeat`)
 
-Everything of Loop except `tools`, `llm_model`, `llm_key`, and:
+Everything of Loop except `tools`, `mcp`, `llm_model`, `llm_key`, `max_result_tokens`, and:
 
 | Name | Group | Needed | Default | A skillset role may | Shared | What it is |
 |---|---|---|---|---|---|---|
@@ -151,7 +155,7 @@ Everything of Loop except `tools`, `llm_model`, `llm_key`, and:
 
 ## SQL (kind `sql`)
 
-Everything of LLM, and:
+Everything of LLM except `mcp`, and:
 
 | Name | Group | Needed | Default | A skillset role may | Shared | What it is |
 |---|---|---|---|---|---|---|
@@ -161,7 +165,7 @@ Everything of LLM, and:
 
 ## Web (kind `web`)
 
-Everything of LLM, and:
+Everything of LLM except `mcp`, and:
 
 | Name | Group | Needed | Default | A skillset role may | Shared | What it is |
 |---|---|---|---|---|---|---|

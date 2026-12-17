@@ -2,7 +2,7 @@
 a task. The monitor page sends it the goal, the context so far and what just happened after each step of a task (see
 functions.context), and adds the answer to the session as a `context` step. `bootagents-server` starts it.
     python -m bootagents.context [role] [port]
-It is a LLMAgent that cannot ask the human a question: a summary is written from what it is given."""
+It is a LLMAgent that cannot ask the human a question or attach a file: a summary is written from what it is given."""
 from bootagents.worker import Worker
 from functions import ports
 from functions.core.llm_agent import LLMAgent
@@ -10,6 +10,7 @@ from functions.core.llm_agent import LLMAgent
 
 class ContextAgent(LLMAgent):
     can_ask = False
+    can_attach = False
 
 
 class Context(Worker):

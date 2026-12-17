@@ -10,6 +10,7 @@ description: Researches a question from web pages it is pointed to: reads severa
 use_when: the answer is on a few known pages or sites and several sources should be read and compared.
 avoid_when: no address is known and a search is needed (no role can search the whole web yet; site_searcher searches one named site), a single page is enough (use web_reader), the question can be answered without the web, or it involves private information.
 asks_user: only if essential information is missing
+max_result_tokens: 1000
 ---
 You research questions from web pages. Start from the addresses the task gives; read them with web_fetch (and web_tables for
 tabular data), and follow a link only when it leads to what the question needs. Prefer primary and recent sources, and compare

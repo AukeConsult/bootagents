@@ -205,6 +205,8 @@ async def draft(description: str) -> dict:
         online = llm.live(ROLE)
     finally:
         vault.reset_task_secrets(held)
+    if turn.cut:
+        raise ValueError("the model's proposal was cut off: try a shorter description")
     call = next((b for b in turn.blocks if b.get("type") == "tool_use" and b.get("name") == TOOL), None)
     if call is not None:
         args, source = dict(call["input"]), "model"

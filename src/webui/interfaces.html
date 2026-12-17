@@ -117,12 +117,18 @@ message carry the context around it:</p>
   <tr><th>State</th><th>When</th><th>Text</th></tr>
   <tr><td><code>WORKING</code></td><td>Many times while it runs</td><td>One log line: indentation for the depth, then <code>[role] message</code>. A parent forwards its children's lines upward unchanged, so the indentation shows who is nested under whom.</td></tr>
   <tr><td><code>INPUT_REQUIRED</code></td><td>The agent, or one of its sub-agents, needs the human</td><td>The question. A question from a sub-agent is relayed upward by every parent on the way, starting with <code>[role] asks:</code>.</td></tr>
-  <tr><td><code>COMPLETED</code></td><td>It is done</td><td>None. The result is an <strong>artifact</strong> named <code>&lt;role&gt; result</code> with one text part.</td></tr>
+  <tr><td><code>COMPLETED</code></td><td>It is done</td><td>None. The result is an <strong>artifact</strong> named <code>&lt;role&gt; result</code> with a text part and one <code>raw</code> part per attached file.</td></tr>
   <tr><td><code>FAILED</code></td><td>Any error, a bad input, a step cap, or a sub-agent that failed</td><td><code>&lt;role&gt; failed: …</code>. A parent whose sub-agent fails fails too.</td></tr>
 </table>
 <p>Every <code>COMPLETED</code> and <code>FAILED</code> answer also says what the task cost. Its metadata holds
 <code data-fill="metadata.tokens">tokens</code>: input, output, total, model calls and the same for each role, for the whole tree
 (an agent's own calls plus whatever its sub-agents reported). The Tasks page shows it under the result.</p>
+<p>A result is always a <strong>text</strong> (its media type says whether it is JSON), never shortened, and possibly
+<strong>attachments</strong>: files that only the human needs. No model reads an attachment; each parent adds its sub-agents'
+files to its own result. A loop agent is told to compress its sub-agents' texts into its answer, and a role's
+<code>max_result_tokens</code> says how long that may be. A file is at most <code data-fill="attachments.each_mb">10</code> MB, and one task has at most
+<code data-fill="attachments.count">20</code> files of <code data-fill="attachments.total_mb">25</code> MB together. The Tasks page saves them
+with the session and offers them as downloads.</p>
 
 <h2>5. Asking the human</h2>
 <p>An agent that cannot go on sends <code>INPUT_REQUIRED</code> with its question and stops, keeping its place. The question travels up
@@ -165,11 +171,11 @@ three streams at once:</p>
       <tr><th>The child sends</th><th>The parent</th></tr>
       <tr><td><code>WORKING</code> + text</td><td>puts the line in its event queue as a log line and forwards it upward unchanged (that is how the whole tree's log reaches the page);</td></tr>
       <tr><td><code>INPUT_REQUIRED</code> + question</td><td>parks the question and relays it upward as <code>[role] asks: …</code>. The stream ends here; when the human's answer comes down, the parent sends it as a new message with the child's task id and context id and reads a new stream;</td></tr>
-      <tr><td><code>COMPLETED</code> + artifact</td><td>takes the artifact's text as the result, merges the <code data-fill="metadata.tokens">tokens</code> from its metadata into its own count, and queues a "done" event;</td></tr>
+      <tr><td><code>COMPLETED</code> + artifact</td><td>takes the artifact's text as the result and keeps its attached files, merges the <code data-fill="metadata.tokens">tokens</code> from its metadata into its own count, and queues a "done" event;</td></tr>
       <tr><td><code>FAILED</code> + text</td><td>queues a "fail" event, and the parent fails with <code>&lt;role&gt; failed: …</code>.</td></tr>
     </table></li>
   <li><strong>Collect.</strong> The parent's main routine waits on <em>one</em> queue that every child's routine feeds. It forwards logs, relays questions, files each "done" under the child's role, and returns when every child has a result. Children finish in any order, so the blocks in step 5 come in the order the children finished.</li>
-  <li><strong>Hand the results to the model.</strong> The results become the tool result of the <code>spawn_subagents</code> call, one block per role, and the parent's model reads them like any other tool output:
+  <li><strong>Hand the results to the model.</strong> The results become the tool result of the <code>spawn_subagents</code> call, one block per role, each one whole, and the parent's model reads them like any other tool output:
 <pre>## researcher
 SQLite is a single-file embedded database; DuckDB is …
 

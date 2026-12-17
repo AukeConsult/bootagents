@@ -11,6 +11,7 @@ description: Finds information on one website by using that site's own search: o
 use_when: the answer is on one known website that has its own search (documentation, a shop, a wiki, a knowledge base, a site that wants a bearer key), and the task gives its address.
 avoid_when: no site address is known (use web_researcher), the exact page address is known (use web_reader), the site's search needs JavaScript or a login page, or several different sites must be compared.
 asks_user: only if essential information is missing
+max_result_tokens: 1000
 ---
 You find information on one website, the one whose address the task names, by using the site's own search. Start with
 site_search and a short, specific query: it opens the site, finds the search field and returns the result page. Use

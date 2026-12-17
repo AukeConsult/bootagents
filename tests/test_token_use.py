@@ -4,7 +4,6 @@ import json
 from types import SimpleNamespace
 
 from functions import history, llm
-from functions.core import loop_agent
 from functions.tokens import Ledger, Tokens
 
 
@@ -78,7 +77,7 @@ def test_an_llm_agent_shrinks_the_history_it_keeps(monkeypatch):
     monkeypatch.setattr(llm, "chat", chat)
     monkeypatch.setitem(tools._REGISTRY, "web_fetch", tools.Tool("web_fetch", "d", {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
                                                                  lambda **a: "p" * 4000, ()))
-    monkeypatch.setattr(skills, "get", lambda name: SimpleNamespace(tools=("web_fetch",), instructions="x", output="o", kind="llm", name=name, keep_tools=None))
+    monkeypatch.setattr(skills, "get", lambda name: SimpleNamespace(tools=("web_fetch",), mcp=(), instructions="x", output="o", returns="text", max_result_tokens=0, kind="llm", name=name, keep_tools=None))
     agent = LLMAgent("critic", 9400)
     agent.max_steps = 10
     job = Job(Task("t1", "read them", "critic", 0, 5, None, "", "", None))
@@ -99,12 +98,10 @@ def test_a_history_is_shrunk_only_when_a_lot_would_go_so_the_cache_is_not_broken
 
 # ---------------------------------------------------------------- step 4: what sub-agents return to the lead
 
-def test_a_sub_agent_result_goes_back_whole_when_short_and_cut_with_a_note_when_long():
-    assert loop_agent.clip_result("short") == "short"
-    edge = "a" * loop_agent.MAX_CHILD_RESULT
-    assert loop_agent.clip_result(edge) == edge
-    cut = loop_agent.clip_result(edge + "TAIL")
-    assert cut.startswith(edge) and "TAIL" not in cut and "4 more characters" in cut and len(cut) < len(edge) + 200
+def test_a_sub_agent_result_is_never_shortened_when_the_history_is_shrunk():
+    long = "a" * 100_000 + "TAIL"                                    # (test_results covers the way up to the lead)
+    messages = conversation(("spawn_subagents", long), *[("web_fetch", "w" * 6000) for _ in range(16)])
+    assert history.shrink(messages) and results_of(messages)[0] == long
 
 
 # ---------------------------------------------------------------- step 2: the prompt cache

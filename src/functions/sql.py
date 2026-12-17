@@ -1,6 +1,6 @@
 """A general SQL interface, and the tools the `sql` agent type offers over it.
 
-`SqlInterface` is what the agent talks to: five typed operations (describe, ensure_table, select, insert, update). `SQLite` is
+`SqlInterface` is what the agent talks to: six typed operations (describe, ensure_table, select, export, insert, update). `SQLite` is
 the implementation for a SQLite file. Another database would be another subclass; the agent and its tools do not change.
 
 The model never writes SQL. It turns an instruction in words (or a SQL statement it was given) into calls of the tools below,
@@ -10,6 +10,7 @@ and this module builds the SQL from the typed arguments:
     sql_ensure_table   make sure a table exists: checked first, created only when missing; a table that exists is kept as it is,
                        missing columns are added, a column of another type is reported, nothing is ever dropped or changed
     sql_select         read rows: equality, comparison and `contains` conditions (AND), a text search, ordering, a limit
+    sql_export         every matching row as a CSV or JSON file attached to the result (read only)
     sql_insert         add one or many rows; with a `key` (column names) a row that already has the key is not added twice:
                        `on_exists` says whether it is skipped (the default), updated or an error
     sql_update         change columns of the rows a `where` selects (at most MAX_UPDATE rows)
@@ -18,12 +19,12 @@ There is no delete, drop, alter or any other statement. Table and column names a
 value is a bound parameter, values are checked against the column's type, and each write is one transaction (a batch that fails
 is rolled back whole). A table must exist before rows are inserted or changed, so the model has to ensure it first.
 `functions.tools` validates the top-level fields of each call against the schema before any of this runs."""
-import re, sqlite3
+import csv, io, json, re, sqlite3
 from abc import ABC, abstractmethod
 from contextlib import closing
 from pathlib import Path
 
-from functions import vault
+from functions import results, vault
 from functions.env import works_dir
 from functions.tools import Tool
 
@@ -38,7 +39,9 @@ MAX_ROWS = 100                                          # rows in one insert cal
 MAX_UPDATE = 100                                        # rows one update call may change
 MAX_COLUMNS, MAX_TABLES = 40, 50
 SHOWN = 20                                              # rows an insert or update answer lists one by one
-TOOL_NAMES = ("sql_describe", "sql_ensure_table", "sql_select", "sql_insert", "sql_update")
+TOOL_NAMES = ("sql_describe", "sql_ensure_table", "sql_select", "sql_export", "sql_insert", "sql_update")
+MAX_EXPORT = 100_000                                    # rows one export may write (it is all of them or an error)
+EXPORTS = {"csv": "text/csv", "json": "application/json"}
 WRITE_TOOLS = ("sql_ensure_table", "sql_insert", "sql_update")        # the tools that change the database
 
 
@@ -139,6 +142,11 @@ class SqlInterface(ABC):
     @abstractmethod
     def ensure_table(self, table: str, columns: list[dict], key: list[str] | None = None) -> dict:
         """Make sure the table exists. {"table", "created", "added", "mismatches", "columns"}."""
+
+    @abstractmethod
+    def export(self, table: str, format: str = "csv", where: list[dict] | None = None, search: str | None = None,
+               order_by: str | None = None, descending: bool = False, columns: list[str] | None = None) -> tuple[bytes, int]:
+        """Every matching row as a file: (its bytes, the number of rows)."""
 
     @abstractmethod
     def select(self, table: str, where: list[dict] | None = None, search: str | None = None, order_by: str | None = None,
@@ -284,32 +292,58 @@ class SQLite(SqlInterface):
             params.append(cond["value"])
         return " AND ".join(parts), params
 
+    def _query(self, db, table, where, search, order_by, descending, columns) -> tuple[str, str, list, list]:
+        """(SELECT without a limit, its " WHERE ..." part, their parameters, the column names it gives), everything checked
+        against the table."""
+        by = self._table(db, table)
+        clause, params = self._where(by, where)
+        parts = [clause] if clause else []
+        if search is not None:
+            texts = [n for n, c in by.items() if c["type"] == "text"]
+            if not texts or not isinstance(search, str):
+                raise ValueError(f"the {table} table has no text column to search, or the search is not text; match a column value instead")
+            parts.append("(" + " OR ".join(f"{_q(n)} LIKE ? ESCAPE '\\'" for n in texts) + ")")
+            params += [_like(search)] * len(texts)
+        tail = " WHERE " + " AND ".join(parts) if parts else ""
+        if columns is not None:
+            if bad := [c for c in _list("columns", columns) if c not in by]:
+                raise ValueError(f"there is no column {bad[0]!r} (columns: {', '.join(by)})")
+        if order_by is not None and order_by not in by:
+            raise ValueError(f"cannot order by {order_by!r} (columns: {', '.join(by)})")
+        order = order_by or next((n for n, c in by.items() if c["key"]), "rowid")
+        shown = ", ".join(map(_q, columns)) if columns else "*"
+        query = f"SELECT {shown} FROM {_q(table)}{tail} ORDER BY {order if order == 'rowid' else _q(order)} {'DESC' if descending else 'ASC'}"
+        return query, tail, params, list(columns or by)
+
     def select(self, table, where=None, search=None, order_by=None, descending=False, limit=LIMIT, columns=None):
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("limit must be a whole number, at least 1")
         with closing(self._open()) as db:
-            by = self._table(db, table)
-            clause, params = self._where(by, where)
-            parts = [clause] if clause else []
-            if search is not None:
-                texts = [n for n, c in by.items() if c["type"] == "text"]
-                if not texts or not isinstance(search, str):
-                    raise ValueError(f"the {table} table has no text column to search, or the search is not text; match a column value instead")
-                parts.append("(" + " OR ".join(f"{_q(n)} LIKE ? ESCAPE '\\'" for n in texts) + ")")
-                params += [_like(search)] * len(texts)
-            tail = " WHERE " + " AND ".join(parts) if parts else ""
-            if columns is not None:
-                if bad := [c for c in _list("columns", columns) if c not in by]:
-                    raise ValueError(f"there is no column {bad[0]!r} (columns: {', '.join(by)})")
-            if order_by is not None and order_by not in by:
-                raise ValueError(f"cannot order by {order_by!r} (columns: {', '.join(by)})")
-            order = order_by or next((n for n, c in by.items() if c["key"]), "rowid")
-            shown = ", ".join(map(_q, columns)) if columns else "*"
+            query, tail, params, _ = self._query(db, table, where, search, order_by, descending, columns)
             total = db.execute(f"SELECT COUNT(*) FROM {_q(table)}{tail}", params).fetchone()[0]
-            rows = [dict(r) for r in db.execute(
-                f"SELECT {shown} FROM {_q(table)}{tail} ORDER BY {order if order == 'rowid' else _q(order)} {'DESC' if descending else 'ASC'} LIMIT ?",
-                params + [min(limit, MAX_LIMIT)])]
+            rows = [dict(r) for r in db.execute(query + " LIMIT ?", params + [min(limit, MAX_LIMIT)])]
             return {"table": table, "total": total, "rows": rows, "truncated": total > len(rows)}
+
+    def export(self, table, format="csv", where=None, search=None, order_by=None, descending=False, columns=None) -> tuple[bytes, int]:
+        """(a file of every row that matches, the number of rows), as CSV (with a header line) or a JSON array of objects."""
+        if format not in EXPORTS:
+            raise ValueError(f"format must be one of {', '.join(EXPORTS)}, not {format!r}")
+        out = io.StringIO()
+        with closing(self._open()) as db:
+            query, _, params, names = self._query(db, table, where, search, order_by, descending, columns)
+            write = csv.writer(out, lineterminator="\r\n")
+            if format == "csv": write.writerow(names)
+            else: out.write("[")
+            count = 0
+            for row in db.execute(query + " LIMIT ?", params + [MAX_EXPORT + 1]):
+                count += 1
+                if count > MAX_EXPORT or out.tell() > results.MAX_BYTES:
+                    raise ValueError(f"too many rows for one file (at most {MAX_EXPORT} rows and {results.MAX_BYTES:,} bytes): "
+                                     "narrow them with where or columns")
+                if format == "csv": write.writerow(tuple(row))
+                else: out.write(("," if count > 1 else "") + "\n" + json.dumps(dict(row), ensure_ascii=False, default=str))
+            if format == "json": out.write("\n]\n")
+        return out.getvalue().encode("utf-8"), count
 
     # --- writing
     @staticmethod
@@ -432,10 +466,15 @@ def _described(db: SqlInterface, tables: list[dict]) -> dict:
 
 
 def make_tools(db: SqlInterface, only: tuple[str, ...] | list[str] | None = None) -> dict[str, Tool]:
-    """The five tools over a database, by name. They only call the interface, so the model can do nothing it does not offer.
+    """The six tools over a database, by name. They only call the interface, so the model can do nothing it does not offer.
     With `only` (the tables a skill names) a call on any other table is refused, and sql_describe lists just those."""
     def tool(name, description, schema, fn):
         return Tool(name, description, schema, fn)
+
+    def export(table, format="csv", **query):
+        data, count = db.export(table, format, **query)
+        return {"table": table, "rows": count, "attached": results.attach(f"{table}.{format}", data, EXPORTS[format])}
+
     items = [
         tool("sql_describe", "Check the database itself and list its tables with their columns (name, type, key, required) and row counts: "
              "{database, exists, tables}. `exists` false means the database is not there yet: sql_ensure_table creates it together with "
@@ -459,6 +498,15 @@ def make_tools(db: SqlInterface, only: tuple[str, ...] | list[str] | None = None
                  "limit": {"type": "integer", "description": f"most rows to return (default {LIMIT}, at most {MAX_LIMIT})"},
                  "columns": {"type": "array", "items": {"type": "string"}, "description": "only these columns"}}, ["table"]),
              lambda **a: db.select(**a)),
+        tool("sql_export", "Attach the rows of a table to your result as a file for the human (CSV or JSON), all that match: use it "
+             "when a file or many rows are asked for. You get the row count, not the rows. It changes nothing.", _schema({
+                 "table": {"type": "string"},
+                 "format": {"type": "string", "description": "csv (default) or json"},
+                 "where": {"type": "array", "items": _CONDITION, "description": "conditions that must all hold"},
+                 "search": {"type": "string", "description": "text to look for in any text column"},
+                 "order_by": {"type": "string", "description": "column to sort by (default: the key)"},
+                 "descending": {"type": "boolean"},
+                 "columns": {"type": "array", "items": {"type": "string"}, "description": "only these columns"}}, ["table"]), export),
         tool("sql_insert", "Add rows to a table (it must exist: use sql_ensure_table first). `rows` is a list of objects, column -> value "
              f"(at most {MAX_ROWS}). If a `key` is mentioned in the instruction, give it as the column names that identify a row: each row "
              "is then looked up first, and one that already exists is not added twice (`on_exists`: skip (default), update or error). "

@@ -376,8 +376,8 @@ def test_the_model_is_offered_the_web_tools_its_skill_allows(internet, monkeypat
     seen = script(monkeypatch, text("ok"), text("ok"))
     work(WebAgent(brave_role, 9400), job_for(brave_role, "q"))
     work(WebAgent("web_reader", 9400), job_for("web_reader", "q"))
-    assert [t["name"] for t in seen[0][1]] == ["ask_user", "web_search", "web_fetch", "web_tables"]
-    assert [t["name"] for t in seen[1][1]] == ["ask_user", "web_fetch", "web_tables"]
+    assert [t["name"] for t in seen[0][1]] == ["ask_user", "web_search", "web_fetch", "web_tables", "attach_file"]
+    assert [t["name"] for t in seen[1][1]] == ["ask_user", "web_fetch", "web_tables", "attach_file"]
 
 
 def test_the_model_searches_then_reads_a_hit(internet, monkeypatch, brave_role):

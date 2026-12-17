@@ -23,12 +23,18 @@ import asyncio, importlib, json
 from dataclasses import dataclass
 from typing import Callable
 
-from functions import vault
+from functions import results, vault
 
 TIMEOUT = 30.0          # seconds a single call may take
 
 _TYPES = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "array": list, "object": dict}
 _REGISTRY: dict[str, "Tool"] = {}
+
+
+def _is(value, kind: str) -> bool:
+    if kind == "null":
+        return value is None
+    return isinstance(value, _TYPES[kind]) and not (isinstance(value, bool) and kind in ("integer", "number"))
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,7 @@ class Tool:
     schema: dict
     fn: Callable
     credentials: tuple[str, ...] = ()       # names of the credentials the function reads with vault.get (never in the spec)
+    approval: bool = False                  # it changes data: the human approves each call first (LLMAgent.approval)
 
     def spec(self) -> dict:
         """The tool as the LLM API wants it. It has no credential field: the model can neither give nor ask for a value."""
@@ -90,10 +97,13 @@ def validate(args, schema: dict) -> list[str]:
     errors += [f"missing field '{k}'" for k in schema.get("required", []) if k not in args]
     for k, v in args.items():
         if k not in props:
-            errors.append(f"unknown field '{k}'"); continue
-        kind = props[k].get("type")
-        if kind in _TYPES and (not isinstance(v, _TYPES[kind]) or (isinstance(v, bool) and kind in ("integer", "number"))):
-            errors.append(f"field '{k}' must be {kind}")
+            if not schema.get("additionalProperties"):
+                errors.append(f"unknown field '{k}'")
+            continue
+        kind = props[k].get("type") if isinstance(props[k], dict) else None
+        kinds = kind if isinstance(kind, list) else [kind]          # a schema may allow more than one: ["string", "null"]
+        if all(isinstance(x, str) and (x in _TYPES or x == "null") for x in kinds) and not any(_is(v, x) for x in kinds):
+            errors.append(f"field '{k}' must be {' or '.join(kinds)}")
     return errors
 
 
@@ -111,13 +121,16 @@ def args_from_task(t: Tool, text: str) -> dict:
 
 async def run(t: Tool, args: dict) -> str:
     """Validate args, run the function (in a thread, with a timeout) and return its result as a string. While it runs it
-    may read the credentials it declared; its result is scrubbed of every credential value this process holds."""
+    may read the credentials it declared; its result is scrubbed of every credential value this process holds. Files it
+    attaches (results.attach) join the task's attachments when the call succeeds."""
     errors = validate(args, t.schema)
     if errors:
         raise ValueError(f"bad input for {t.name}: " + "; ".join(errors))
-    try:
-        with vault.scope(t.credentials):                 # the thread inherits this context
-            out = await asyncio.wait_for(asyncio.to_thread(t.fn, **args), TIMEOUT)
-    except asyncio.TimeoutError:
-        raise TimeoutError(f"{t.name} did not finish within {TIMEOUT:g}s") from None
+    with results.collect() as made:                          # the thread inherits this context
+        try:
+            with vault.scope(t.credentials):
+                out = await asyncio.wait_for(asyncio.to_thread(t.fn, **args), TIMEOUT)
+        except asyncio.TimeoutError:
+            raise TimeoutError(f"{t.name} did not finish within {TIMEOUT:g}s") from None
+    results.add(results.task_list(), made)
     return vault.scrub(out if isinstance(out, str) else json.dumps(out, default=str))

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Agent monitor · MCP</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<nav id="menu"></nav>
+<div id="mode"></div>
+
+<div class="pagehead">
+  <h1>MCP server</h1>
+</div>
+<p class="note wide">Ask an MCP server what it offers: its name, its instructions and its tools. Then save it with the tools
+agents may use. No tool is called.</p>
+<p class="note wide">A server on the internet needs an <code>https</code> address. One on this computer or your network may
+be plain <code>http</code> (in <code>api</code> mode the address must be public). For a server with a key, add a line such as
+<code>github_mcp_key=...</code> to <code>.env</code> and write <code>@github_mcp_key</code> here: the key itself is never typed
+into this page, and only a name ending in <code>_mcp_key</code> is sent. Servers that require OAuth are not supported.</p>
+
+<div id="mcpsaved" class="wide"></div>
+
+<form id="mcpform" class="f wide" autocomplete="off">
+  <label>Address <input id="mcpurl" type="text" placeholder="https://example.com/mcp or @github_mcp_url" required></label>
+  <label>Key <input id="mcpkey" type="text" placeholder="@github_mcp_key (empty: no key)"></label>
+  <details>
+    <summary>The server wants the key in another header</summary>
+    <label>Header <input id="mcpheader" type="text" placeholder="empty: Authorization: Bearer"></label>
+  </details>
+  <div class="btns"><button type="submit" id="mcpread">Read server</button> <span id="mcpmsg" role="status"></span></div>
+</form>
+
+<div id="mcpresult" class="wide"></div>
+
+<script type="module" src="static/app.js"></script>
+</body>
+</html>

@@ -162,6 +162,8 @@ def check_values(values) -> dict:
     for key in values:
         if key in parameters.PER_ROLE:
             raise ValueError(f"{key} is each role's own: set it on a role of the skillset (overlays)")
+        if key.endswith(refs.MCP_KEY_ENDING):
+            raise ValueError("the key of an MCP server is the one its saved definition names: a skillset cannot point it elsewhere")
         if key in properties.secrets() or key in slots:          # (also when reading: a key typed into a file is never shown)
             refs.secret_ref(key, values[key])
     return dict(values)
@@ -533,6 +535,9 @@ def known_tools() -> list[str]:
     for s in skills.load().values():
         if s.kind == "sql":
             names |= set(sql.TOOL_NAMES)
+        if s.mcp:
+            from functions import mcp_tools
+            names |= set(mcp_tools.names(s.mcp))
     return sorted(names)
 
 

@@ -401,7 +401,7 @@ def test_a_sql_skill_names_only_its_database():
 def test_the_planning_document_lists_the_database_and_the_tools():
     doc = skills.catalog_markdown()
     assert "| sql |" in doc and "- **Database:** `testdb.db` (SQLite)" in doc
-    assert "- **Tools:** `sql_describe`, `sql_ensure_table`, `sql_select`, `sql_insert`, `sql_update`" in doc
+    assert "- **Tools:** `sql_describe`, `sql_ensure_table`, `sql_select`, `sql_export`, `sql_insert`, `sql_update`" in doc
 
 
 # ---------------------------------------------------------------- the agent
@@ -419,7 +419,7 @@ def test_the_worker_factory_builds_a_sql_agent():
 def test_the_model_is_offered_the_five_tools_and_nothing_else_to_reach_the_database(works, monkeypatch):
     seen = script(monkeypatch, text("ok"))
     work(SQLAgent("sql", 9400), job_for("sql", "what do we have?"))
-    assert [t["name"] for t in seen[0][1]] == ["ask_user", *sql.TOOL_NAMES]
+    assert [t["name"] for t in seen[0][1]] == ["ask_user", *sql.TOOL_NAMES, "attach_file"]
 
 
 def test_the_model_creates_inserts_reads_and_updates_through_the_tools(works, monkeypatch):

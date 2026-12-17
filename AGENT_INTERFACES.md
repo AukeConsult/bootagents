@@ -31,7 +31,7 @@ What an agent *is* (its role) is a skill file, `src/skills/<role>.md`. What it *
 | `llm` | `LLMAgent` | yes | a model conversation with tools until the model answers |
 | `loop` | `LoopAgent(LLMAgent)` | yes | the same, plus a `spawn_subagents` tool that starts child agents |
 | `repeat` | `RepeatAgent(LoopAgent)` | no | runs a worker role, then a checker role, round after round until the checker says done |
-| `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with five typed tools over the database the skill names (a general SQL interface) |
+| `sql` | `SQLAgent(LLMAgent)` | yes | the same conversation as `llm`, with six typed tools over the database the skill names (a general SQL interface) |
 | `web` | `WebAgent(LLMAgent)` | yes | the same conversation as `llm`, with read-only tools to read web pages and (if the skill allows) search the web |
 | `api` | `APIAgent(ConnectorAgent)` | no | one call to one configured HTTP API, read only; the task is the call |
 | `files` | `FileStoreAgent(ConnectorAgent)` | no | list, find or read in one configured folder; the task is the call |
@@ -74,8 +74,16 @@ The response is a stream. Only the states below are used:
 |---|---|---|
 | `WORKING` | many times | one log line, `"  " * depth + "[role] message"`, for example `[word_counter] running handlers.text:word_stats` |
 | `INPUT_REQUIRED` | the agent (or one of its sub-agents) needs the human | the question; for a sub-agent's question it starts `[role] asks: ` |
-| `COMPLETED` | finished | no status text: the result is an **artifact** named `"<role> result"` with one text part. The last `WORKING` line before it is `[role] finished`. |
+| `COMPLETED` | finished | no status text: the result is an **artifact** named `"<role> result"` with a text part and one `raw` part per attachment (below). The last `WORKING` line before it is `[role] finished`. |
 | `FAILED` | any exception, a bad input, a step cap, a sub-agent failure | `"<role> failed: <repr of the error>"` |
+
+**The result.** The text part is the whole answer, never shortened; its `media_type` is `application/json` when it is a JSON
+object or array (or the role says `returns: json`, which is checked), else `text/plain`. Each **attachment** is a part with
+`raw` (the bytes; the library encodes them for transport), `filename` and `media_type`. A caller must use the text for further
+work and only pass attachments on: an agent adds its sub-agents' attachments to its own result. `functions.results` has the
+type (`Attachment(name, media_type, data)`), the limits (10 MB each; 20 and 25 MB per task) and `read(artifact)`, which checks
+what another process sent. A2A's `get_artifact_text` reads only text parts, so a client that ignores `raw` parts still works.
+`data` parts are not used: they turn integers into floating point numbers.
 
 **Tokens.** Every terminal answer says what the task cost: the artifact's `metadata` (COMPLETED) or the failure message's
 `metadata` (FAILED) holds `{"tokens": {"input", "output", "total", "calls", "by_role": {role: {input, output, total, calls}},
@@ -105,12 +113,13 @@ async def ask_human(question: str) -> str:
 r = await send_task("http://127.0.0.1:9300", "Compare SQLite and DuckDB",
                     on_status=lambda state, text: text and print(text),
                     ask=ask_human)               # without ask=, a question ends the call (r["state"] is INPUT_REQUIRED)
-# r = {"state", "task_id", "context_id", "text", "artifacts": [result text, ...], "tokens": {...} or None}
+# r = {"state", "task_id", "context_id", "text", "artifacts": [result text, ...], "tokens": {...} or None,
+#      "media_type": "text/plain" | "application/json" | None, "attachments": [Attachment, ...], "service_id"}
 if r["state"] == TaskState.TASK_STATE_COMPLETED:
     print("\n".join(r["artifacts"]))
 ```
 
-From the console: `bootagents-send <port|url> "task"` (result on stdout, logs on stderr, exit code 0 completed, 1 failed, 2 no
+From the console: `bootagents-send <port|url> "task"` (result on stdout, logs on stderr, `-o <folder>` saves attachments, exit code 0 completed, 1 failed, 2 no
 agent answering). `consume()` turns any A2A response stream into the same summary dict, and `connect(url)` makes a client
 with no read timeout.
 
@@ -187,7 +196,9 @@ and an LLM would only add risk.
 - any other text, which goes into the function's single required string field. If the function needs several fields,
   the task must be a JSON object, or the task fails with `the task for <tool> must be a JSON object with the fields: ...`.
 
-**Output.** The function's return value: a string as is, anything else as JSON text. The same value is the artifact.
+**Output.** The function's return value: a string as is, anything else as JSON text. The same value is the artifact's text.
+A function that has a file to hand over calls `results.attach(name, data)` and returns what `attach` returned (name, type,
+size) or its own summary; the files of a call that fails are dropped (`handlers/files.py`).
 
 **To add one**, two files:
 
@@ -251,6 +262,11 @@ fails (`<role> used all 6 steps without finishing`).
 
 **Tools the model sees:**
 - every tool named in the skill's `tools:` line (comma-separated names registered with `@tool`);
+- every tool of a saved MCP server the skill names (`mcp.<server>: tool, tool`; `llm` and `loop` skills), as
+  `<server>__<tool>`: the agent calls the server itself (README "MCP servers"). A tool marked `write` pauses the task
+  (`INPUT_REQUIRED`, as `ask_user` does) until the human approves that call; it does not count toward the two questions;
+- `attach_file(name, content)`: a text file for the human, added to the result (every LLM agent has it; `can_attach = False`
+  takes it away, and a skillset can refuse it);
 - `ask_user(question)`: only if the class has `can_ask = True` (the default) and it has asked fewer than 2 times.
   This pauses the task with `INPUT_REQUIRED` and resumes with the human's answer as the tool result.
 
@@ -276,7 +292,16 @@ asks_user: only if it is unclear which note is meant.
 You are an archivist. Use the notes tools to answer. Do not invent notes.
 ```
 
-**Customising.** Subclass `LLMAgent` to change `max_steps` or `can_ask`, to offer more tools (`extra_tools(job)` returns
+**The size of the result.** An optional `max_result_tokens` (1 to 16,000; model kinds except `repeat`; a skillset may set it lower or higher) replaces the default
+"be concise (under 120 words)" in the prompt with an instruction to compress the result to that size. An answer estimated over
+it (4 characters a token) is asked for once more, if a step is left; a still longer one is returned whole and logged. A loop
+agent's prompt always tells it to compress its sub-agents' results into its answer.
+
+**A whole answer or none.** One model turn is at most `llm.ANSWER_TOKENS` (16,000) output tokens; a turn that stops for
+`max_tokens` or a full context window fails the task. With `returns: json` in the skill, an answer that is not JSON is asked
+for once more, then the task fails.
+
+**Customising.** Subclass `LLMAgent` to change `max_steps`, `can_ask` or `can_attach`, to offer more tools (`extra_tools(job)` returns
 tool specs) and to run them (`run_call(job, up, call)` returns a `Result`, or a `Pause` to wait for the human). See
 `bootagents/context.py` (`can_ask = False`).
 
@@ -309,7 +334,9 @@ An LLM agent that can also delegate. It has everything in 4.2 (but `max_steps = 
   {"words": 12, ...}
   ```
 
-  The model may then spawn again or answer. A repeated role in one call becomes `role_2`, `role_3`.
+  Every block is the sub-agent's whole text (never cut); a line under it names the files that came with it. The model may
+  then spawn again or answer. A repeated role in one call becomes `role_2`, `role_3`, and one that was used in an earlier round
+  is headed `role#2`. In its answer, `{{result:<block name>}}` is replaced by that block's text, unchanged.
 - The tool is offered only while `depth < MAX_DEPTH` and the budget has room. If a round cannot start, the model gets an
   error result.
 - If any sub-agent fails, the parent fails too (`<role> failed: ...`).
@@ -391,7 +418,7 @@ checker never says done, so `refine` fails after its rounds; `json_check` passes
 ### 4.5 SQL agent (`kind: sql`): a general SQL interface
 
 An LLM agent (everything in 4.2: the conversation, `ask_user`, `max_steps = 6`, error results the model can recover from) that
-is an interface to **one database**. The skill only names it; the agent offers five typed tools and the model turns the
+is an interface to **one database**. The skill only names it; the agent offers six typed tools and the model turns the
 instruction it was given (words, or a SQL statement) into calls of them. The model never writes SQL.
 
 ```markdown
@@ -419,6 +446,7 @@ the key when one is named.)
 | `sql_describe` | none | `[{"table", "columns": [{"name", "type", "required", "key"}], "rows"}]` |
 | `sql_ensure_table` | `table`, `columns` (`name`, `type` text/integer/number, `required`), optional `key` (column names) | `{"table", "created", "added", "mismatches", "columns"}`: it looks in `sqlite_master` first and creates the table only if missing; for an existing one it adds missing columns and reports a different type or key, never changing or dropping anything. Without a key an `id` row number is added |
 | `sql_select` | `table`, `where` (list of `{column, op, value}`, ANDed; ops `=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `is_null`, `not_null`), `search`, `order_by`, `descending`, `limit` (20, at most 100), `columns` | `{"table", "total", "rows", "truncated"}` |
+| `sql_export` | `table`, `format` (`csv` default, `json`), `where`, `search`, `order_by`, `descending`, `columns` | `{"table", "rows": count, "attached"}`: every matching row as a file on the result (at most 100,000 rows and 10 MB, else an error). Read only |
 | `sql_insert` | `table`, `rows` (at most 100), optional `key`, `on_exists` (`skip` default, `update`, `error`) | `{"inserted", "skipped", "updated", "key", "results"}`; with a key (given, or the table's declared one) each row is looked up before it is added, and a row that exists is skipped, updated (only the given columns) or an error |
 | `sql_update` | `table`, `values`, `where` (required) | `{"changed", "rows"}`; at most 100 rows change per call |
 
@@ -437,8 +465,8 @@ role uses `testdb.db`. Each call opens its own connection, so several agents can
 
 **Limiting it to tables.** An optional `table: a, b` field names the only tables the role may use: `make_tools(db, only=("a", "b"))` wraps every tool so a call on another table is an error, and `sql_describe` shows just those (the role may still create them with `sql_ensure_table`). Without it any table of the database is usable.
 
-**To make one:** a skill file as above. To use another database, subclass `functions.sql.SqlInterface` (five methods: `describe`,
-`ensure_table`, `select`, `insert`, `update`), pass it to `make_tools`, and subclass `SQLAgent` overriding `sql_tools`.
+**To make one:** a skill file as above. To use another database, subclass `functions.sql.SqlInterface` (its methods: `exists`, `label`, `describe`,
+`ensure_table`, `select`, `export`, `insert`, `update`), pass it to `make_tools`, and subclass `SQLAgent` overriding `sql_tools`.
 
 ### 4.5b Roles a skillset defines
 
@@ -517,7 +545,7 @@ scrubbing) and returns the JSON result with a `warning` that it is untrusted dat
 | operations | `operation.<name>: GET /path/{x}[; keep=..][; items=n][; text]` lines (at least one) | `operations:` any of `list, find, read` (default all) |
 | other | `auth` (none, bearer, header, query, basic), `auth_name`, `auth_user`, `max_bytes` | `files` (names or paths with wildcards), `max_bytes`, `store: folder` |
 | task params | those of the operation's template | `list(path?)`, `find(pattern, path?)`, `read(path?, start?, max_chars?)` |
-| result | `{operation, status, data or text, note?, warning}` | `{operation, ...entries/files/text, next_start, warning}` |
+| result | `{operation, status, data or text, note?, warning}`; an answer that is not text is attached and `attached` says name, type and size | `{operation, ...entries/files/text, next_start, warning}`; a file that is not text is attached the same way |
 
 A role of a skillset sets the same things; `operations` there is an object `{name: line}` (only over a role that has a general
 `GET /{path+}?*` operation) or a list of names to keep. A standard connector with no address is not offered to a planner and not
@@ -609,7 +637,8 @@ Rules for `work()`:
   because the process holds no other per-task state.
 - It must not block the event loop (an agent that blocks cannot answer `/status` and the monitor shows it as down). Run
   blocking work in a thread (`asyncio.to_thread`).
-- Return one `Done` or `Pause`. To fail, raise.
+- Return one `Done` or `Pause`. To fail, raise. Files that go with the result are in `job.attachments` (`results.attach`
+  inside a tool puts them there; `results.add(job.attachments, [results.make(name, data)])` elsewhere); `finish` sends them.
 - Every tool call a model makes must be answered with a tool result, or the next model call is rejected.
 - An agent type that calls a model or runs a tool records it with `functions.trace.write` (a no-op unless `BOOTAGENTS_TRACE`
   names a folder), as `LLMAgent` and `PlainAgent` do.

@@ -1,9 +1,9 @@
 """Type 3, LoopAgent: an LLM loop that can start sub-agents."""
-import asyncio
+import asyncio, re
 from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 import skills
-from functions import agents, llm, properties, vault
+from functions import agents, llm, properties, results, vault
 from functions.core.agent import Job, Pause, Result, wait_for_card
 from functions.core.llm_agent import LLMAgent
 from functions.core.runnable import Runnable, child_port, resolve_runnable
@@ -11,14 +11,7 @@ from functions.serve import connect, consume
 from functions.task import MAX_CHILDREN, MAX_DEPTH, round_cost, share_budget, with_parent, with_service, with_skillset
 
 
-MAX_CHILD_RESULT = 4000          # characters of one sub-agent's result that go back into the model's conversation
-
-
-def clip_result(text: str) -> str:
-    """A sub-agent's result as the model sees it: whole up to MAX_CHILD_RESULT characters, then cut with a note (the model is
-    paying for this text on every later step, and it only has to merge the answers)."""
-    if len(text) <= MAX_CHILD_RESULT: return text
-    return f"{text[:MAX_CHILD_RESULT]}\n[... cut: {len(text) - MAX_CHILD_RESULT:,} more characters of this result were left out to save tokens]"
+MARKER = re.compile(r"\{\{result:([\w#]+)\}\}")          # in a loop agent's answer: put that sub-agent's whole result here
 
 
 class LoopAgent(LLMAgent):
@@ -73,14 +66,28 @@ class LoopAgent(LLMAgent):
             if self.refusal(job, subtasks):
                 return Result("cannot start sub-agents: " + self.refusal(job, subtasks), error=True)
             await self.start_round(job, up, call.id, subtasks)
-        results = await self.collect(job, up)
-        if isinstance(results, Pause): return results
-        report = "\n\n".join(f"## {role}\n{clip_result(text)}" for role, text in results.items())
-        return Result(vault.scrub(report))                               # what goes back to the model never has a credential
+        answers = await self.collect(job, up)
+        if isinstance(answers, Pause): return answers
+        results.add(job.attachments, job.round_attachments)              # they go with this agent's result
+        blocks = []
+        for role, text in answers.items():                               # whole: a sub-agent's result is never cut
+            name, n = role, 1
+            while name in job.child_texts:                               # the same role in an earlier round
+                n += 1
+                name = f"{role}#{n}"
+            job.child_texts[name] = text
+            files = job.child_files.get(role)
+            blocks.append(f"## {name}\n{text}" + (f"\n[attached to your result: {results.describe(files)}]" if files else ""))
+        return Result(vault.scrub("\n\n".join(blocks)))                  # what goes back to the model never has a credential
+
+    def final_text(self, job: Job, text: str) -> str:
+        """`{{result:name}}` in the answer becomes that sub-agent's whole result, so the model need not retype it."""
+        return MARKER.sub(lambda m: job.child_texts.get(m.group(1), m.group(0)), text)
 
     async def collect(self, job: Job, up) -> "dict[str, str] | Pause":
         """Wait for the round's sub-agents, forwarding their logs and relaying their questions upward (a Pause; call again
-        after the answer). Returns every result by role and ends the round. A failed sub-agent fails this agent."""
+        after the answer). Returns every result by role and ends the round (their attachments are then in
+        job.round_attachments). A failed sub-agent fails this agent."""
         while len(job.results) < len(job.subtasks):
             if job.asking is None and job.waiting:                       # relay the next sub-agent question upward
                 role, q = job.waiting.pop(0)
@@ -90,9 +97,10 @@ class LoopAgent(LLMAgent):
             elif kind == "ask": job.waiting.append((role, text))
             elif kind == "fail": raise RuntimeError(f"{role} failed: {text}")
             else: job.results[role] = text
-        results = dict(job.results)
+        answers = dict(job.results)
+        job.round_attachments = [a for role in answers for a in job.child_files.get(role, ())]
         self.end_round(job)
-        return results
+        return answers
 
     async def start_round(self, job: Job, up, call_id: str, subtasks: list[dict], leaf: bool = False):
         """Start the round's sub-agents. A `leaf` round starts children that may not start any of their own: each costs
@@ -108,6 +116,7 @@ class LoopAgent(LLMAgent):
             cost = round_cost(budgets, self.depth + 1)
         job.left -= cost
         job.spawn_id, job.subtasks, job.results = call_id, subtasks[:n], {}
+        job.child_files, job.round_attachments = {}, []
         await self.say(up, f"spawning {n} sub-agent(s): " + ", ".join(s["role"] for s in job.subtasks))
         for s, child_budget in zip(job.subtasks, budgets):               # no port is picked here: each child takes one from the OS
             needs = skills.stored_credentials(skills.get(s["role"]))     # names only; the values go down the child's stdin
@@ -163,6 +172,7 @@ class LoopAgent(LLMAgent):
                     continue
                 if r["state"] != TaskState.TASK_STATE_COMPLETED:
                     await job.events.put(("fail", role, r["text"] or f"ended in state {r['state']}")); break
+                job.child_files[role] = r.get("attachments") or []
                 await job.events.put(("done", role, "\n".join(r["artifacts"]) or r["text"])); break
             await client.close()
         except Exception as e:

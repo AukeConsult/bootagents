@@ -42,6 +42,7 @@ The ideas the system is built on:
 | **The model proposes, the code decides** | A model can only pick roles from the catalog and tools that are registered, with inputs checked against a schema. It never runs code or writes SQL. |
 | **A model only where judgement is needed** | Counting words, reading a database row over an API or checking JSON is done by plain code: cheaper, faster, the same answer every time. |
 | **Bounded autonomy** | At most 4 sub-agents per agent, 2 levels below the lead, 12 sub-agents per request, and a cap on the model turns of each. |
+| **Text for agents, files for people** | What an agent must work on is in the answer's text. A file meant for you is attached and passed up untouched; no model reads it. |
 | **Human in the loop** | Any agent that is missing essential information asks. The question travels up to you and your answer travels back down. |
 | **Least privilege** | A *skillset* narrows which roles and tools a session may use. Secrets are never sent to a model. Text from the web or an API is treated as untrusted data. |
 | **Observable** | Logs flow up the tree, every answer carries its token count, sessions are saved, and an eval rig measures how well each role does its job. |
@@ -102,9 +103,34 @@ sequenceDiagram
     R->>Lead: result
     C->>Lead: result
     Lead->>Lead: combine the reports
-    Lead->>Page: one answer + tokens used
+    Lead->>Page: one answer (+ any files) + tokens used
     Page->>You: result
 ```
+
+### What comes back
+
+Every agent returns **a text**, and it may add **files**. The two travel differently:
+
+```mermaid
+flowchart LR
+    writer["sub-agent<br/>writes a summary"] -->|"text"| lead["<b>lead</b><br/>reads the texts,<br/>writes one answer"]
+    data["sub-agent<br/>exports the orders"] -->|"text: how many rows"| lead
+    data -.->|"file: orders.csv"| lead
+    lead -->|"text"| you(["You"])
+    lead -.->|"file: orders.csv, unchanged"| you
+```
+
+| | Text (solid arrows) | Attachments (dotted arrows) |
+|---|---|---|
+| **For** | the next agent to work on, and you | you only |
+| **A model sees** | all of it: a result text is not cut | only the name, type and size, never the content |
+| **On the way up** | each parent reads it and writes its own answer | passed on unchanged, added to the parent's result |
+| **Type** | `text/plain`, or `application/json` | any file: CSV, Markdown, PDF, image, zip, ... |
+| **You get it** | on the page and on stdout | as download links on the page, or with `bootagents-send -o <folder>` |
+
+So a large table or a PDF reaches you whole without filling any model's context. A role can also promise JSON
+(`returns: json`), which is then checked. Limits, safety and the few exceptions are in
+[What an agent returns](#what-an-agent-returns).
 
 ### The life of an agent
 
@@ -218,7 +244,24 @@ bootagents-server
 Open http://127.0.0.1:9000, write a task and press **Send**. The agent tree, the live log, the questions and the result
 are all on the page. Ctrl+C stops everything.
 
-### 4. Use a real model
+### 4. Get a file back
+
+With the server still running, start a `writer` agent in a second terminal (activate `.venv` there too):
+
+```powershell
+bootagents-worker writer 9450
+```
+
+In a third terminal, send it a task that attaches a file, and save the file in the folder `out`:
+
+```powershell
+'[use: attach_file {"name": "cities.csv", "content": "city\nOslo\nBergen"}]' | bootagents-send 9450 -o out
+```
+
+The text of the result is printed, and `out\cities.csv` holds the file. The `[use: ...]` marker makes the offline stand-in
+call a tool; with a real model you just ask, for example "list five Norwegian cities as a CSV file".
+
+### 5. Use a real model
 
 ```powershell
 Copy-Item .env.example .env
@@ -288,7 +331,8 @@ Each agent (`functions.core.agent.Agent`) works the same way, whether it is the 
 3. **Spawn.** A loop agent whose task has independent parts starts sub-agents (new processes, roles chosen from the
    skill catalog; for each role it starts the runnable that role's skill names), forwards their log lines and questions
    upward, and waits for all their results.
-4. **Finish.** It sends one result back to its caller, then stops the sub-agents it started.
+4. **Finish.** It sends one result back to its caller (a text, and possibly files: see "What an agent returns"), then stops
+   the sub-agents it started.
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
 `    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question travels up through
@@ -300,6 +344,80 @@ for the whole request (each agent hands a share of its budget only to children t
 or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose parent stops
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
+
+## What an agent returns
+
+A result is **always a text**, with its media type (`text/plain` or `application/json`), and **possibly attachments**: files
+and other binary objects that nobody works on any further. The rule is simple:
+
+- What another agent has to work on goes in the **text**.
+- What only the human needs is an **attachment**. A model never sees an attachment's content, only its name, type and size.
+
+Each agent adds its sub-agents' attachments to its own result, so they arrive with the result of the task (a repeat agent
+keeps only those of the attempt it returns; a failed task returns none).
+
+| who | how it attaches |
+|---|---|
+| LLM, loop, SQL and web agents | the tool `attach_file` (text files: CSV, Markdown, JSON, HTML, a script, ...). A skillset can refuse it (`deny_tools`) |
+| SQL agents | `sql_export`: every matching row as CSV or JSON |
+| `api_reader` | an answer that is not text (a PDF, an image, a zip) |
+| `file_reader` | a file that is not text (the role's `files` must name it, for example `*.pdf`) |
+| your handlers and tools | `results.attach(name, data)` (`functions.results`; `handlers/files.py` is the example) |
+
+**Where they go.** On the wire each is a `raw` part of the A2A result artifact (the library does the base64 for transport;
+the code handles plain bytes). The page saves them as ordinary files in the session's folder, `works/sessions/<name>.files/`,
+and the result step lists each one's name, type, size and SHA-256 (no content in the session's JSON). Under the result they
+are download links. `bootagents-send -o <folder>` saves them without overwriting anything.
+
+**Limits.** 10 MB for one attachment, 20 attachments and 25 MB for a task (`functions/results.py`); a connector also stops at
+its role's `max_bytes` (2 MB). Going over is an error, never a shortened file. An agent keeps the files of its last 3 such
+tasks in memory.
+
+**Safety.** The page only ever offers an attachment as a download (it is never shown on the page's own address). A credential
+the agent holds is removed from a text file, and a binary file that contains one is refused; one packed inside a zip, PDF or
+office file cannot be seen. An exported CSV holds the database's values as they are: a spreadsheet program may read a value
+that starts with `=` as a formula, so treat data that came from outside accordingly.
+
+**No result text is cut.** A sub-agent's whole text goes to its caller, however long. A loop agent can put it into its own
+answer unchanged by writing `{{result:researcher}}` (the name of the block), which also saves it from retyping it. A model
+answer is at most 16,000 tokens; one that hits the limit **fails the task** and says so, instead of being passed on half done.
+(Two things are still shortened, and marked where they are: an API's answer (a text over 20,000 characters, or a list longer
+than the operation's `items`), and the earlier results that go along with a new task of a session.)
+
+**Compressed, not cut: `max_result_tokens`.** A loop agent is told that its sub-agents' results are its input, not its
+answer: it merges them into what the task asks for. A role that calls a model can also say how long its result may be, in
+tokens (about 4 characters each):
+
+```
+max_result_tokens: 800
+```
+
+Set it in the skill file, on a role of a skillset, or in a skillset's `values` for every role. A skillset may set it lower
+**or higher** than the role's own (it is a size, not a permission): a skillset role beats the skillset's `values`, which beat
+the skill file. The built-in sub-agent roles that call a model have one:
+
+| roles | tokens |
+|---|---|
+| `done_check` | 300 |
+| `critic`, `summarizer` | 400 |
+| `analyst`, `archivist` | 500 |
+| `fact_checker` | 600 |
+| `researcher` | 800 |
+| `web_researcher`, `site_searcher` | 1,000 |
+| `web_reader`, `generalist` | 1,500 |
+| `sql` | 2,000 |
+| `writer`, `coder` | 4,000 (their result is the deliverable) |
+
+The lead has none. The model is told to compress its answer to that size, however much it was given. If the
+answer is still longer it is asked once more, and if it is longer even then it is **passed on whole**, with a log line that
+says so. Without the property (the lead, a role of your own), an agent that answers directly is asked to be concise (under
+120 words). A limit on the
+sub-agent roles keeps what goes into their caller's model small; a limit on the caller keeps what it sends on small.
+
+**A role that returns JSON.** `returns: json` in a skill file makes the result checked: it must be valid JSON (a ``` fence
+around it is removed). A model that answers otherwise is asked once more; after that the task fails.
+
+An attachment of an earlier task cannot yet be used as input to a new one.
 
 ## The eight agent types
 
@@ -367,13 +485,14 @@ A sql skill can also name `table: contacts, orders` (optional): the role then wo
 A skill can name `connection` instead of `database`: the NAME of a credential holding `sqlite:///<file>` (see [Minimum
 requirements per agent type](#minimum-requirements-per-agent-type)). A role of your own with another `database` is a second interface.
 
-**The model never writes SQL.** It turns the instruction into calls of five typed tools and the code builds the SQL:
+**The model never writes SQL.** It turns the instruction into calls of six typed tools and the code builds the SQL:
 
 | tool | does |
 |---|---|
 | `sql_describe` | the tables with their columns, keys and row counts |
 | `sql_ensure_table` | checks first whether the table exists and creates it only when it is missing; an existing table is kept as it is (missing columns are added, a column of another type is reported, nothing is dropped) |
 | `sql_select` | reads rows: conditions (`=`, `!=`, `<`, `<=`, `>`, `>=`, `contains`, `is_null`, `not_null`, all must hold), a text `search`, `order_by`, `limit` (default 20, at most 100) |
+| `sql_export` | attaches **every** matching row to the result as a CSV or JSON file (at most 100,000 rows and 10 MB, else an error): conditions, `search`, `order_by`, `columns`. The model gets the count, not the rows |
 | `sql_insert` | adds up to 100 rows. When the instruction names a **key** (columns that identify a row), each row is looked up first and one that already exists is not added twice: `on_exists` is `skip` (default), `update` or `error` |
 | `sql_update` | changes columns of the rows a required `where` selects (at most 100 rows) |
 
@@ -450,8 +569,9 @@ Four things keep that down (`TODO.md` section 4 has the next one, a cheaper mode
   cache has stored makes everything after it be written again, so shrinking at every step defeated the cache (the first live run showed
   it: almost nothing read from the cache). Until then the cache pays a tenth for the old results. The answers of sub-agents, the human's
   answers and errors are never shrunk.
-- **Sub-agent results are capped.** What a sub-agent returns to the lead goes into the lead's conversation up to 4,000 characters each,
-  then a note says how much was left out (`loop_agent.MAX_CHILD_RESULT`). The sub-agent's own result is not changed anywhere else.
+- **Results go up whole.** What a sub-agent returns is never shortened, so a long one costs input tokens on every later step of
+  the caller. A loop agent saves the output tokens by writing `{{result:name}}` instead of retyping it, and data that only the
+  human needs can be an attachment, which no model reads (see "What an agent returns").
 
 ### Reading web pages and searching the web
 
@@ -546,6 +666,8 @@ usual way is a role of a skillset, one per API or folder ("Add an API", "Add a f
   query parameter, and `?*` lets the caller add query parameters. Every value is encoded and none can climb out of the address.
 - `auth` is `none`, `bearer`, `header` (with `auth_name`), `query` (with `auth_name`) or `basic` (with `auth_user`). The key
   is sent to the endpoint's host only, over https, and is scrubbed from answers and errors in every form it was sent in.
+- An answer that is not text (a PDF, an image, a zip) is attached to the result, whole or not at all, and the text says its
+  name, type and size. One that holds the key is refused.
 - One request, `GET` only, redirects not followed, public addresses only (the same fetcher as the web agents, so an API on
   this machine or an internal network cannot be reached), and the size limit `max_bytes`.
 - The standard role `api_reader` has the general operation `get` (any path under `@api_url`), so a role based on it may name its
@@ -567,7 +689,9 @@ usual way is a role of a skillset, one per API or folder ("Add an API", "Add a f
   (`reports/**/*.csv`). Left out, it is the usual text files. A role based on another role never reads more than that one.
 - `read` without a `path` returns the text of all those files (at most 20, and as much text as fits; the rest are listed in
   `not_read`), so a role set to one file needs no more than `{"operation": "read"}`.
-- Text files only, at most `max_bytes` each, given in pieces (`next_start`). PDF and office files are not read yet.
+- A file is at most `max_bytes`. Text is given in pieces (`next_start`). A file that is not text (a PDF, an office file, an
+  image) is not read but **attached to the result**, whole; the role's `files` must name it (`*.pdf`), since the default list
+  is text files only.
 - A share is opened with the rights of the account the agents run as: there is no user name or key for a folder.
 
 ### Writing a plain agent or a tool
@@ -587,6 +711,9 @@ def note_add(text):
   task text is passed to the function: a JSON object is used as its arguments, otherwise the text goes into its single
   required string field. A function with several required fields needs a JSON task, such as `{"id": 3, "text": "..."}`.
 - **As an LLM tool:** list its name in an LLM skill, for example `tools: note_add, note_search`.
+
+A function that has a file to hand over calls `results.attach("report.csv", data)` (`from functions import results`) and
+returns what it has to say about it; see "What an agent returns" and `handlers/files.py`.
 
 Inputs are checked against the schema before the function runs, calls time out after 30 seconds, and only registered
 functions can be run, so a model can name a tool but never arbitrary code. The examples in `src/handlers/` are
@@ -870,7 +997,9 @@ goes on in the session that was written last, with its skillset, and the **Sessi
 Change the name in the box above the cards (the saved file is renamed; a name that is already saved is refused), and
 **new session** starts an empty one while the saved one stays in `works/sessions` (a task still running when you press it
 finishes into the old session). Names are letters, digits, spaces, `.`, `-` and `_`, up to 80 characters. **.md** and
-**.json** download the session (the Markdown quotes every entry, so an agent's text cannot break its structure).
+**.json** download the session (the Markdown quotes every entry, so an agent's text cannot break its structure). Files
+that came with results are beside it, in the folder `<name>.files` (renamed with the session); the downloads of the session
+list them but do not contain them.
 The page shows where the file is saved.
 
 The run state (the answer box, the agent tree) lives in memory in the monitor process and is gone when the server stops,
@@ -879,6 +1008,41 @@ and only the last 20 runs are kept; the saved session is what stays.
 The page can make agents do work, so it only serves itself: requests must be addressed to `127.0.0.1:9000` or
 `localhost:9000`, a request from another web site's page is refused, and a task can only be sent to a running
 top-level agent, never to a sub-agent or an arbitrary port.
+
+### MCP servers
+
+**System > MCP** (`/mcp`) asks an MCP server what it offers: its name, instructions and tools with their arguments. It calls no
+tool. **Save server** keeps the definition in `works/mcp/<name>.json`: the address, the key's `@name`, the mode (`client`, or
+`api` with read tools only) and the tool texts as you saw them, each marked by you as `read`, `write` or not offered. Opening a
+saved server and reading it again shows which tools are new, changed (their mark is cleared) or gone. A server that takes
+no key is saved without one.
+A server on the
+internet needs an `https` address. Because the agent makes the call itself, a server on this computer or your network works
+too, also over plain `http` (there a key travels unencrypted). Link-local addresses are refused. `api` mode, where the Claude
+API makes the call, needs a public address. A key goes in `.env` under a name ending in `_mcp_key` (such as `github_mcp_key=...`) and is written on the page as
+`@github_mcp_key`; it is sent to that host only, as `Authorization: Bearer` or in the header you name. Current (2026-07-28)
+and older Streamable HTTP servers are read; OAuth and the older HTTP+SSE transport are not supported.
+
+**Letting a role use a server.** An `llm` or `loop` skill names the server and the tools, one line per server:
+
+```
+mcp.github: search_issues, get_issue
+```
+
+or tick them under **MCP tools** on the Skills page. The model then has the tools `github__search_issues` and
+`github__get_issue`, with the descriptions as you saved them, and its agent makes the call itself (no sub-agent). Only tools
+marked `read` or `write` can be named (see below for `write`). A role that names a server with a key needs that key and
+refuses its tasks without it. A skillset can refuse the tools by name, or give a role of its own fewer of them with `tools`, but cannot point the key at
+another value. What a server returns is marked as outside data; files are attached, links are not fetched. `api` mode is not
+built yet. Some public servers refuse a call that carries a key: save those without one.
+
+**Tools that change data** (marked `write`). Before each call the agent stops and asks you, showing the server, the tool and
+every argument as it will be sent (characters you cannot see are written as codes). The question comes up wherever you sent
+the task: on the monitor's task card, or in the console. Only `yes` (or `y`) makes the call; any other answer stops it and is
+given to the model, so you can say what to change and it will ask again. One approval covers one call. A call whose arguments
+are too long to show whole (over 8,000 characters) is refused. If a call fails after you approved it, the change may or may
+not have been made. As with every question, the answer is only as trustworthy as your computer: the agents listen on
+`127.0.0.1` without a password.
 
 ### From the console
 
@@ -918,6 +1082,7 @@ bootagents-send 9400 "hello from the console"      # terminal 2
 bootagents-worker note_keeper 9450                 # any role, on a port you choose (terminal 1)
 bootagents-send 9450 "call the dentist"            # terminal 2
 bootagents-send 9450 -q "buy milk"                 # -q hides the agent's log lines
+bootagents-send lead -o out "the cities as a CSV file"   # -o saves the attached files in a folder
 "some text" | bootagents-send 9400                 # the task can come from stdin
 bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
 ```
@@ -1230,8 +1395,9 @@ src/functions/      shared libraries (imported by the runnables, never started d
     connectors.py   What the connectors share: the form of a task, the untrusted-data warning
     api.py          An API's operations, the address built from them, authentication and the call
     stores.py       FileStore and FolderStore: list, find and read, never outside the folder
+    results.py      What an agent returns: the text's media type, attachments, their limits, the wire form
     web.py          The locked-down fetcher (public addresses only, site list, robots.txt), the page parser and the web tools
-    sql.py          The general SQL interface (`SqlInterface`, `SQLite`) and the five typed tools built over it
+    sql.py          The general SQL interface (`SqlInterface`, `SQLite`) and the six typed tools built over it
     ports.py        Ports without a port authority: bind, announce, pid check (see "Ports")
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits

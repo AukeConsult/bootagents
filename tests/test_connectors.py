@@ -181,10 +181,7 @@ def test_an_address_that_resolves_to_this_machine_is_refused(monkeypatch):
     assert not net.sent
 
 
-def test_something_that_is_not_text_or_is_too_large_is_refused(monkeypatch):
-    install(monkeypatch, {BASE + "/x": page("x", kind="application/octet-stream")})
-    with pytest.raises(ConnectorError, match="not text"):
-        api.call(BASE, operation("GET /x"), {})
+def test_something_that_is_too_large_is_refused(monkeypatch):     # (one that is not text is attached: test_results)
     install(monkeypatch, {BASE + "/x": answer({"long": "y" * 500})})
     with pytest.raises(ConnectorError, match="larger than 100"):
         api.call(BASE, operation("GET /x"), {}, max_bytes=100)
@@ -293,13 +290,10 @@ def test_a_skillset_role_may_name_a_file_and_never_reads_more_than_its_standard_
     assert named.files == ("notes.md",)
 
 
-def test_a_file_that_is_too_large_or_not_text_is_not_read(share):
+def test_a_file_that_is_too_large_is_not_read(share):
     (share / "big.txt").write_text("x" * 200, encoding="utf-8")
-    (share / "binary.txt").write_bytes(b"a\x00b")
     with pytest.raises(ConnectorError, match="over this role's limit"):
         stores.FolderStore(str(share), max_bytes=100).read("big.txt")
-    with pytest.raises(ConnectorError, match="not text"):
-        stores.FolderStore(str(share)).read("binary.txt")
 
 
 def test_the_programs_own_folders_are_never_a_store(tmp_path, dotenv):

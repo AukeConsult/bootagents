@@ -1,8 +1,8 @@
 """Type 5, SQLAgent: an LLM agent that is a general SQL interface: it reads, inserts and updates rows of its database from
 instructions in words.
 
-The skill (`kind: sql`, `database: <file>` or `connection: <credential>`) only names the database. The agent offers the model five
-typed tools over it (`sql_describe`, `sql_ensure_table`, `sql_select`, `sql_insert`, `sql_update`; see functions.sql) next to any
+The skill (`kind: sql`, `database: <file>` or `connection: <credential>`) only names the database. The agent offers the model six
+typed tools over it (`sql_describe`, `sql_ensure_table`, `sql_select`, `sql_export`, `sql_insert`, `sql_update`; see functions.sql) next to any
 `tools:` the skill lists. The model turns the instruction, or a SQL statement it was given, into calls of those tools; it never
 writes SQL itself: names are checked, values are bound parameters, a table is only created when it is missing, and a row is only
 inserted again when the instruction names no key. A skillset that denies `sql_insert` and `sql_update` makes the role read only.

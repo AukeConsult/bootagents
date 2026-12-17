@@ -27,6 +27,7 @@ class Run:
     state: str = "running"                   # running | asking | completed | failed
     logs: list = field(default_factory=list)
     question: str | None = None               # what the agent asked, while state is "asking"
+    asked: int = 0                            # which question that is, so that an answer meant for an earlier one is refused
     result: str = ""                          # the result (completed) or the reason (failed)
     tokens: dict | None = None                # what the task cost, sub-agents included (functions.tokens), once it ends
     started: float = field(default_factory=time.time)
@@ -44,7 +45,7 @@ class Run:
 
     def snapshot(self) -> dict:
         return dict(id=self.id, role=self.role, text=self.text, state=self.state,
-                    logs=self.logs[-MAX_LOG_LINES:], question=self.question, result=self.result, tokens=self.tokens,
+                    logs=self.logs[-MAX_LOG_LINES:], question=self.question, asked=self.asked, result=self.result, tokens=self.tokens,
                     secs=round((self.ended or time.time()) - self.started, 1))
 
 
@@ -101,12 +102,15 @@ class Runs:
         """Every run as a plain dict, newest first."""
         return [r.snapshot() for r in reversed(self.runs.values())]
 
-    def answer(self, run_id: str, text: str) -> None:
-        """Give the agent the human's reply. Raises LookupError for an unknown run, ValueError if it is not asking."""
+    def answer(self, run_id: str, text: str, asked: int | None = None) -> None:
+        """Give the agent the human's reply. Raises LookupError for an unknown run, ValueError if it is not asking, or if
+        `asked` names an earlier question (a second click must not approve something that was not on the screen)."""
         run = self.runs.get(run_id)
         if run is None: raise LookupError(run_id)
         if run.state != "asking" or run.reply is None or run.reply.done():
             raise ValueError("this run is not waiting for an answer")
+        if asked is not None and asked != run.asked:
+            raise ValueError("that answer was for an earlier question")
         run.reply.set_result(text)
 
     def drop_old(self) -> None:
@@ -123,6 +127,7 @@ class Runs:
 
         async def ask(question):
             run.question, run.state = question, "asking"
+            run.asked += 1
             run.reply = asyncio.get_running_loop().create_future()
             self.session.log(run.id, question, "question")
             self.milestone(run, "question", f"the agent asked the human: {question}")
@@ -133,12 +138,15 @@ class Runs:
                 return answer
             finally: run.reply, run.question, run.state = None, None, "running"
 
+        media_type, attachments = None, []
         try:
             r = await send_task(run.url, run.text, on_status=on_status, ask=ask, brief=run.brief,
                                 service=self.session.settings.get("service_id") or None,   # the session's service id goes with every message
                                 skillset=self.session.rules())                             # and the rules of its skillset with every task
             run.agent_task_id = r.get("task_id")
             run.tokens = r.get("tokens")
+            if r["state"] == TaskState.TASK_STATE_COMPLETED:          # (a failed task returns no attachments)
+                media_type, attachments = r.get("media_type"), r.get("attachments") or []
             if r["state"] == TaskState.TASK_STATE_COMPLETED:
                 run.state, run.result = "completed", "\n".join(r["artifacts"]) or r["text"]
             else:
@@ -148,6 +156,6 @@ class Runs:
         finally:
             run.ended = time.time()
             self.session.finish(run.id, run.result, ok=run.state == "completed", secs=round(run.ended - run.started, 1),
-                                 agent_task_id=run.agent_task_id, tokens=run.tokens)
+                                 agent_task_id=run.agent_task_id, tokens=run.tokens, media_type=media_type, attachments=attachments)
             self.milestone(run, "result", f"the run completed with this result: {run.result}" if run.state == "completed"
                            else f"the run failed: {run.result}")

@@ -34,7 +34,11 @@ with one result. See README.md for the full description.
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
   agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
-  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) Setup at `/setup` (the credentials and parameters the roles declare, see the Parameters and the setup bullet) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
+  vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) Setup at `/setup` (the credentials and parameters the roles declare, see the Parameters and the setup bullet) MCP at `/mcp` (`mcp.js`, `/api/mcp/...`: an MCP server's description and tools, read by `functions.mcp_client`, saved as pinned definitions in
+  `works/mcp/` by `functions.mcp_definitions` (tool `access` is the human's mark; a definition never holds a key); no tool is
+  called; a public server needs https, one on this computer or network may be http (the agent makes the call; the user's decision), link-local
+  and reserved addresses are refused, `api` mode needs a public address, the key only as `@..._mcp_key`: keep it so; how roles use a saved
+  server is the MCP tools bullet below) and Interfaces at `/interfaces` (how agents talk to each other: prose in the HTML, with the limits and metadata keys filled in from the code by `GET /api/interfaces` through `data-fill` attributes; a test checks every one resolves). They share the top menu `menu.js` mounts (four sections, Work / Skillsets / Roles / System, each with its pages as a row of tabs under the menu; `SECTIONS` lists every page once) into `<nav id="menu">`, which also shows the service id (`GET /api/settings`)
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
@@ -53,8 +57,8 @@ with one result. See README.md for the full description.
   tool result), and `core.repeat_agent.RepeatAgent(LoopAgent)` (no LLM of its own: rounds of the skill's `worker` role then its
   `check` role as leaf sub-agents, via `LoopAgent.start_round(leaf=True)`/`collect`, until the checker's verdict is done, else
   a failure after `max_rounds`; its round state lives in `Job.round/phase/last/feedback`). `core.sql_agent.SQLAgent(LLMAgent)` is a general SQL interface (`kind: sql`, `database: <file in works/>` or `connection`; the skill only names
-  the database): it offers the five tools of `functions.sql.make_tools(SQLite(path))` (`sql_describe`, `sql_ensure_table` (checks first, creates only a
-  missing table), `sql_select`, `sql_insert` (looks a row up by its key first; `on_exists` skip/update/error), `sql_update`), and the model turns the
+  the database): it offers the six tools of `functions.sql.make_tools(SQLite(path))` (`sql_describe`, `sql_ensure_table` (checks first, creates only a
+  missing table), `sql_select`, `sql_export` (every matching row as an attachment), `sql_insert` (looks a row up by its key first; `on_exists` skip/update/error), `sql_update`), and the model turns the
   instruction into calls of them, so an LLM never writes SQL (names checked and quoted, values bound and type-checked, schema-validated by
   `tools.run`, every write one transaction; there is no delete/drop/raw-SQL tool: keep it that way, and keep writes denyable by skillset via
   `sql.WRITE_TOOLS`). An optional skill field `table` (`Skill.table`) limits a role to named tables (`make_tools(db, only=)` guards every tool). The built-in role is `sql` over `works/testdb.db`; `SqlInterface` is the abstract class, `SQLite` the implementation. `core.web_agent.WebAgent(LLMAgent)` (`kind: web`; skill fields `sites`, `search`, `max_requests`) offers
@@ -77,6 +81,22 @@ with one result. See README.md for the full description.
   (`skills.KIND_RUNNABLE`, enforced by the parser), `Worker.kinds` says which kinds a runnable hosts and `Worker.agent_class`
   imports the classes lazily, so the main build never imports `core.web_agent`/`core.sql_agent` (a test checks it). A new type
   is a new `Agent` subclass in its own module there, plus an entry in `Worker.agent_class` and `skills.KINDS`.
+- **What an agent returns** (`functions.results`; README "What an agent returns"): always a text with its media type, plus
+  `job.attachments` (files that only the human needs; a model never sees their content, only name, type and size). The text is
+  what another agent works on. `Agent.finish` sends one artifact: a text part and a `raw` part per file (`results.parts`,
+  never `data` parts); `serve.consume` reads them back (`r["attachments"]`, `r["media_type"]`), `LoopAgent` adds its
+  sub-agents' files to its own (`RepeatAgent` keeps the accepted attempt's only), `Session.finish(attachments=)` writes them to
+  `<sessions>/<name>.files/` and the monitor serves them **only as downloads** (nosniff, sandbox CSP): keep it so. A tool or
+  handler attaches with `results.attach` (collected by `tools.run`; dropped when the call fails); LLM agents have `attach_file`
+  (`handlers/files.py`, `can_attach`); API/folder answers that are not text are attached. `results.make` removes a held
+  credential from a text file and refuses a binary one that holds it; the limits refuse, never shorten.
+  **No result text is ever cut** (the user's decision, ahead of saving tokens): sub-agent texts go up whole, `{{result:name}}`
+  inserts one into the answer, a model turn that stops at `llm.ANSWER_TOKENS` fails the task (`Turn.cut`). Don't add a cap
+  that silently or partly drops result text (still shortened and marked, not changed yet: `api.py`'s answers and the
+  earlier results in `context.brief`). A skill's `returns: json` is checked in `Agent.result_text`.
+  **Results are kept small by the model, not by cutting**: `max_result_tokens` (model kinds) puts a compress instruction into
+  `llm.system_prompt`, `LLMAgent.work` asks once more when an answer is over it (`Job.shortened`) and passes a longer one on
+  whole; a loop agent's prompt tells it to compress sub-agent results.
   `work()` returns `Done(text)` or `Pause(text, who)`; a Pause is how a question to the human suspends the task, and
   `deliver_answer` resumes it (the job keeps the whole LLM message history, queue of pending calls, and spawn state).
 - **Connectors** (`functions.core.connector_agent.ConnectorAgent(PlainAgent)`; README "Connectors"): no model; the task is
@@ -140,7 +160,7 @@ with one result. See README.md for the full description.
   downloaded is the same as the stored one, since it holds `@name`s and no secret). Its `values` (shared property values) are
   checked by `skillset.check_values`; only `value_names` travels, each agent reads the values from the file
   (`skillset.task_values`, floor included) and fails the task if one it names is gone; an old file with `secrets` or `params`
-  is refused. A shared value never widens a role. Routes:
+  is refused. A shared value never widens a role (`max_result_tokens` is a size, not a permission: a skillset may raise it). Routes:
   `/api/skillsets/{name}/json|md` (`?download=1`), `/api/skillset-export`, `/api/skillset-preview`, `/api/skillset-import` (none saves; all behind
   `local_only`). `functions.skillset_draft` drafts one from a description with the role `skillset_designer` (spawnable no; offline stand-in
   when there is no model): the model only gets the catalog text and answers by calling `propose_skillset`, whose answer is cleaned
@@ -257,6 +277,23 @@ with one result. See README.md for the full description.
   `EVALUATION.md` holds the pattern, the per-role coverage table and the roadmap; keep the table up to date. Do not start a
   live eval unless asked (it costs tokens). Skills: `add-eval-cases`, `review-eval-run` in `.claude/skills/`.
 
+- **MCP tools of a role** (`functions.mcp_tools`; README "MCP servers"; the plan and what is left: `MCP_PLAN.md`): an llm or
+  loop skill has `mcp.<server>: tool, tool` lines (`Skill.mcp`; property `mcp`, which sql, web and repeat drop). The agent
+  builds them as ordinary `tools.Tool`s named `<server>__<tool>` from the saved definition (`LLMAgent.remote_tools`) and calls
+  the server in its own process (`mcp_client.call`), never through a sub-agent. Keep: only the pinned texts reach the model;
+  only tools marked `read` or `write`; **a `write` tool runs only after the human said yes to that exact call**
+  (`Tool.approval` -> `LLMAgent.approval`: the question is made by code from the server, tool and whole arguments, an answer
+  counts for the call that was shown, `Job.approving`, and the monitor refuses an answer to an earlier question,
+  `Run.asked`; an agent with `can_ask = False` cannot write; keep all of it); the server's key is a slot of each role
+  that attaches it, always meaning the `.env` name in the definition (`params.target` and `skillset.check_values` refuse to
+  repoint a `..._mcp_key`); results carry `connectors.UNTRUSTED`; a skillset narrows with `tools`/`deny_tools`.
+  Tests: `tests/test_mcp_tools.py`.
+- **MCP servers we make go in `src/mcpservers/`** (the user's rule), every one of them, including bootagents' own (MCP_PLAN.md
+  step 5). It does not exist yet: the first one adds it as a package, with its lines in `pyproject.toml` and `bootagents.spec`.
+  Each has its own startup so it can be run and tested alone (`python -m mcpservers.<name>`, a `Runnable`): no monitor, lead or
+  other agent needed, on 127.0.0.1, with a key. The saved definitions of the servers we call are
+  `functions/mcp_definitions.py`.
+
 Call the contents of `src/bootagents/` "runnables" in docs.
 
 ## Commands
@@ -320,7 +357,7 @@ the one test you need to understand a failure you are looking at. When asked, sa
   and the human's answers, `consume` returns `service_id`. `Runs` sends under `session.settings["service_id"]`, and
   `Session.to_json()` is `{"name", "settings": {"service_id"}, "steps"}` (`settings` is re-read on `new()`). A new message
   type between agents must carry it. `tests/conftest.py` removes the variable so the suite does not depend on it.
-- **Tokens** (`functions.tokens`; README "Tokens" and "Spending fewer tokens": `llm.cached_view` marks the prompt for the API cache, `Tokens.cache_read/cache_write` count it, `functions.history.shrink` turns old long tool results into stubs only when 40,000+ characters would go and then all at once (shrinking every step rewrote the cache every step), `loop_agent.clip_result` caps a sub-agent's result in the lead's conversation, and every live call logs `LLMAgent.token_line`; keep those four when changing the tool loop): `llm.chat` returns `Turn.usage` (the API's counts; offline an estimate marked
+- **Tokens** (`functions.tokens`; README "Tokens" and "Spending fewer tokens": `llm.cached_view` marks the prompt for the API cache, `Tokens.cache_read/cache_write` count it, `functions.history.shrink` turns old long tool results into stubs only when 40,000+ characters would go and then all at once (shrinking every step rewrote the cache every step), sub-agent results are never cut (see "What an agent returns"), and every live call logs `LLMAgent.token_line`; keep those when changing the tool loop): `llm.chat` returns `Turn.usage` (the API's counts; offline an estimate marked
   `estimated`), `LLMAgent.work` does `job.ledger.add(self.role, turn.usage)` after each call, `LoopAgent.run_child` merges each
   sub-agent's reported tokens into `job.ledger`, and `Agent.finish`/the failure path attach `job.ledger.to_dict()` as artifact /
   message metadata under `tokens.KEY`; `serve.consume` returns it as `r["tokens"]`. `Runs.drive` keeps it on the run and

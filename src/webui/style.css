@@ -92,6 +92,8 @@ code { font: 13px ui-monospace, monospace; }
 .dout { border-color: #1a9; background: #f3fbf8; }
 .dout.dfail { border-color: #c33; background: #fff5f5; }
 .dtok { display: block; color: #678; margin-top: 4px; }
+.dfiles { margin: 8px 0 0; padding-left: 18px; }
+.dfiles small { color: #678; }
 .dctx { border-left: 4px solid #96c; padding: 4px 12px; margin: 10px 0; background: #faf6ff; }
 .din pre, .dout pre, .dctx pre { margin: 4px 0 0; font: 13px ui-monospace, monospace; white-space: pre-wrap; }
 .tag.user { color: #3a2a7a; background: #efeaff; border-color: #96c; }
@@ -133,6 +135,7 @@ form.f .nums label.row { grid-template-columns: 110px 1fr; }
 .btns { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .ask { margin-top: 8px; padding: 8px; background: #fff7e6; border-radius: 6px; }
 .ask input { width: 60%; }
+.ask .q { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 6px; }
 form.f label.row > .chks { margin-left: 0; }
 [hidden] { display: none !important; }
 .pagehead { display: flex; align-items: center; gap: 8px; margin-top: 8px; }

@@ -42,7 +42,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | Role | Kind | Use it to | Input | Output |
 |---|---|---|---|---|
 | `analyst` | llm | Weighs options and trade-offs against the user's goals and reaches a reasoned recommendation. | plain text naming the options to compare and the goal or constraints that matter, with the known facts included. | plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason. |
-| `api_reader` | api | Calls the one HTTP API it is configured for and returns its answer. Read only (GET), no model. A skillset's own role based on it names the address, the key and the operations of one API. | one call as JSON, {"operation": "<name>", "params": {...}}. Operations: get(path, ...): any address under the API's address; other parameters go into the query. | a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside. |
+| `api_reader` | api | Calls the one HTTP API it is configured for and returns its answer. Read only (GET), no model. A skillset's own role based on it names the address, the key and the operations of one API. | one call as JSON, {"operation": "<name>", "params": {...}}. Operations: get(path, ...): any address under the API's address; other parameters go into the query. | a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside. An answer that is not text (a PDF, an image, a zip) is attached to the result as a file, and the object says its name, type and size. |
 | `archivist` | llm | Answers questions about the stored notes and records or corrects notes, using the notes database tools. | plain text saying what to look up, change or record, with any note ids or wording needed. | plain text report of what was found or changed, citing note ids. |
 | `coder` | llm | Writes or reviews small pieces of code, queries and technical designs. | plain text describing what to write or review; include the language or framework and any code to review. | plain text with the code in fenced blocks, naming the language and any assumptions. |
 | `credential_check` | plain | Diagnostic that reports whether the demo_token credential reached this agent, with a short fingerprint of it, and never returns the value. It is also the example of a role that needs a credential. | any text (it is ignored). Format: any text (it is ignored). | a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}. |
@@ -50,7 +50,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `done_check` | llm | Judges whether a result does what its task asked, and says what is missing. The checker of a repeat role whose condition is a judgement. | JSON text {"task": what was asked, "result": the latest attempt, "round": the attempt number}. | a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else. |
 | `dummy` | plain | Placeholder plain agent that echoes its task text back with its length. It also shows a role that runs its own runnable (bootagents.dummy) instead of the standard worker. | any text. Format: plain text, passed to the function as `text`. | a JSON object {"echo": the text, "length": its number of characters}. |
 | `fact_checker` | llm | Verifies specific claims and flags those that are wrong, outdated or unsupported. | plain text listing the claims to check, one per line, with their source if known. | plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason. |
-| `file_reader` | files | Lists, finds and reads text files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types. | one call as JSON, {"operation": "list" \| "find" \| "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to. It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log. | a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside. |
+| `file_reader` | files | Lists, finds and reads files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types. | one call as JSON, {"operation": "list" \| "find" \| "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to (a file that is not text is attached to the result). It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log. | a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside. A file that is not text is attached to the result, and the object says its name, type and size. |
 | `generalist` | loop | Handles a self-contained task that fits none of the more specific roles. | plain text describing the task, with every fact needed to do it. | plain text: the concise result of the task. |
 | `json_check` | plain | Checks that a text is valid JSON. A plain Python function, no LLM; the checker of a repeat role whose worker must return JSON. | a JSON object {"result": the text to check}. Format: plain text, passed to the function as `result`. | a JSON object {"done": true when the text is valid JSON, "feedback": what is wrong with it}. |
 | `note_editor` | plain | Changes the text of an existing note in the notes database and returns the updated row. A plain Python function, no LLM. | the id of the note to change and its new text. Format: a JSON object with the fields `id` (integer), `text` (string). | a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist. |
@@ -59,7 +59,7 @@ A sub-agent sees only the task text you give it: not the original request and no
 | `refine` | repeat | Writes something and improves it round by round until a checker judges it good enough, at most 3 times; fails if it never is. | plain text: what to write, and what makes it good enough (the checker judges the result against this). | plain text: the final version, which the checker accepted. |
 | `researcher` | llm | Gathers facts, background and the available options on a topic. | plain text naming the topic and what to find out about it. | plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation. |
 | `site_searcher` | web | Finds information on one website by using that site's own search: opens the site, looks for its search field, runs the query and reads the best results. The site address comes with the task. A copy of this role that lists the site in its Sites field also sends the optional credential site_bearer_token to it as a bearer key. Reads only public sites that allow it in robots.txt; cannot run JavaScript or submit POST forms. | plain text: the site's address (a full https://... address) first, then what to find on that site and what a good answer needs. | plain text: what was found, naming the page address each part came from, and how the site was searched. Says so when the site has no search that works without JavaScript, asks for a key, or does not have the answer. |
-| `sql` | sql | A general SQL interface to a database (the ad hoc test database testdb). Creates a table when it is missing, inserts rows, reads rows and updates rows, from instructions in words. It cannot delete rows or drop tables. | plain text: what to store, read or change in the database, in words (or as a SQL statement), with the table, the columns and the values; say which column is the key when rows must not be entered twice. | plain text: what was done, with the number of rows read, added, skipped as already there, or changed, and the rows asked for. |
+| `sql` | sql | A general SQL interface to a database (the ad hoc test database testdb). Creates a table when it is missing, inserts rows, reads rows, updates rows and exports rows as a CSV or JSON file, from instructions in words. It cannot delete rows or drop tables. | plain text: what to store, read or change in the database, in words (or as a SQL statement), with the table, the columns and the values; say which column is the key when rows must not be entered twice. | plain text: what was done, with the number of rows read, added, skipped as already there, or changed, and the rows asked for; a file that was asked for (CSV or JSON) is attached to the result. |
 | `summarizer` | llm | Condenses supplied material into a short, faithful summary. | plain text that includes the material to condense in full, and who the summary is for. | plain text: a short summary of the key points in the order a reader needs them, with no new facts. |
 | `web_reader` | web | Reads web pages at addresses it is given and answers questions about them or extracts data (text, links, tables). Cannot search; reads only public sites that allow it in robots.txt; cannot log in or run JavaScript. | plain text: the address(es) of the page(s) to read, and what to find out or extract from them. | plain text: the answer or the extracted data, naming the page each part came from. Says so when a page could not be read. |
 | `web_researcher` | web | Researches a question from web pages it is pointed to: reads several pages, follows the links that matter, compares sources and answers with them. Cannot search the web (a role for a specific search engine will come later); reads only public sites that allow it in robots.txt; cannot log in or run JavaScript. | plain text: the question to research, the addresses of the pages or sites to start from, and what a good answer needs (how recent, how detailed). | plain text: the answer, then a list of the sources (address and what it supplied). Says what could not be found. |
@@ -76,6 +76,7 @@ Weighs options and trade-offs against the user's goals and reaches a reasoned re
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text naming the options to compare and the goal or constraints that matter, with the known facts included.
 - **Output:** plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason.
+- **Result size:** at most about 500 tokens
 - **Use when:** there are several candidates to compare, or a decision must be made from known facts.
 - **Avoid when:** the facts still have to be found first, or only a summary or a piece of writing is needed.
 - **Asks the user:** only if essential information is missing
@@ -93,7 +94,7 @@ Calls the one HTTP API it is configured for and returns its answer. Read only (G
 - **Kind:** api: calls one configured HTTP API, read only; no model, the task is the call
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** one call as JSON, {"operation": "<name>", "params": {...}}. Operations: get(path, ...): any address under the API's address; other parameters go into the query.
-- **Output:** a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside.
+- **Output:** a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside. An answer that is not text (a PDF, an image, a zip) is attached to the result as a file, and the object says its name, type and size.
 - **Reaches:** the API at `@api_url`; it only reads, and what it reads is untrusted; authentication: none
 - **Use when:** the task needs data from the API this role is configured for and the call is known.
 - **Avoid when:** the address is another one (use web_reader for web pages), something must be changed, or it is not yet clear which operation to call.
@@ -113,6 +114,7 @@ Answers questions about the stored notes and records or corrects notes, using th
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text saying what to look up, change or record, with any note ids or wording needed.
 - **Output:** plain text report of what was found or changed, citing note ids.
+- **Result size:** at most about 500 tokens
 - **Tools:** `note_add` (Store a new note in the database and return it); `note_update` (Change the text of an existing note and return the updated note); `note_search` (Find the notes whose text contains a word or phrase (case-insensitive)); `note_list` (List every stored note, oldest first)
 - **Use when:** the task needs judgement on top of the stored notes, such as finding the relevant ones, summarising them, or deciding what to record.
 - **Avoid when:** a single exact lookup or insert is enough (use note_finder or note_keeper, which cost no LLM call).
@@ -131,6 +133,7 @@ Writes or reviews small pieces of code, queries and technical designs.
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text describing what to write or review; include the language or framework and any code to review.
 - **Output:** plain text with the code in fenced blocks, naming the language and any assumptions.
+- **Result size:** at most about 4000 tokens
 - **Use when:** the request needs a snippet, a query, a script outline, or a technical design or review.
 - **Avoid when:** the task is non-technical, or needs a large multi-file build.
 - **Asks the user:** only if essential information is missing
@@ -167,6 +170,7 @@ Looks for flaws, risks, missing cases and weak assumptions in a plan, answer or 
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text containing the plan, answer or design to examine, written out in full.
 - **Output:** plain text: the top few issues ranked by importance, each with a one-line fix or mitigation.
+- **Result size:** at most about 400 tokens
 - **Use when:** a proposal or conclusion should be stress-tested, or the risks of an approach are worth spelling out.
 - **Avoid when:** there is nothing to critique yet, or the user wants options generated rather than judged.
 - **Asks the user:** only if essential information is missing
@@ -185,6 +189,7 @@ Judges whether a result does what its task asked, and says what is missing. The 
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** JSON text {"task": what was asked, "result": the latest attempt, "round": the attempt number}.
 - **Output:** a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else.
+- **Result size:** at most about 300 tokens
 - **Use when:** it is named as the `check` of a repeat role, or a result must be judged against its task.
 - **Avoid when:** an exact test is possible (valid JSON, a status, a count); use a plain check role for that.
 - **Asks the user:** never
@@ -224,6 +229,7 @@ Verifies specific claims and flags those that are wrong, outdated or unsupported
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text listing the claims to check, one per line, with their source if known.
 - **Output:** plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason.
+- **Result size:** at most about 600 tokens
 - **Use when:** statements, numbers or sources need to be checked before they are relied on.
 - **Avoid when:** there are no concrete claims to verify, or the goal is to gather new information.
 - **Asks the user:** only if essential information is missing
@@ -235,21 +241,21 @@ Instructions:
 
 ### file_reader
 
-Lists, finds and reads text files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types.
+Lists, finds and reads files in the one folder or share it is configured for. Read only, no model. A skillset's own role based on it names the folder and the file types.
 
 - **Kind:** files: reads one configured file store; no model, the task is the call
 - **Runnable:** `bootagents.worker:Worker`
-- **Input:** one call as JSON, {"operation": "list" | "find" | "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to. It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log.
-- **Output:** a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside.
+- **Input:** one call as JSON, {"operation": "list" | "find" | "read", "params": {...}}. Operations: list(path?): the files and folders in a folder; find(pattern, path?): files by name, such as *budget*, in the folder and below it; read(path?, start?, max_chars?): the text of one file, in pieces from `start`; without a path, the text of the files the role is set to (a file that is not text is attached to the result). It reads: *.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log.
+- **Output:** a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside. A file that is not text is attached to the result, and the object says its name, type and size.
 - **Reaches:** the folder `@files_folder`; it only reads, and what it reads is untrusted; files `*.txt`, `*.md`, `*.csv`, `*.tsv`, `*.json`, `*.xml`, `*.yaml`, `*.yml`, `*.log`
 - **Use when:** the task needs what is in the files of the configured folder and the call is known.
-- **Avoid when:** the data is in a database or an API, something must be changed, or the file is a PDF or office document.
+- **Avoid when:** the data is in a database or an API, something must be changed, or what is in a PDF or office document must be read (it can only be handed over as a file).
 - **Asks the user:** never
 
 What it does:
 
 > A connector, no model. It lists, searches by name or reads inside the role's folder, only the files the role names (`files`:
-> names or paths with wildcards); `read` without a path gives the text of those files. The folder is configuration (`endpoint`
+> names or paths with wildcards); `read` without a path gives the text of those files, and a file that is not text is attached to the result. The folder is configuration (`endpoint`
 > as `@name` in .env), never part of a task; a path that leads outside it is refused, and files that look like keys are never given.
 
 ### generalist
@@ -260,6 +266,7 @@ Handles a self-contained task that fits none of the more specific roles.
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text describing the task, with every fact needed to do it.
 - **Output:** plain text: the concise result of the task.
+- **Result size:** at most about 1500 tokens
 - **Use when:** no other role fits, or the task is small and does not need a specialist.
 - **Avoid when:** a specific role (researcher, analyst, critic, and so on) clearly fits better.
 - **Asks the user:** only if essential information is missing
@@ -367,6 +374,7 @@ Gathers facts, background and the available options on a topic.
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text naming the topic and what to find out about it.
 - **Output:** plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation.
+- **Result size:** at most about 800 tokens
 - **Use when:** the request needs information collected, such as what exists, how something works, or what the choices are.
 - **Avoid when:** the facts are already supplied, or the task is judging, deciding or writing rather than gathering.
 - **Asks the user:** only if essential information is missing
@@ -385,6 +393,7 @@ Finds information on one website by using that site's own search: opens the site
 - **Runnable:** `bootagents.web_worker:WebWorker`
 - **Input:** plain text: the site's address (a full https://... address) first, then what to find on that site and what a good answer needs.
 - **Output:** plain text: what was found, naming the page address each part came from, and how the site was searched. Says so when the site has no search that works without JavaScript, asks for a key, or does not have the answer.
+- **Result size:** at most about 1000 tokens
 - **Web:** may read any public site; searches the one site the task names, with the site's own search; at most 10 web requests per task; it only reads, and what it reads is untrusted
 - **Use when:** the answer is on one known website that has its own search (documentation, a shop, a wiki, a knowledge base, a site that wants a bearer key), and the task gives its address.
 - **Avoid when:** no site address is known (use web_researcher), the exact page address is known (use web_reader), the site's search needs JavaScript or a login page, or several different sites must be compared.
@@ -410,14 +419,15 @@ Instructions:
 
 ### sql
 
-A general SQL interface to a database (the ad hoc test database testdb). Creates a table when it is missing, inserts rows, reads rows and updates rows, from instructions in words. It cannot delete rows or drop tables.
+A general SQL interface to a database (the ad hoc test database testdb). Creates a table when it is missing, inserts rows, reads rows, updates rows and exports rows as a CSV or JSON file, from instructions in words. It cannot delete rows or drop tables.
 
 - **Kind:** sql: a general SQL interface: reads, inserts and updates rows of its database
 - **Runnable:** `bootagents.sql_worker:SQLWorker`
 - **Input:** plain text: what to store, read or change in the database, in words (or as a SQL statement), with the table, the columns and the values; say which column is the key when rows must not be entered twice.
-- **Output:** plain text: what was done, with the number of rows read, added, skipped as already there, or changed, and the rows asked for.
+- **Output:** plain text: what was done, with the number of rows read, added, skipped as already there, or changed, and the rows asked for; a file that was asked for (CSV or JSON) is attached to the result.
+- **Result size:** at most about 2000 tokens
 - **Database:** `testdb.db` (SQLite); the agent creates a table only when it is missing, and can read, insert and update rows (never delete or drop)
-- **Tools:** `sql_describe`, `sql_ensure_table`, `sql_select`, `sql_insert`, `sql_update`
+- **Tools:** `sql_describe`, `sql_ensure_table`, `sql_select`, `sql_export`, `sql_insert`, `sql_update`
 - **Use when:** data must be stored in, looked up in or corrected in a database, and the request is in words rather than exact fields.
 - **Avoid when:** rows or tables must be deleted, or the data is not in a database.
 - **Asks the user:** only if essential information is missing
@@ -426,7 +436,7 @@ Instructions:
 
 > You are a general SQL interface to one database. You turn the instruction you were given into calls of your tools; you never
 > write SQL yourself, and if the instruction is a SQL statement you do the same thing with the tools (a CREATE TABLE is
-> sql_ensure_table, an INSERT is sql_insert, a SELECT is sql_select, an UPDATE is sql_update). Anything they cannot express
+> sql_ensure_table, an INSERT is sql_insert, a SELECT is sql_select, an UPDATE is sql_update, a file of rows is sql_export). Anything they cannot express
 > (joins, deleting rows, dropping or altering tables) you refuse, and say so.
 >
 > How to work:
@@ -446,6 +456,8 @@ Instructions:
 >   a row that already exists is not added twice. Tell the user which rows were new and which were already there. Use
 >   on_exists "update" only when the instruction says to update or overwrite an existing row; otherwise leave it at "skip". Without a
 >   key, rows are just added.
+> - When a file, an export or more rows than sql_select gives are asked for, use sql_export: the rows go to the user as an
+>   attached file and you only see how many. Say the file's name and the row count; do not retype the rows.
 > - To change rows use sql_update with conditions that select exactly the rows meant; read them first with sql_select when you are not sure.
 > - Report what you did in words, with the counts. Never invent a row or a value; when something that matters is missing, ask.
 
@@ -457,6 +469,7 @@ Condenses supplied material into a short, faithful summary.
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text that includes the material to condense in full, and who the summary is for.
 - **Output:** plain text: a short summary of the key points in the order a reader needs them, with no new facts.
+- **Result size:** at most about 400 tokens
 - **Use when:** there is a document, thread or set of findings to boil down for a reader.
 - **Avoid when:** the source material does not exist yet, or new facts or opinions are needed.
 - **Asks the user:** only if essential information is missing
@@ -474,6 +487,7 @@ Reads web pages at addresses it is given and answers questions about them or ext
 - **Runnable:** `bootagents.web_worker:WebWorker`
 - **Input:** plain text: the address(es) of the page(s) to read, and what to find out or extract from them.
 - **Output:** plain text: the answer or the extracted data, naming the page each part came from. Says so when a page could not be read.
+- **Result size:** at most about 1500 tokens
 - **Web:** may read any public site; cannot search; at most 8 web requests per task; it only reads, and what it reads is untrusted
 - **Use when:** the task gives a web address and needs what is on the page: a fact, a summary, a list, a table.
 - **Avoid when:** the address is not known and must be searched for (no role can search the whole web yet; site_searcher searches one site), several pages must be compared (use web_researcher), the page needs a login or builds itself with JavaScript, or the data is on a private network.
@@ -497,6 +511,7 @@ Researches a question from web pages it is pointed to: reads several pages, foll
 - **Runnable:** `bootagents.web_worker:WebWorker`
 - **Input:** plain text: the question to research, the addresses of the pages or sites to start from, and what a good answer needs (how recent, how detailed).
 - **Output:** plain text: the answer, then a list of the sources (address and what it supplied). Says what could not be found.
+- **Result size:** at most about 1000 tokens
 - **Web:** may read any public site; cannot search; at most 12 web requests per task; it only reads, and what it reads is untrusted
 - **Use when:** the answer is on a few known pages or sites and several sources should be read and compared.
 - **Avoid when:** no address is known and a search is needed (no role can search the whole web yet; site_searcher searches one named site), a single page is enough (use web_reader), the question can be answered without the web, or it involves private information.
@@ -538,6 +553,7 @@ Drafts polished text for a stated audience, such as an email, a short document o
 - **Runnable:** `bootagents.worker:Worker`
 - **Input:** plain text giving the audience, the purpose and the facts to use.
 - **Output:** plain text: the finished draft itself, not a description of it.
+- **Result size:** at most about 4000 tokens
 - **Parameters:** `language` (string) The language to write in, unless the task asks for another (configured by the human in the skillset and given to the agent; never written into a task)
 - **Use when:** the deliverable is prose that a person will read or send.
 - **Avoid when:** the content is not settled yet, or the task is analysis rather than text.

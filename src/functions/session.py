@@ -6,7 +6,11 @@ Every task adds steps that share its `task_id` (the id the page uses for the tas
     {"type": "input",  "task_id", "role", "at", "text"}        the task as it was sent
     {"type": "log",    "task_id", "role", "lines": [...]}      what happened during the run; each line is
                                                                {"at", "kind": "log" | "question" | "answer", "text"}
-    {"type": "result", "task_id", "role", "at", "ok", "secs", "text", "agent_task_id"}   the result, or why it failed
+    {"type": "result", "task_id", "role", "at", "ok", "secs", "text", "agent_task_id"}   the result, or why it failed; also
+                                                               "media_type" (what the text is: text/plain or application/json)
+                                                               and "attachments": [{"name", "media_type", "size", "sha256",
+                                                               "file"}], whose content is the file of that name in the
+                                                               session's folder `<store>/<name>.files`
     {"type": "context", "task_id", "role", "at", "after", "text"}   a summary of where the task stands, written by the context
                                                                agent after a step; `after` is "input", "question", "answer" or "result"
 The input and the (still empty) log are added when the task is sent, lines are appended as the run goes on, and the result
@@ -18,13 +22,14 @@ monitor's store is `sessions_dir()`, the `sessions` folder of the work area `wor
 environment or .env, default `works` in the project, so `works/sessions/<name>.json`). Without a store it lives in memory only. Events for a task that is not in the session (it was sent before
 `new()`) are ignored."""
 import dataclasses
+import hashlib
 import json
 import os
 import re
 import time
 from pathlib import Path
 
-from functions import env, skillset
+from functions import env, results, skillset
 from functions import task as task_module
 from functions.env import WORKS_VAR, works_dir               # works_dir lives in env (skillsets and skills need it too)
 from functions import tokens as token_counts
@@ -64,6 +69,8 @@ class Session:
         self.settings = self.fresh_settings(skillset_name)
         self.steps: list[dict] = []
         self.error: str | None = None                 # why the last save failed, if it did
+        self.blobs: dict[str, bytes] = {}             # the attachments of a session without a store (in memory only)
+        self.files_at: Path | None = None             # where the files of a session being shown are (see view)
 
     @staticmethod
     def fresh_settings(skillset_name: str | None = None) -> dict:
@@ -96,9 +103,15 @@ class Session:
     def path(self, name: str | None = None) -> Path | None:
         return self.store / f"{name or self.name}.json" if self.store else None
 
+    def files_dir(self, name: str | None = None) -> Path | None:
+        """The folder of a session's attachments, beside its file."""
+        if name is None and self.files_at is not None:
+            return self.files_at
+        return self.store / f"{name or self.name}.files" if self.store else None
+
     def taken(self, name: str) -> bool:
         p = self.path(name)
-        return bool(p and p.exists())
+        return bool(p and (p.exists() or self.files_dir(name).exists()))
 
     def fresh_name(self) -> str:
         """A name from the time (session-2026-12-15-153045), made unique if a saved one has it."""
@@ -146,15 +159,49 @@ class Session:
         self.save()
 
     def finish(self, task_id: str, text: str, ok: bool = True, secs: float | None = None, agent_task_id: str | None = None,
-               tokens: dict | None = None) -> None:
+               tokens: dict | None = None, media_type: str | None = None, attachments=()) -> None:
         """The run ended: add the result, or the reason it failed (ok=False). `tokens` is what the task cost, sub-agents
-        included (input, output, total, calls, by_role; see functions.tokens), kept in the step."""
+        included (input, output, total, calls, by_role; see functions.tokens), kept in the step. `attachments`
+        (functions.results.Attachment) are written to the session's folder and listed in the step."""
         step = self.find(task_id, "log")
         if step is None or self.find(task_id, "result"):
             return
+        kept = self.keep(task_id, attachments)
         self.steps.append(dict(type="result", task_id=task_id, role=step["role"], at=time.time(), ok=ok, secs=secs,
-                               text=text, agent_task_id=agent_task_id, **({"tokens": tokens} if tokens else {})))
+                               text=text, agent_task_id=agent_task_id, **({"tokens": tokens} if tokens else {}),
+                               **({"media_type": media_type} if media_type else {}), **({"attachments": kept} if kept else {})))
         self.save()
+
+    def keep(self, task_id: str, attachments) -> list[dict]:
+        """Write the attachments of a result and return what the step says about each. One that cannot be written is listed with
+        an `error` and no file: it must not stop the run."""
+        kept, folder = [], self.files_dir()
+        for i, a in enumerate(attachments, 1):
+            file = results.clean_name(f"{task_id}-{i}-{a.name}")
+            entry = {**a.info(), "sha256": hashlib.sha256(a.data).hexdigest(), "file": file}
+            if folder is None:
+                self.blobs[file] = a.data
+            else:
+                try:
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / file).write_bytes(a.data)
+                except OSError as e:
+                    del entry["file"]
+                    entry["error"] = f"not saved: {e}"
+            kept.append(entry)
+        return kept
+
+    def attachment(self, file: str) -> tuple[dict, bytes]:
+        """(what the result step says about it, its content). LookupError unless a result of this session lists that file: a
+        name that is not one, or that is a path, gives nothing."""
+        entry = next((a for s in self.steps if s["type"] == "result" for a in s.get("attachments", ()) if a.get("file") == file), None)
+        if entry is None or results.clean_name(file) != file:
+            raise LookupError(file)
+        folder = self.files_dir()
+        try:
+            return entry, self.blobs[file] if folder is None else (folder / file).read_bytes()
+        except (KeyError, OSError):
+            raise LookupError(file) from None
 
     def context(self, task_id: str, text: str, after: str, role: str = "context") -> None:
         """Add a summary of where the task stands, written after the step `after`. May arrive after the result."""
@@ -182,7 +229,7 @@ class Session:
         if self.taken(name):
             raise FileExistsError(name)
         settings = self.fresh_settings(skillset_name)                  # before anything changes: a bad skillset leaves the session as it was
-        self.steps, self.name, self.error, self.settings = [], name, None, settings
+        self.steps, self.name, self.error, self.settings, self.blobs = [], name, None, settings, {}
         self.save()                                                    # even empty: it holds the skillset it was made under, so a restart keeps it
 
     def rename(self, name: str) -> None:
@@ -193,8 +240,11 @@ class Session:
         if self.taken(name):
             raise FileExistsError(name)
         old, new = self.path(), self.path(name)
+        files = self.files_dir()
         if old is not None and old.exists():
             os.replace(old, new)
+        if files is not None and files.is_dir():
+            os.replace(files, self.files_dir(name))
         self.name = name
 
     # --- the saved sessions
@@ -248,7 +298,9 @@ class Session:
             raise ValueError(f"the session file cannot be read: {e}") from None
         steps = doc.get("steps") if isinstance(doc, dict) else None
         if not isinstance(steps, list) or not all(isinstance(s, dict) and isinstance(s.get("task_id"), str) and s.get("type") in
-                                                  ("input", "log", "result", "context") for s in steps):
+                                                  ("input", "log", "result", "context")
+                                                  and isinstance(s.get("attachments", []), list)
+                                                  and all(isinstance(a, dict) for a in s.get("attachments", [])) for s in steps):
             raise ValueError("the file is not a session")
         settings = doc.get("settings") if isinstance(doc.get("settings"), dict) else {}
         try:
@@ -266,6 +318,8 @@ class Session:
         name, settings, steps = self.read(name)
         other = Session(None, name)
         other.settings, other.steps = settings, steps
+        other.files_at = self.files_dir(name)                 # to read its attachments; it is still saved nowhere
+        other.blobs = self.blobs if name == self.name else {}
         return other
 
     def open(self, name: str) -> None:
@@ -273,7 +327,7 @@ class Session:
         while they ran) are marked as failed, since nothing is running them. LookupError if there is no such session, ValueError if
         the file is not a usable session (or its skillset snapshot is not). The session as it was stays as it is on disk."""
         name, settings, steps = self.read(name)
-        self.steps, self.name, self.error, self.settings = steps, name, None, settings
+        self.steps, self.name, self.error, self.settings, self.blobs = steps, name, None, settings, {}
         for step in [s for s in steps if s["type"] == "log" and not self.find(s["task_id"], "result")]:
             self.finish(step["task_id"], "interrupted: this run was not finished when the session was last open", ok=False)
         self.save()
@@ -320,6 +374,10 @@ class Session:
                 out += ["### Log", "", quote("\n".join(line_text(line) for line in g["log"]["lines"])), ""]
             if "result" in g:
                 out += ["### Result" if g["result"]["ok"] else "### Failed", "", quote(g["result"]["text"]), ""]
+                if files := g["result"].get("attachments"):
+                    out += ["### Attachments", "", *[f"- {a.get('name')} ({a.get('media_type')}, {a.get('size', 0):,} bytes)"
+                                                     + (f": `{a['file']}`" if a.get("file") else f": {a.get('error')}")
+                                                     for a in files], ""]
                 shown = token_counts.lines(g["result"].get("tokens"))             # nothing when no model was called
                 if shown:
                     out += ["### Tokens", "", *shown, ""]

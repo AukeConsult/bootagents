@@ -10,6 +10,7 @@ description: Reads web pages at addresses it is given and answers questions abou
 use_when: the task gives a web address and needs what is on the page: a fact, a summary, a list, a table.
 avoid_when: the address is not known and must be searched for (no role can search the whole web yet; site_searcher searches one site), several pages must be compared (use web_researcher), the page needs a login or builds itself with JavaScript, or the data is on a private network.
 asks_user: only if it is unclear which item is meant
+max_result_tokens: 1500
 ---
 You read web pages for a task. Use web_fetch to read a page (it returns text in pieces; ask for the next piece with
 next_start only if you need it) and web_tables when the data is in a table. Follow a link only when the task needs it. Answer

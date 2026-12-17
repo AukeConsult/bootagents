@@ -39,6 +39,7 @@ DEFAULT_KIND = "llm"
 DEFAULT_ROUNDS = 3                   # rounds a repeat role runs when it does not say
 DEFAULT_REQUESTS = 10                # web requests one task of a web role may make when it does not say
 DEFAULT_BYTES = 2_000_000            # the largest answer or file a connector reads; also the most a role may say
+MAX_RESULT_TOKENS = 16_000           # the highest max_result_tokens a role may say: what one model turn can give (llm.ANSWER_TOKENS)
 DEFAULT_FILES = "*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log"      # the files a file store gives out
 
 
@@ -70,6 +71,8 @@ class Agent:
     )
     accepts = (
         Property("kind", "Kind", "which agent class runs it", default=DEFAULT_KIND),
+        Property("returns", "Returns", "what its result is: text, or json (checked before it is sent; a result that is not JSON "
+                 "fails the task)", default="text"),
         Property("credentials", "Credentials", "names of extra credentials it holds", CREDENTIAL, NARROW, default=()),
         Property("spawnable", "Spawnable", "no: the planner never picks it", default="yes"),
         Property("param", "Parameters", "its own settings, each declared as param.<name>", SETTING, POINT, shared=True),
@@ -127,9 +130,14 @@ class LLM(Agent):
     kind = "llm"
     needs = ()
     accepts = (Property("tools", "Tools", "names of registered tools its model may call", skillset=NARROW, default=()),
+               Property("mcp", "MCP servers", "the tools of saved MCP servers it may call, one line per server: "
+                        "`mcp.<server>: tool, tool`; a skillset's role narrows them with `tools`", default=(), skill_file=False),
                Property("llm_model", "Model", "the model it runs on", SETTING, POINT, default="@llm_model", shared=True),
                Property("llm_key", "Model key", "the API key of that model; without one the offline stand-in answers", CREDENTIAL, POINT,
-                        default="@llm_key", shared=True))
+                        default="@llm_key", shared=True),
+               Property("max_result_tokens", "Max result size", "how long its result may be, in tokens (about 4 characters each): its "
+                        "model is told to compress to that and asked once more when it is longer; a result is never cut", SETTING,
+                        POINT, shared=True))
 
 
 class Loop(LLM):
@@ -142,7 +150,7 @@ class Repeat(Loop):
     needs = (Property("worker", "Worker role", "the role that does the task each round"),
              Property("check", "Checker role", "the role that says whether it is done"))
     accepts = (Property("max_rounds", "Max rounds", "how many rounds at most", SETTING, NARROW, default=DEFAULT_ROUNDS, shared=True),)
-    drops = ("tools", "llm_model", "llm_key")
+    drops = ("tools", "mcp", "llm_model", "llm_key", "max_result_tokens")
     foreign = "only a repeat skill has worker, check and max_rounds"
 
 
@@ -154,6 +162,7 @@ class SQL(LLM):
               Property("connection", "Connection", "@name of the value that holds the connection string", CREDENTIAL, POINT, shared=True))
     accepts = (Property("table", "Table(s)", "the only table(s) it may use, comma-separated; without it any table of the database",
                         SETTING, NARROW, default=(), shared=True),)
+    drops = ("mcp",)
     foreign = "only a sql skill has a database, a connection or a table"
 
 
@@ -170,6 +179,7 @@ class Web(LLM):
                  default=""),
         _TOKEN,
     )
+    drops = ("mcp",)
     foreign = "only a web skill has sites, search, max_requests, endpoint and auth_header"
 
 
@@ -329,7 +339,8 @@ def markdown() -> str:
         "- A level may write a literal or `@name`; a credential only `@name`.",
         "- **Shared** properties (the column below, and every role parameter) may be set in `values`; the others only per role.",
         "- A shared value never widens a role: for a limit the lower number wins, and a site or table outside the role's own list",
-        "  is refused when the skillset is saved.",
+        "  is refused when the skillset is saved. `max_result_tokens` is a size, not a permission: the highest level that sets it",
+        "  wins, up or down.",
         "- A name that is not in `.env` stops the role (it refuses its tasks), except the defaults `@llm_key` and `@llm_model`:",
         "  without them the offline stand-in answers and the built-in model name is used.", "",
         "## The guards", "",
@@ -373,8 +384,8 @@ def markdown() -> str:
 
 # the fields of a parsed skill that hold a property (the others every kind has)
 _SKILL_FIELDS = ("handler", "tools", "worker", "check", "max_rounds", "database", "connection", "table", "sites", "search",
-                 "max_requests", "endpoint", "auth_header", "llm_model", "llm_key", "auth", "auth_name", "auth_user", "operations",
-                  "max_bytes", "store", "files")
+                 "max_requests", "endpoint", "auth_header", "llm_model", "llm_key", "max_result_tokens", "auth", "auth_name", "auth_user", "operations",
+                  "max_bytes", "store", "files", "mcp")
 
 
 def undeclared(skill, supports) -> list[str]:

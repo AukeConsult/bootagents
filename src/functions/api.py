@@ -16,12 +16,13 @@ Requests go through web.Fetcher (public addresses only, that host only, size and
 Only GET: a connector reads."""
 import base64
 import json
+import mimetypes
 import logging
 import re
 from dataclasses import dataclass
 from urllib.parse import quote, quote_plus, urlencode, urlsplit
 
-from functions import connectors, web
+from functions import connectors, results, web
 from functions.connectors import ConnectorError
 
 logging.getLogger("httpx").setLevel(logging.WARNING)      # at INFO it logs every address, and one may hold a key
@@ -206,10 +207,28 @@ def redact(text: str, hidden) -> str:
     return text
 
 
+def file_name(headers: dict, url: str, kind: str) -> str:
+    """What to call a file the API sent: the name it gives, else the last part of the address (never its query)."""
+    given = re.search(r'filename="?([^";]+)', headers.get("content-disposition", ""))
+    name = results.clean_name(given.group(1) if given else urlsplit(url).path.rstrip("/").rsplit("/", 1)[-1])
+    return name if "." in name else name + (mimetypes.guess_extension(kind) or ".bin")
+
+
+def attached_file(reply, url: str, kind: str, hidden, max_bytes: int) -> dict:
+    """An answer that is not text, attached to the result: whole or not at all, and never one that holds the key."""
+    if reply.truncated:
+        raise ConnectorError(f"the file is larger than {max_bytes} bytes, and a part of a file is not passed on")
+    if any(form.encode() in reply.content for form in hidden):
+        raise ConnectorError("the answer holds the API's key and is not passed on")
+    try: return results.attach(redact(file_name(reply.headers, url, kind), hidden), reply.content, kind)
+    except ValueError as e: raise ConnectorError(str(e)) from None
+
+
 def call(base: str, op: Operation, params: dict, auth: str = "none", auth_name: str = "", auth_user: str = "", token: str = "",
          max_bytes: int = web.MAX_BYTES, make_fetcher=None) -> dict:
-    """One call: {operation, status, data or text, warning}. ConnectorError for a call that cannot be made or an answer that is
-    not one (an error status, a redirect, something that is not text)."""
+    """One call: {operation, status, data or text, warning}. An answer that is not text is attached to the task's result, and
+    `attached` says its name, type and size instead. ConnectorError for a call that cannot be made or an answer that is not one
+    (an error status, a redirect)."""
     if auth != "none" and not token:
         raise ConnectorError("the API's key is not available: set this role's auth_token on the Setup page")
     url = build(base, op, params, auth_name if auth == "query" else "")
@@ -229,7 +248,10 @@ def call(base: str, op: Operation, params: dict, auth: str = "none", auth_name: 
         raise ConnectorError(f"the API answered {r.status_code} with a redirect, which is not followed: check the role's endpoint")
     kind = r.headers.get("content-type", "").split(";")[0].strip().lower()
     if kind and not (kind.startswith("text/") or kind.endswith(("json", "xml"))):
-        raise ConnectorError(f"the API answered with {kind}, which is not text")
+        if r.status_code >= 400:
+            raise ConnectorError(f"the API answered {r.status_code} with {kind}")
+        info = attached_file(r, url, kind, hidden, max_bytes)
+        return {"operation": op.name, "status": r.status_code, "attached": info, "warning": connectors.UNTRUSTED}
     body = r.text
     if r.status_code >= 400:
         note = " (it refused the key, or wants one)" if r.status_code in (401, 403) else ""

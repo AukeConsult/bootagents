@@ -69,7 +69,7 @@ from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
-from functions import env, params as parameters, properties, refs, sql, vault, web, api, stores
+from functions import env, params as parameters, properties, refs, results, sql, vault, web, api, stores
 from functions.task import DEFAULT_ROUNDS, MAX_ROUNDS
 
 FALLBACK = "generalist"
@@ -79,6 +79,7 @@ KIND_RUNNABLE = {"sql": "bootagents.sql_worker:SQLWorker",         # kinds that 
 PATH = r"[\w.]+:\w+"                # module.path:Name, for runnable and handler
 KINDS = ("plain", "llm", "loop", "repeat", "sql", "web", "api", "files")
 OPERATION = "operation."             # an api skill's calls, one line each: operation.<name>: GET /path/{x}
+MCP = "mcp."                         # the tools of MCP servers a role may call, one line per server: mcp.<server>: tool, tool
 KIND_LABEL = {"plain": "plain: Python function, no LLM", "llm": "llm", "loop": "llm loop: can start sub-agents",
               "repeat": "repeat: runs a worker until a checker says done",
               "sql": "sql: a general SQL interface: reads, inserts and updates rows of its database",
@@ -100,8 +101,10 @@ class Skill:
     instructions: str
     spawnable: bool = True          # False for roles that only run as a root agent (the planner never picks them)
     kind: str = "llm"
+    returns: str = "text"           # "json": the result is checked to be JSON before it is sent
     handler: str = ""               # plain agents: "module.path:function"
     tools: tuple[str, ...] = ()     # llm/loop agents: tool names from functions.tools
+    mcp: tuple = ()                 # llm/loop agents: (server, (tool, ...)) of the saved MCP servers they may call
     credentials: tuple[str, ...] = ()   # names of credentials the role needs in addition to those of its handler / tools
     worker: str = ""                # repeat agents: the role that does the task each round
     check: str = ""                 # repeat agents: the role that says whether the task is done
@@ -119,6 +122,7 @@ class Skill:
     based_on: str = ""              # an overlay (a role a skillset defines): the standard role it narrows
     llm_model: str = ""             # llm agents: the model ("" : @llm_model, else the built-in one)
     llm_key: str = ""               # llm agents: the name in .env of the model's API key ("" : llm_key)
+    max_result_tokens: int = 0      # llm agents: how long the result should be, in tokens (0: no limit of its own)
     refs: tuple = ()                # (property, "@name") the skill file wrote for a setting: read when the role is used
     wrote: frozenset = frozenset()  # the properties the skill file wrote (so a page can say which level set a value)
     own: frozenset = frozenset()    # an overlay: the properties it set, which the skillset's `values` do not override
@@ -164,6 +168,9 @@ def parse(text: str) -> Skill:
         raise ValueError("runnable must look like module.path:Class")
     if kind in KIND_RUNNABLE and meta["runnable"] != KIND_RUNNABLE[kind]:
         raise ValueError(f"a {kind} skill runs in its own executable: its runnable must be {KIND_RUNNABLE[kind]}")
+    returns = meta.get("returns", "").strip().lower() or properties.default("returns")
+    if returns not in results.RETURNS:
+        raise ValueError(f"returns must be one of {', '.join(results.RETURNS)}, not {returns[:40]!r}")
     if kind == "plain":
         if not re.fullmatch(PATH, handler):
             raise ValueError("a plain skill needs handler: module.path:function")
@@ -259,22 +266,33 @@ def parse(text: str) -> Skill:
     elif any(meta.get(k) for k in ("auth", "auth_name", "auth_user", "max_bytes", "store", "files", "operations")):
         raise ValueError("only an api or files skill has auth, operations, max_bytes, store and files")
     supported = tuple(p.name for p in properties.of(kind) if p.skill_file and p.name != "param")   # the contract of the kind
-    skip = (parameters.PREFIX, *((OPERATION,) if kind == "api" else ()))
+    skip = (parameters.PREFIX, MCP, *((OPERATION,) if kind == "api" else ()))
     if unknown := [k for k, v in meta.items() if v and not k.startswith(skip) and k not in supported]:
         raise ValueError(f"a {kind} skill has no property {unknown[0]!r}; it supports {', '.join(supported)}")
     if "llm_key" in supported:
         model = literal("llm_model")
         if model and not MODEL_ID.fullmatch(model):
             raise ValueError("llm_model is the name of a model")
+        limit = literal("max_result_tokens")
+        if limit:
+            extra["max_result_tokens"] = _number("max_result_tokens", limit, properties.MAX_RESULT_TOKENS)
         extra.update(llm_model=model, llm_key=secret("llm_key"))
+    if meta.get("mcp"):
+        raise ValueError("write one mcp.<server>: tool, tool line per server")
+    if attached := {k[len(MCP):]: v for k, v in meta.items() if k.startswith(MCP) and v}:
+        if "mcp" not in properties.names(kind):
+            raise ValueError(f"a {kind} skill cannot call MCP servers: only llm and loop skills can")
+        from functions import mcp_tools
+        extra["mcp"] = mcp_tools.parse(attached)
     declared = parameters.declared(meta)
     both = sorted({p.name for p in declared if p.type != parameters.SECRET} & set(credentials))
     if both:
         raise ValueError(f"{', '.join(both)} cannot be both a parameter and a credential: a parameter is not a secret")
-    return Skill(**{f: meta[f] for f in FIELDS}, instructions=body, params=declared,
+    return Skill(**{f: meta[f] for f in FIELDS}, instructions=body, params=declared, returns=returns,
                  spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools,
                  credentials=credentials, refs=tuple(sorted(used.items())),
-                 wrote=frozenset("operations" if k.startswith(OPERATION) else k for k, v in meta.items() if v), **extra)
+                 wrote=frozenset("operations" if k.startswith(OPERATION) else "mcp" if k.startswith(MCP) else k
+                                 for k, v in meta.items() if v), **extra)
 
 
 # ---------------------------------------------------------------- the value of a property, from any level
@@ -283,7 +301,8 @@ MODEL_ID = re.compile(r"[A-Za-z0-9_.:/-]{1,100}")
 MODEL_KINDS = properties.owners("llm_key")          # the kinds that call a model
 # the order values are applied in: the sites before the endpoint that replaces them, the endpoint before its header
 _ORDER = ("tools", "database", "connection", "table", "sites", "max_requests", "max_rounds", "endpoint", "auth_header",
-          "auth", "auth_name", "auth_user", "operations", "files", "max_bytes", "credentials", "llm_model", "llm_key")
+          "auth", "auth_name", "auth_user", "operations", "files", "max_bytes", "credentials", "llm_model", "llm_key",
+          "max_result_tokens")
 _CLOSED = {"tools": {"keep_tools": ()}, "database": {"database": ""}, "sites": {"sites": ()}, "endpoint": {"endpoint": "", "sites": ()},
            "credentials": {"credentials": ()}, "operations": {"operations": ()},
            "files": {"files": ()}}                        # what an unreadable value leaves (the role is refused anyway)
@@ -337,6 +356,8 @@ def _change(s: Skill, prop: str, value, narrow: str) -> dict:
         if narrow == "strict" and number > have:
             raise ValueError(f"{prop} must be from 1 to {have} (what {s.name} may)")
         return {prop: min(number, have) if narrow == "lower" else number}
+    if prop == "max_result_tokens":                  # a size, not a permission: a skillset may set it higher or lower
+        return {prop: _number(prop, value, properties.MAX_RESULT_TOKENS)}
     if prop == "endpoint":
         if s.kind == "api":
             api.check_base(value)
@@ -582,6 +603,12 @@ def dump(fields: dict, instructions: str) -> str:
             if not api.NAME.fullmatch(k[len(OPERATION):]) or "\n" in v or "\r" in v:
                 raise ValueError(f"{k[:60]!r} must be one line, with a name of lowercase letters, digits and _")
             lines.append(f"{k}: {v.strip()}")
+    for k, v in fields.items():                                       # the MCP servers it calls, one line each
+        if str(k).startswith(MCP) and str(v).strip():
+            v = ", ".join(str(i) for i in v) if isinstance(v, (list, tuple)) else str(v)
+            if not re.fullmatch(r"mcp\.[a-z0-9_]{1,32}", k) or "\n" in v or "\r" in v:
+                raise ValueError(f"{k[:60]!r} must be one line, with the name of a saved server")
+            lines.append(f"{k}: {v.strip()}")
     for k, v in fields.items():                                       # the parameter declarations, one line each
         if not str(k).startswith(parameters.PREFIX):
             continue
@@ -604,6 +631,10 @@ def save_user(fields: dict, instructions: str) -> Skill:
     base = builtin()
     _check_user(s, f"{s.name}.md", base)                              # also proves the name is a plain file name
     _check_roles(s, {**base, **_scan()["skills"]})
+    if s.mcp:                                                         # what is not saved or not marked is said now
+        from functions import mcp_tools
+        if problems := mcp_tools.problems(s):
+            raise ValueError("; ".join(problems))
     p = user_dir() / f"{s.name}.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(p.name + ".tmp")                                # write, then replace: never a half-written file
@@ -638,7 +669,7 @@ def _source(text: str) -> dict:
     """A skill file as the form's fields and instructions, parameter declarations (`param.<name>`) included."""
     meta, body = _split(text)
     return {"fields": {**{k: meta.get(k, "") for k in USER_KEYS},
-                       **{k: v for k, v in meta.items() if k.startswith((parameters.PREFIX, OPERATION))},
+                       **{k: v for k, v in meta.items() if k.startswith((parameters.PREFIX, OPERATION, MCP))},
                        "spawnable": meta.get("spawnable", "yes").lower() != "no"},
             "instructions": body.strip()}
 
@@ -711,7 +742,7 @@ def normalize_def(d) -> dict:
                 raise ValueError("operations is a list of names, or an object of name and GET line")
         elif k not in _REFS and k not in ("notes",) and refs.is_ref(v):
             out[k] = v.strip()
-        elif k in ("max_requests", "max_rounds", "max_bytes"):
+        elif k in ("max_requests", "max_rounds", "max_bytes", "max_result_tokens"):
             if isinstance(v, str) and v.strip().isdigit(): v = int(v.strip())
             if not isinstance(v, int) or isinstance(v, bool):
                 raise ValueError(f"{k} must be a whole number")
@@ -772,12 +803,16 @@ def def_hash(d: dict) -> str:
 
 
 def kind_tools(s: Skill) -> tuple[str, ...]:
-    """The tools a role has by being of its kind, besides those it lists: what an overlay may keep or drop."""
+    """The tools a role has besides those it lists as `tools`: those of its kind and of its MCP servers. What an overlay may
+    keep or drop."""
     if s.kind == "sql":
         return tuple(sql.TOOL_NAMES)
     if s.kind == "web":
         if s.search == "site": return tuple(web.SITE_TOOLS)
         return ("web_fetch", "web_tables") + (("web_search",) if s.search in web.PROVIDERS else ())
+    if s.mcp:
+        from functions import mcp_tools
+        return mcp_tools.names(s.mcp)
     return ()
 
 
@@ -992,6 +1027,9 @@ def own_credentials(s: Skill) -> tuple[str, ...]:
     if s.connection: names.add(s.connection)                             # the connection string of a sql role
     if s.kind in MODEL_KINDS: names.add(refs.MODEL_KEY)
     names |= {p.name for p in s.params if p.type == parameters.SECRET}
+    if s.mcp:                                                            # the keys of the servers it calls
+        from functions import mcp_tools
+        names |= mcp_tools.keys(mcp_tools.kept(s))
     return tuple(sorted(names))
 
 
@@ -1079,6 +1117,9 @@ def explain(s: Skill) -> list[dict]:
         value = getattr(s, prop.name, None)
         if prop.name == "operations":
             value = tuple(n for n, _ in s.operations)          # (name, line) pairs: the names say what it offers
+        if prop.name == "mcp" and value:
+            from functions import mcp_tools
+            value = mcp_tools.names(value)
         if value in (None, "", ()) and not ref_of(prop.name):
             continue
         row(prop.name, ", ".join(value) if isinstance(value, tuple) else str(value or ""), ref=ref_of(prop.name))
@@ -1104,11 +1145,20 @@ def _param_note(s: Skill) -> str:
     return f" Parameters (configured by the human and given to it automatically: do not ask for them or put them in the task unless the request says otherwise): {names}." if names else ""
 
 
+def _mcp_note(s: Skill) -> str:
+    if not s.mcp:
+        return ""
+    from functions import mcp_tools
+    reached = "; ".join(f"{server} ({', '.join(chosen)})" for server, chosen in mcp_tools.kept(s))
+    return f" Calls outside servers over MCP: {reached}." if reached else ""
+
+
 def catalog_text(allowed=None) -> str:
     """Compact catalog of the spawnable roles (only those in `allowed`, if given), for the prompt of an agent that may start sub-agents."""
     return "\n".join(f"- {s.name} [{KIND_LABEL[s.kind]}; starts {s.runnable}]: {s.description} "
                      f"Use when: {s.use_when} Avoid when: {s.avoid_when} Input: {input_hint(s)} Output: {s.output}"
-                     f"{_credential_note(s)}{_param_note(s)}"
+                     f"{' Returns checked JSON.' if s.returns == 'json' else ''}"
+                     f"{_mcp_note(s)}{_credential_note(s)}{_param_note(s)}"
                      for s in load().values() if s.spawnable and configured(s) and (allowed is None or s.name in allowed))
 
 
@@ -1151,13 +1201,18 @@ def describe(s: Skill) -> dict:
     from functions import tools
     tools.ensure_loaded()
     d = {"name": s.name, "description": s.description, "kind": s.kind, "kind_label": KIND_LABEL[s.kind],
-         "runnable": s.runnable, "spawnable": s.spawnable, "input": input_hint(s), "output": s.output,
+         "runnable": s.runnable, "spawnable": s.spawnable, "input": input_hint(s), "output": s.output, "returns": s.returns,
          "use_when": s.use_when, "avoid_when": s.avoid_when, "asks_user": s.asks_user, "instructions": s.instructions,
          "handler": s.handler, "credentials": list(declared_credentials(s)), "params": [p.info() for p in s.params],
          "values": explain(s),
          "tools": [{"name": n, "description": tools.get(n).description} for n in s.tools]}
+    if s.mcp:
+        from functions import mcp_tools
+        d["mcp"] = [{"server": server, "tools": list(chosen)} for server, chosen in mcp_tools.kept(s)]
     if s.kind == "repeat":
         d.update(worker=s.worker, check=s.check, max_rounds=s.max_rounds)
+    if s.kind in MODEL_KINDS:
+        d.update(max_result_tokens=s.max_result_tokens)
     if s.kind == "web":
         d.update(sites=list(s.sites), search=s.search, max_requests=s.max_requests, endpoint=s.endpoint, auth_header=s.auth_header)
     if s.kind == "sql":
@@ -1181,6 +1236,8 @@ def _role_section(s: Skill) -> list[str]:
     out = [f"### {s.name}", "", s.description, "",
            f"- **Kind:** {KIND_LABEL[s.kind]}", f"- **Runnable:** `{s.runnable}`",
            f"- **Input:** {input_hint(s)}", f"- **Output:** {s.output}"]
+    if s.returns == "json": out.append("- **Returns:** JSON, checked before it is sent")
+    if s.max_result_tokens: out.append(f"- **Result size:** at most about {s.max_result_tokens} tokens")
     if s.handler: out.append(f"- **Handler:** `{s.handler}`")
     if s.kind == "repeat":
         out.append(f"- **Repeats:** runs `{s.worker}`, then `{s.check}` to check its result, up to {s.max_rounds} times, "
@@ -1201,6 +1258,9 @@ def _role_section(s: Skill) -> list[str]:
                    + (f"; files {', '.join(f'`{p}`' for p in s.files)}" if s.kind == "files" else f"; authentication: {s.auth}"))
     if s.tools:
         out.append("- **Tools:** " + "; ".join(f"`{n}` ({tools.get(n).description.rstrip('.')})" for n in s.tools))
+    if s.mcp:
+        out.append("- **MCP servers:** " + "; ".join(f"`{server}` ({', '.join(chosen)})" for server, chosen in s.mcp)
+                   + " (outside systems; what they return is untrusted)")
     if declared_credentials(s):
         out.append("- **Credentials:** " + ", ".join(f"`{n}`" for n in declared_credentials(s)) +
                    " (held by the agent and passed down by its parent; they never appear in a task or a model query)")

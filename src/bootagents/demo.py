@@ -4,7 +4,7 @@ import asyncio, time
 from a2a.types import TaskState
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import send_task
-from functions import llm, ports, tokens
+from functions import llm, ports, results, tokens
 from bootagents.lead import Lead
 from bootagents.monitor import Monitor
 
@@ -38,6 +38,7 @@ class Demo(Runnable):
                                 ask=ask_human)
             if r["state"] == TaskState.TASK_STATE_COMPLETED:
                 print("\n=== FINAL ANSWER ===\n" + "\n".join(r["artifacts"]))
+                if r.get("attachments"): print(f"\nattachments (not saved by the demo): {results.describe(r['attachments'])}")
                 if tokens.describe(r.get("tokens")): print(f"\ntokens: {tokens.describe(r['tokens'])}")
             else:
                 print(f"\n=== FAILED ===\n{r['text']}")

@@ -89,7 +89,7 @@ def test_the_context_agent_is_not_offered_the_ask_tool_but_other_llm_agents_are(
     class T: skillset = None                                                           # no skillset: nothing is filtered
     class J: asks = 0; task = T()                                                      # tool_specs needs the job's ask count and rules
     assert ContextAgent("context", 1).tool_specs(J()) == []
-    assert [t["name"] for t in LLMAgent("critic", 1).tool_specs(J())] == [llm.ASK]
+    assert [t["name"] for t in LLMAgent("critic", 1).tool_specs(J())] == [llm.ASK, "attach_file"]
     assert ContextAgent.can_ask is False and LLMAgent.can_ask is True
 
 

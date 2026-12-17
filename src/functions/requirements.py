@@ -20,7 +20,7 @@ refuses that a role is built on. Messages never contain a credential value."""
 import re
 from collections import namedtuple
 
-from functions import api, params, properties, refs, stores, vault
+from functions import api, params, properties, refs, results, stores, vault
 
 Field = namedtuple("Field", "key label hint")
 Problem = namedtuple("Problem", "level text")             # level: "error" | "warning"
@@ -39,7 +39,7 @@ def _spec(kind: str) -> dict:
     """What a kind needs and may hold besides what every role says, from its declaration (functions.properties)."""
     declaration, group = properties.DECLARATIONS[kind], properties.one_of(kind)
     own = [p for p in properties.of(kind) if p.skill_file and p not in properties.COMMON
-           and p.name not in ("kind", "spawnable", "param", "credentials")]       # (the form grants no extra credentials unseen)
+           and p.name not in ("kind", "returns", "spawnable", "param", "credentials")]       # (the form grants no extra credentials unseen)
     spec = dict(required=tuple(_field(p) for p in own if p.name in properties.needed(kind) or p.name in group),
                 optional=tuple(_field(p) for p in own if p.name not in properties.needed(kind) and p.name not in group),
                 only={p.name: declaration.foreign for p in own if declaration.foreign and properties.owners(p.name) == (kind,)})
@@ -97,6 +97,9 @@ def static_problems(fields: dict, instructions: str) -> list[str]:
     asks = str(fields.get("asks_user") or "").strip()
     if asks and asks not in ASKS_USER:
         problems.append(f"asks the user must be one of: {'; '.join(ASKS_USER)} (not {asks!r})")
+    returns = str(fields.get("returns") or "").strip().lower()
+    if returns and returns not in results.RETURNS:
+        problems.append(f"returns must be one of {', '.join(results.RETURNS)}, not {returns[:40]!r}")
     if not str(instructions or "").strip():
         problems.append("the instructions are empty")
     return list(dict.fromkeys(problems))
@@ -129,6 +132,9 @@ def required_credentials(skill) -> tuple[str, ...]:
         key = (refs.MODEL_KEY,)                 # a key it is pointed at must be there: without the default one it is offline
     if getattr(skill, "kind", "") in properties.CONNECTORS and skill.auth not in ("", "none"):
         key += ("auth_token",)                  # a connector that authenticates cannot do anything without its key
+    if getattr(skill, "mcp", ()):
+        from functions import mcp_tools
+        key += tuple(sorted(mcp_tools.keys(mcp_tools.kept(skill))))     # a server cannot be called without its key
     return connection + key + tuple(p.name for p in getattr(skill, "params", ()) if p.type == params.SECRET and p.required)
 
 
@@ -157,6 +163,10 @@ def runtime_problems(skill, held=None) -> list[Problem]:
                 if other.kind == "repeat": error(f"{role} is a repeat role and cannot be a worker or checker")
             except KeyError:
                 error(f"the role {role} does not exist")
+    if skill.mcp:
+        from functions import mcp_tools
+        for problem in mcp_tools.problems(skill):
+            error(problem)
     for problem in skill.problems:
         error(problem)
     for prop, name in skill.absent:
@@ -234,6 +244,9 @@ def skillset_warnings(rules) -> list[str]:
             if not rules.allows_credential(n):
                 out.append(f"{s.name} needs the credential {n}, which this skillset does not allow: the role cannot work under it")
         listed = set(s.tools)
+        if s.mcp:
+            from functions import mcp_tools
+            listed |= set(mcp_tools.names(s.mcp))
         if s.kind == "sql":
             listed |= set(sql.TOOL_NAMES)
         if s.kind == "web":

@@ -1,7 +1,7 @@
 """Tiny helper: host an AgentExecutor as an A2A server (JSON-RPC over HTTP)."""
 import os, time, json, atexit, contextlib, collections
 import uvicorn
-from functions import ports, tokens
+from functions import ports, results, tokens
 from functions.registry import REG
 from functions.task import SERVICE_KEY, service_id, with_brief, with_service, with_skillset
 from starlette.responses import JSONResponse, HTMLResponse
@@ -62,6 +62,24 @@ class Tracked(AgentExecutor):
                     active=self.active, completed=self.completed, errors=self.errors, recent=list(self.log),
                     logs=list(getattr(self.inner, "logs", []))[-8:])      # the executor's own log lines, if it keeps any
 
+KEPT_WITH_FILES = 3            # finished tasks with attachments an agent keeps in memory
+
+
+class TaskStore(InMemoryTaskStore):
+    """The server's tasks, in memory. A long-running agent would hold every file it ever returned, so only the last few tasks
+    that had attachments are kept."""
+    def __init__(self):
+        super().__init__()
+        self.with_files: list[str] = []
+
+    async def save(self, task, context) -> None:
+        await super().save(task, context)
+        if task.id not in self.with_files and any(p.HasField("raw") for a in task.artifacts for p in a.parts):
+            self.with_files.append(task.id)
+            while len(self.with_files) > KEPT_WITH_FILES:
+                await self.delete(self.with_files.pop(0), context)
+
+
 def build_card(name, desc, port, skill_id, skill_desc, push=False) -> AgentCard:
     """The A2A agent card an agent serves at /.well-known/agent-card.json: who it is, where to send messages (the real port) and
     what it accepts. Every agent has exactly one skill, whatever its role. The Interfaces page of the monitor shows one made here."""
@@ -88,7 +106,7 @@ def serve(name, desc, port, executor, skill_id, skill_desc, push=False, meta=Non
         extra = dict(push_config_store=store,
                      push_sender=BasePushNotificationSender(httpx.AsyncClient(), store))
     executor = Tracked(executor, name, port)
-    handler = DefaultRequestHandlerV2(agent_executor=executor, task_store=InMemoryTaskStore(), agent_card=card, **extra)
+    handler = DefaultRequestHandlerV2(agent_executor=executor, task_store=TaskStore(), agent_card=card, **extra)
     routes = create_agent_card_routes(card) + create_jsonrpc_routes(handler, rpc_url="/") + [
         Route("/status", lambda r: JSONResponse(executor.status()), methods=["GET"]),
         Route("/dashboard", lambda r: HTMLResponse(PAGE), methods=["GET"])]
@@ -135,21 +153,28 @@ async def send_task(url, text, on_status=None, ask=None, brief="", service=None,
 
 
 async def consume(stream, on_status=None):
-    """Drain an A2A response stream into one summary: final state, ids, status text, artifact text."""
+    """Drain an A2A response stream into one summary: final state, ids, status text, artifact text, the media type of that
+    text and the attachments (functions.results.Attachment)."""
     from a2a.types import TaskState
     from a2a.helpers import get_stream_response_text, get_artifact_text
     from google.protobuf.json_format import MessageToDict
-    out = dict(state=None, task_id=None, context_id=None, text="", artifacts=[], tokens=None, service_id=None)
+    out = dict(state=None, task_id=None, context_id=None, text="", artifacts=[], tokens=None, service_id=None,
+               media_type=None, attachments=[])
     def took(meta):                                   # what the agent said its task cost and which service it was for, from artifact or message metadata
         d = MessageToDict(meta)
         if isinstance(d.get(tokens.KEY), dict): out["tokens"] = d[tokens.KEY]
         if isinstance(d.get(SERVICE_KEY), str): out["service_id"] = d[SERVICE_KEY]
+    def received(artifact):                           # what is in a result besides its text
+        media_type, files = results.read(artifact)
+        out["media_type"] = media_type or out["media_type"]
+        results.add(out["attachments"], files)
+        took(artifact.metadata)
     async for r in stream:
         k = r.WhichOneof("payload")
         if k == "task":
             t = r.task; out.update(task_id=t.id, context_id=t.context_id, state=t.status.state)
             out["artifacts"] += [get_artifact_text(a) for a in t.artifacts]
-            for a in t.artifacts: took(a.metadata)
+            for a in t.artifacts: received(a)
             took(t.status.message.metadata)
         elif k == "status_update":
             u = r.status_update
@@ -159,7 +184,7 @@ async def consume(stream, on_status=None):
             if on_status: on_status(out["state"], out["text"])
         elif k == "artifact_update":
             out["artifacts"].append(get_stream_response_text(r))
-            took(r.artifact_update.artifact.metadata)
+            received(r.artifact_update.artifact)
         elif k == "message":
             out["text"] = get_stream_response_text(r); out["state"] = TaskState.TASK_STATE_COMPLETED
     return out

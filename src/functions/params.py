@@ -220,6 +220,8 @@ def target(skill, slot: str, values=None) -> str:
     values = layer() if values is None else values
     declared = next((p for p in skill.params if p.name == slot and p.type == SECRET), None)
     mine = slot in skill.own or (declared is not None and declared.own)
+    if declared is None and slot.endswith(refs.MCP_KEY_ENDING):
+        return slot                             # an MCP server's key: pointing it elsewhere would send another secret to that server
     if not mine and slot not in PER_ROLE and refs.is_ref(values.get(slot)):
         return values[slot].strip()[1:]
     if declared is not None and declared.default:
@@ -253,6 +255,9 @@ def secret_names() -> frozenset[str]:
     for s in roles:
         out.update(s.credentials)
         out.update(n for n in (s.connection, s.llm_key) if n)
+        if s.mcp:
+            from functions import mcp_tools
+            out.update(mcp_tools.keys(s.mcp))
         for t in s.tools:
             try: out.update(tools.get(t).credentials)
             except (KeyError, ValueError, LookupError): pass

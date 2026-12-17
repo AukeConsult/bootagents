@@ -67,7 +67,7 @@ IMPLEMENTATIONS: dict[str, dict] = {
     "sql": dict(
         cls="functions.core.sql_agent:SQLAgent", base="LLMAgent", build="bootagents-sql",
         about="An llm worker that is a general SQL interface to the database its skill names. It turns an instruction in words into "
-              "calls of five typed tools: sql_describe, sql_ensure_table (checks first, creates only a missing table), sql_select, "
+              "calls of six typed tools: sql_describe, sql_ensure_table (checks first, creates only a missing table), sql_select, sql_export (rows as a file), "
               "sql_insert (looks a row up by its key first, so it is not entered twice) and sql_update. The model never writes SQL, "
               "names are checked, values are bound parameters, and there is no delete or drop. Runs in its own executable."),
     "web": dict(

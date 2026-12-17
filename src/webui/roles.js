@@ -14,6 +14,8 @@ function rows(s) {
   add('Runnable', h('code', {}, s.runnable));
   add('Input', s.input);
   add('Output', s.output);
+  add('Returns', s.returns === 'json' && 'JSON, checked before it is sent');
+  add('Result size', s.max_result_tokens ? `at most about ${s.max_result_tokens} tokens` : '');
   add('Use when', s.use_when);
   add('Avoid when', s.avoid_when);
   add('Asks the user', s.asks_user);
@@ -39,6 +41,7 @@ function rows(s) {
     add('Table(s)', (s.table || []).length ? s.table.join(', ') : 'any table of the database');
     add('SQL tools', (s.sql_tools || []).length && list(s.sql_tools.map(n => [h('code', {}, n)])));
   }
+  add('MCP tools', s.mcp && s.mcp.length && list(s.mcp.map(m => [h('code', {}, m.server), ' ' + m.tools.join(', ')])));
   add('Tools', s.tools.length && list(s.tools.map(t => [h('code', {}, t.name), ' ' + t.description])));
   add('Credentials', s.credentials.length && [s.credentials.join(', '), h('small', {}, ' (names only; never in a task or a model query)')]);
   add('Values', s.values.length && h('table', {class: 'roledef'}, h('tr', {}, h('th', {}, 'Property'), h('th', {}, 'Value'), h('th', {}, 'Set by')),
@@ -76,7 +79,7 @@ async function show(under) {
   try { skills = await getSkills(under); } catch (err) { $('skcount').textContent = 'could not load the roles'; throw err; }
   cards.length = 0;
   for (const s of skills) {
-    const text = [s.name, s.description, s.use_when, s.avoid_when, s.kind, ...s.tools.map(t => t.name)].join(' ').toLowerCase();
+    const text = [s.name, s.description, s.use_when, s.avoid_when, s.kind, ...s.tools.map(t => t.name), ...(s.mcp || []).map(m => m.server)].join(' ').toLowerCase();
     cards.push({el: skillCard(s), kind: s.kind, text});
   }
   $('skills').replaceChildren(...cards.map(c => c.el));

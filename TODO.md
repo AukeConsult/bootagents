@@ -77,6 +77,31 @@ Planning and research need the large model; a summary, a check or a simple extra
 - [ ] A skillset limit or switch (`cheap_models: yes/no`) so one session can force the default model everywhere, and the token ledger records the model per role so the page can show a cost, not only a count.
 - [ ] Tests offline: the field is parsed and validated (unknown model refused), `chat` is called with the role's model, an empty field uses the default.
 
+## 5. Call a task in another bootagents installation (`kind: remote`)
+
+One way for an installation to reach out: a role here whose work is done by a role in another installation. To the planner it is
+an ordinary role (name, description, `use_when`, input, output). Today every agent listens unauthenticated on 127.0.0.1, so
+this needs an inbound side with its own security, not only a client.
+
+- [ ] Calling side: `core/remote_agent.py`, a connector (no model) with `endpoint` and a per-role `auth_token`; it sends the task
+  text as an A2A message and returns the result and its attachments, marked as data from outside.
+- [ ] Called side: a gateway runnable (`bootagents-gateway`), off by default and the only thing that listens beyond 127.0.0.1:
+  https (its own or behind a reverse proxy), one token per calling installation, only the roles the operator lists, run under a
+  skillset the operator sets as a floor.
+- [ ] Nothing sent by the caller widens anything: no credentials, values or role definitions travel. Depth, agent budget, token
+  limit and time limit travel and only go down (which also stops A calling B calling A).
+- [ ] A question the other side asks reaches the human here (`Pause`); token counts and the service id come back and go along.
+- [ ] Describing peer roles: the gateway lists what it offers, and an import step drafts local roles from it for a human to
+  review. The peer's text never reaches the planner unreviewed.
+- [ ] A peer on a private network (LAN, VPN) is refused by the public-address rule: allow it by a switch only the operator can
+  set, never a skill, skillset or web page.
+- [ ] Tests with two installations on one machine (separate work folders and registries): bad token, a role not listed, a loop,
+  an oversized attachment, and the token never in logs or results. Docs: README, AGENT_INTERFACES, CLAUDE.md.
+
+## 6. MCP: an LLM role calls tools of MCP servers
+
+The other way for an installation to reach out. The plan is in [MCP_PLAN.md](MCP_PLAN.md).
+
 ## Other suggestions
 
 Ordered roughly by value for the effort. Not decided: pick, cut or reorder.

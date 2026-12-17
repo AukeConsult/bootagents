@@ -6,7 +6,8 @@
               question (the task pauses with INPUT_REQUIRED and resumes with the answer).
   3. SPAWN    Loop and repeat agents start sub-agents (new processes, bounded by functions.task limits), forward
               their logs and questions upward, and wait for all their results.
-  4. FINISH   It sends one result back to its caller, then stops any sub-agents it started.
+  4. FINISH   It sends one result back to its caller (a text, and possibly attachments: functions.results), then stops any
+              sub-agents it started.
 
 This module holds the base class Agent and what all types share (Job, Done, Pause, Result). The six types are
 base classes of their own, each in its own module, and differ only in how they RUN (the work() method):
@@ -36,11 +37,11 @@ from abc import abstractmethod
 from dataclasses import dataclass
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
-from a2a.helpers import new_task_from_user_message, new_text_message, new_text_part
+from a2a.helpers import new_task_from_user_message, new_text_message
 from a2a.types import TaskState
 import skills
 from functions import llm, params, properties, requirements, skillset, trace, vault
-from functions import tokens
+from functions import results, tokens
 from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import serve
 from functions.task import MAX_AGENTS, SERVICE_KEY, Task, brief_of, parent_id_of, service_id, service_of, skillset_of, with_service
@@ -78,13 +79,22 @@ class Job:
         self.params = {}                       # the values of the parameters the role declares, taken at intake (Agent.load_params)
         self.layer, self.slots = {}, {}        # the skillset's setup for this task, and which stored credential each slot means
         self.sql_tools = None                  # the tools over this task's database (sql agents, built on first use)
+        self.remote_tools = None               # the tools of the role's MCP servers (llm agents, built on first use)
         self.asking = None                     # ("self", None) or ("child", role): whose answer we are waiting for
         self.pending_answer = None             # the human's answer to this agent's own question, until it is used
+        self.approving = None                  # the id of the tool call the human is being asked to approve
         # the LLM conversation (llm and loop agents)
         self.messages = [{"role": "user", "content": task.text}]
         self.queue = []                        # tool calls from the last model turn that still have to run
         self.tool_results = []                 # results of the calls that already ran, for the next model turn
         self.steps = self.asks = 0
+        # the result (functions.results)
+        self.attachments = []                  # files and binary objects that go with the result, the sub-agents' included
+        self.json_retried = False              # the model was asked once to give valid JSON (roles that return json)
+        self.shortened = False                 # asked once to compress an answer over its role's max_result_tokens
+        self.child_files = {}                  # role -> the attachments of that sub-agent's result, in the running round
+        self.round_attachments = []            # those of the round that just ended
+        self.child_texts = {}                  # name -> a sub-agent's whole result, for {{result:name}} in the answer
         self.ledger = tokens.Ledger()          # what the model calls of this agent and of every sub-agent below it cost, by role
         # delegation (loop agents)
         self.left = task.budget                # sub-agents this job may still start (itself and below)
@@ -217,7 +227,7 @@ class Agent(Runnable, AgentExecutor):
     async def execute(self, context, event_queue):
         tid = context.task_id
         up = TaskUpdater(event_queue, tid, context.context_id)
-        held = own = given = layer = slots = None                        # the task's own credentials, roles, parameters and setup in this context, undone at the end
+        held = own = given = layer = slots = box = None                  # the task's own credentials, roles, parameters and setup in this context, undone at the end
         try:
             job = self.jobs.get(tid)
             if job is None:                                              # 1. INTAKE: a new task
@@ -246,6 +256,7 @@ class Agent(Runnable, AgentExecutor):
                             service_of(context.message) or service_id(),          # the caller's, else this stack's
                             rules)
                 job = self.jobs[tid] = Job(task)
+                box = results.use(job.attachments)
                 job.secrets, job.roles, job.params, job.layer, job.slots = secrets, roles, values, store, targets
                 trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
@@ -255,6 +266,7 @@ class Agent(Runnable, AgentExecutor):
                 held = vault.use_task_secrets(job.secrets)
                 own = skills.use_embedded(job.roles) if job.roles else None
                 given, layer, slots = params.use(job.params), params.use_layer(job.layer), vault.use_aliases(job.slots)
+                box = results.use(job.attachments)
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
@@ -276,6 +288,7 @@ class Agent(Runnable, AgentExecutor):
             if given is not None: params.reset(given)
             if layer is not None: params.reset_layer(layer)
             if slots is not None: vault.reset_aliases(slots)
+            if box is not None: results.reset(box)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
@@ -293,10 +306,23 @@ class Agent(Runnable, AgentExecutor):
             return                                                       # the framework re-calls execute() on the reply
         await self.finish(job, up, outcome.text)                         # 4. FINISH
 
+    def result_text(self, text: str) -> tuple[str, str]:
+        """(the text to send, its media type). A role that `returns: json` sends nothing but JSON."""
+        text = vault.scrub(text)
+        if skills.get(self.role).returns != "json":
+            return text, results.type_of(text)
+        checked = results.as_json(text)
+        if checked is None:
+            raise RuntimeError(f"the {self.role} agent returns JSON, but its result is not valid JSON: {text[:300]}")
+        return checked, results.JSON
+
     async def finish(self, job: Job, up, text: str):
+        text, media_type = self.result_text(text)
+        attached = [results.make(a.name, a.data, a.media_type) for a in job.attachments]       # checked against what is held here
+        if attached: await self.say(up, "attached: " + results.describe(attached))
         await self.say(up, "finished")
-        trace.write(self.role, job.task.id, "result", text=text)
-        await up.add_artifact([new_text_part(vault.scrub(text))], name=f"{self.role} result",
+        trace.write(self.role, job.task.id, "result", text=text, **({"attachments": [a.info() for a in attached]} if attached else {}))
+        await up.add_artifact(results.parts(text, media_type, attached), name=f"{self.role} result",
                               metadata={tokens.KEY: job.ledger.to_dict(),        # every answer says what it cost, sub-agents included
                                         **({SERVICE_KEY: job.task.service_id} if job.task.service_id else {})})
         await up.complete()
