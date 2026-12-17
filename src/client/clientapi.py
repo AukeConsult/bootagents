@@ -234,6 +234,7 @@ async def skillset_options(request):
              for s in skills.load().values() if s.spawnable]
     credentials = sorted({n for s in skills.load().values() for n in skills.declared_credentials(s)} | setup.referenced())
     return JSONResponse({"roles": roles, "tools": skillset.known_tools(), "credentials": credentials,
+                         "tool_info": skillset.tool_info(),                      # what each tool does, for the form's list
                          "credential_info": skillset.credential_info(),          # who uses each, and whether .env has it (yes/no only)
                          "shared": shared_options(),                             # what the `values` section may set
                          "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,

@@ -133,8 +133,26 @@ form.f label.row > .chks { grid-column: 2; }
 .chks { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 4px 10px; margin: 2px 0 6px 162px; max-height: 190px; overflow: auto; }
 .chks.off { opacity: .45; }
 label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
-label.chk .embedbtn { display: none; margin-left: auto; font-size: 11px; padding: 0 6px; }
-label.chk input:checked ~ .embedbtn { display: inline-block; }
+/* the Skillsets page's lists of roles and tools: a search over a scrolling list, one row per item with what it does */
+.pick { margin: 0 0 8px 162px; border: 1px solid #ddd; border-radius: 8px; overflow: hidden; }
+.pickbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 8px; background: #f4f4f4; border-bottom: 1px solid #ddd; }
+.pickbar input[type=search] { flex: 1; min-width: 180px; padding: 3px 8px; font-size: 13px; }
+.picklist { max-height: 340px; overflow-y: auto; }
+.picklist > .none { display: block; padding: 8px 10px; }
+.pickrow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #eee; }
+.pickrow > label { flex: 1; min-width: 0; display: grid; grid-template-columns: auto auto 1fr; justify-items: start; align-items: center; column-gap: 8px; cursor: pointer; }
+.pickrow > label input { margin: 0; }
+.pickname { font-size: 14px; font-weight: 600; }
+.picktags { display: flex; gap: 6px; }
+.pickdesc { grid-column: 2 / -1; font-size: 13px; line-height: 1.35; color: #555; }
+.pickrow:has(input:checked) { background: #f3fbf8; }
+.picklist.all .pickrow > label { cursor: default; }
+.picklist.all .pickrow > label input { visibility: hidden; }
+.pickacts { display: flex; gap: 6px; flex: none; }
+.pickacts button { font-size: 12px; padding: 0 8px; }
+.pickacts .embedbtn { display: none; }
+.pickrow:has(input:checked) .embedbtn { display: inline-block; }
+@media (max-width: 760px) { .pick { margin-left: 0; } }
 .ownbox { margin: 8px 0; }
 .owncard { border: 1px solid #d8d8d8; border-radius: 6px; padding: 4px 10px; margin: 6px 0; background: #fff; }
 .owncard summary { cursor: pointer; font-weight: 600; }
