@@ -541,6 +541,21 @@ def known_tools() -> list[str]:
     return sorted(names)
 
 
+def tool_info() -> list[dict]:
+    """What the form shows of each of known_tools(): where the tool comes from, what it does and whether it changes data."""
+    from functions import mcp_definitions, sql, tools, web
+    made = [("function", tools._REGISTRY), ("web", web.make_tools(web.Fetcher(("*",)), "brave")),
+            ("site search", web.make_site_tools("search https://example.com/", ("*",))),
+            ("database", sql.make_tools(sql.SQLite(Path(env.ROOT) / "works" / "tool-info.db")))]   # described only, never opened
+    names = known_tools()                                                    # (it has loaded the registry)
+    rows = {name: {"name": name, "source": source, "description": t.description, "writes": t.writes}
+            for source, found in made for name, t in found.items()}
+    for t in mcp_definitions.offered():
+        name = f"{t['server']}__{t['tool']}"
+        rows[name] = {"name": name, "source": f"MCP {t['server']}", "description": t["description"], "writes": t["writes"]}
+    return [rows.get(n, {"name": n, "source": "", "description": "", "writes": False}) for n in names]
+
+
 def validate(sk: Skillset) -> None:
     """ValueError unless the skillset can be saved: a plain name, roles and tools that exist, sensible limits."""
     import skills

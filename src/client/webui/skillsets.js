@@ -10,6 +10,7 @@
 // A skillset holds no secret: a property takes a literal or @name, the name of a value in .env (set on the Setup page), and a secret
 // one only @name. "Shared values" sets a property for every role that has it; a role of the skillset sets its own.
 import {$, h} from './dom.js';
+import {showRole} from './roleview.js';
 import {getSkillsets, getSkillsetOptions, getSkillset, saveSkillset, deleteSkillset,
         previewSkillset, importSkillset, draftSkillset} from './api.js';
 
@@ -22,7 +23,7 @@ let openSelect = null;       // the "open a saved skillset" select
 const csv = text => text.split(',').map(s => s.trim()).filter(Boolean);
 
 // A list the skillset allows: a select (everything / only the ticked) over a grid of checkboxes. get() is null for "everything".
-function allowList(label, items, describe, onchange = () => {}) {
+function allowList(label, items, describe) {
   const mode = h('select', {}, h('option', {value: 'all'}, 'everything'), h('option', {value: 'some'}, 'only the ticked'));
   const boxes = items.map(i => {
     const box = h('input', {type: 'checkbox', value: i.value});
@@ -30,15 +31,70 @@ function allowList(label, items, describe, onchange = () => {}) {
   });
   const grid = h('div', {class: 'chks'}, ...boxes.map(b => b.el));
   const sync = () => { for (const b of boxes) b.box.disabled = mode.value === 'all'; grid.classList.toggle('off', mode.value === 'all'); };
-  mode.onchange = () => { sync(); onchange(); };
-  for (const b of boxes) b.box.onchange = onchange;
+  mode.onchange = sync;
   sync();
   return {
     el: h('div', {}, h('label', {class: 'row'}, h('span', {}, label), mode), grid),
     get: () => mode.value === 'all' ? null : boxes.filter(b => b.box.checked).map(b => b.box.value),
     set: v => { mode.value = v == null ? 'all' : 'some'; for (const b of boxes) b.box.checked = v != null && v.includes(b.box.value); sync(); },
-    uncheck: v => { for (const b of boxes) if (b.box.value === v) b.box.checked = false; },
     lock: on => { mode.disabled = on; for (const b of boxes) b.box.disabled = on || mode.value === 'all'; },
+  };
+}
+
+// The roles and the tools the skillset allows: a select (every one / only the ticked) over a search and a list with one row per
+// item that says what it does. get() is null for "every one", and then the rows have no checkboxes and are only there to be read.
+// An item is {name, tags: [[text, class]], description, acts: [buttons]}.
+function pickList(label, noun, items) {
+  const mode = h('select', {}, h('option', {value: 'all'}, `every ${noun}`), h('option', {value: 'some'}, 'only the ticked'));
+  const search = h('input', {type: 'search', placeholder: `Find a ${noun}: name or what it does`, 'aria-label': `find a ${noun}`});
+  const tickedOnly = h('input', {type: 'checkbox'});
+  const tickedLabel = h('label', {class: 'chk'}, tickedOnly, 'show ticked only');
+  const count = h('small', {'aria-live': 'polite'});
+  const none = h('small', {class: 'none'}, `No ${noun} matches.`);
+  const rows = items.map(i => {
+    const box = h('input', {type: 'checkbox', value: i.name});
+    const el = h('div', {class: 'pickrow'},
+      h('label', {}, box,
+        h('span', {class: 'pickname'}, i.name), ' ',
+        h('span', {class: 'picktags'}, ...i.tags.map(([text, more]) => h('span', {class: 'tag' + (more ? ` ${more}` : '')}, text))),
+        h('span', {class: 'pickdesc'}, i.description)),
+      h('div', {class: 'pickacts'}, ...(i.acts || [])));
+    return {box, el, text: [i.name, ...i.tags.map(t => t[0]), i.description].join(' ').toLowerCase()};
+  });
+  const list = h('div', {class: 'picklist'}, ...rows.map(r => r.el), none);
+  const summary = () => {
+    count.textContent = mode.value === 'all' ? `all ${rows.length} allowed` : `${rows.filter(r => r.box.checked).length} of ${rows.length} ticked`;
+  };
+  const filter = () => {                                        // not run by a tick: a row never vanishes under the pointer
+    const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const only = mode.value === 'some' && tickedOnly.checked;
+    for (const r of rows) r.el.hidden = (only && !r.box.checked) || !words.every(w => r.text.includes(w));
+    none.hidden = rows.some(r => !r.el.hidden);
+  };
+  const sync = () => {
+    const all = mode.value === 'all';
+    for (const r of rows) r.box.disabled = all;
+    list.classList.toggle('all', all);
+    tickedLabel.hidden = all;
+    summary();
+    filter();
+  };
+  mode.onchange = sync;
+  search.oninput = tickedOnly.onchange = filter;
+  search.onkeydown = ev => { if (ev.key === 'Enter') ev.preventDefault(); };      // Enter in the search must not save the skillset
+  for (const r of rows) r.box.onchange = summary;
+  sync();
+  return {
+    el: h('div', {}, h('label', {class: 'row'}, h('span', {}, label), mode),
+      h('div', {class: 'pick'}, h('div', {class: 'pickbar'}, search, tickedLabel, count), list)),
+    get: () => mode.value === 'all' ? null : rows.filter(r => r.box.checked).map(r => r.box.value),
+    set: v => {
+      mode.value = v == null ? 'all' : 'some';
+      for (const r of rows) r.box.checked = v != null && v.includes(r.box.value);
+      search.value = ''; tickedOnly.checked = false;
+      sync();
+    },
+    lock: on => { mode.disabled = on; for (const r of rows) r.box.disabled = on || mode.value === 'all'; },
   };
 }
 
@@ -238,9 +294,10 @@ function buildForm() {
   const f = {};
   f.name = h('input', {type: 'text', size: 30, maxLength: 80});
   f.description = h('input', {type: 'text', maxLength: 400});
-  f.roles = allowList('Roles that may run', o.roles.map(r => ({value: r.name, ...r})),
-    r => [h('span', {}, r.name, ' '), h('span', {class: 'tag' + (r.user ? ' user' : ''), title: r.description}, r.user ? `${r.kind} · yours` : r.kind),
-          h('button', {type: 'button', class: 'embedbtn', title: `add your own role to this skillset, based on ${r.name}`, onclick: () => addRole(f, r.name)}, '+ own')]);
+  f.roles = pickList('Roles that may run', 'role', o.roles.map(r => ({
+    name: r.name, description: r.description, tags: [[r.user ? `${r.kind} · yours` : r.kind, r.user ? 'user' : '']],
+    acts: [h('button', {type: 'button', class: 'embedbtn', title: `add your own role to this skillset, based on ${r.name}`, onclick: () => addRole(f, r.name)}, '+ own'),
+           h('button', {type: 'button', title: `everything about ${r.name}: when to use it and its rules`, onclick: () => showRole(r.name)}, 'details')]})));
   f.deny_roles = h('input', {type: 'text', placeholder: 'role, role (refused even if allowed above)'});
   f.own = [];                                                   // the roles this skillset defines: cards, see overlayCard
   f.ownList = h('div', {});
@@ -255,7 +312,8 @@ function buildForm() {
     h('div', {class: 'btns'}, addApi, addDatabase, addFiles),
     f.ownList);
   f.showOwn = () => { f.ownList.replaceChildren(...f.own.map(c => c.el), ...(f.own.length ? [] : [h('small', {class: 'none'}, 'None yet.')])); };
-  f.tools = allowList('Tools that may be called', o.tools.map(t => ({value: t})), t => h('code', {}, t.value));
+  f.tools = pickList('Tools that may be called', 'tool', o.tool_info.map(t => ({
+    name: t.name, description: t.description, tags: [[t.source, ''], ...(t.writes ? [['changes data', 'warn']] : [])]})));
   f.deny_tools = h('input', {type: 'text', placeholder: 'tool, tool (refused even if allowed above)'});
   f.credentials = allowList('Credentials handed down', o.credentials.map(c => ({value: c})), c => h('code', {}, c.value));
   f.values = sharedValues(o.shared);

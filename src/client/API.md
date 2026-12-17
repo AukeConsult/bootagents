@@ -127,7 +127,7 @@ Errors: 400 (the role breaks a rule), 404 (no such role), 409 (it cannot be dele
 | Call | `api.js` | Body | Answer |
 |---|---|---|---|
 | `GET /api/skillsets` | `getSkillsets` | | `[{name, description, builtin, summary, error, stored_as}]` |
-| `GET /api/skillset-options` | `getSkillsetOptions` | | roles, tools, credentials, shared values and limits for the form |
+| `GET /api/skillset-options` | `getSkillsetOptions` | | roles, tools (`tool_info`: what each does), credentials, shared values and limits for the form |
 | `GET /api/skillsets/{name}` | `getSkillset` | | the data form, plus `builtin`, `file`, `json`, `md`, `warnings`, `status` |
 | `POST /api/skillsets` | `saveSkillset` | the data form | `{name, warnings, status}` |
 | `POST /api/skillset-preview` | `previewSkillset` | the data form | `{json, md, problems, warnings, status}`; saves nothing |
