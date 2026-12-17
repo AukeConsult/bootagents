@@ -24,7 +24,26 @@ SKILLSET_KEY = "skillset"                 # the metadata key a session's skillse
 REQUEST_KEY = "request"                   # the metadata key the task request travels under, with each task sent down
 DEBUG_KEY = "debug"                       # marks a status update that carries a debug record, not a log line
 ASK_KEY = "ask"                           # on a question: "caller" when it is for the agent above and goes no further
+QUESTION_KEY = "question"                 # on a question: its id, which the answer names
+ANSWER_KEY = "answers"                    # on an answer: the id of the question; a message without it is a new request
+REQUEST_ID_KEY = "request_id"             # on what an agent sends about a task: the message id of the request it belongs to
+DONE_KEY = "request_done"                 # on a status update: this request has its result, the task stays open for the next
+BUDGET_KEY = "budget"                     # on a task going down: how many sub-agents it may start
+HOOK_KEY = "organizer"                    # on every message to an agent from an agent: where it reports the task's status
+DEPTH_KEY = "depth"                       # on a task going down: how deep in the tree it is
 SERVICE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}")
+TICKET = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+@dataclass(frozen=True)
+class Hook:
+    """Where the organizer of a task tree listens (functions.core.organizer). Only a port: the address is always this
+    computer's loopback, so a message cannot point an agent elsewhere. The ticket is a secret of one root task."""
+    port: int
+    ticket: str
+
+    def __repr__(self) -> str:                   # the ticket is never printed
+        return f"Hook(port={self.port})"
 
 
 def service_id() -> str:
@@ -140,6 +159,66 @@ def request_of(message):
     receiver must then refuse the task."""
     found = MessageToDict(message.metadata).get(REQUEST_KEY)
     return requests.DEFAULT if found is None else requests.from_wire(found)
+
+
+def with_budget(message, budget: int | None):
+    """Stamp on a task going down how many sub-agents it may start (nothing for None: the receiver's own limit holds)."""
+    if budget is not None: message.metadata.update({BUDGET_KEY: budget})
+    return message
+
+
+def budget_of(message) -> int | None:
+    """The budget a task message carries, None if none. ValueError if it is not a whole number from 0: the task must fail."""
+    found = MessageToDict(message.metadata).get(BUDGET_KEY)
+    if found is None:
+        return None
+    if isinstance(found, bool) or not isinstance(found, (int, float)) or found < 0 or found != int(found):
+        raise ValueError("the budget of a task is a whole number from 0")
+    return int(found)
+
+
+def with_hook(message, hook: "Hook | None"):
+    """Stamp the organizer's hook onto a message to a sub-agent (nothing without one)."""
+    if hook is not None: message.metadata.update({HOOK_KEY: {"port": hook.port, "ticket": hook.ticket}})
+    return message
+
+
+def hook_of(message) -> "Hook | None":
+    """The hook a message carries, None if none. ValueError if it is not a port and a ticket: the task must fail."""
+    found = MessageToDict(message.metadata).get(HOOK_KEY)
+    if found is None:
+        return None
+    port, ticket = (found.get("port"), found.get("ticket")) if isinstance(found, dict) else (None, None)
+    if (isinstance(port, bool) or not isinstance(port, (int, float)) or port != int(port) or not 0 < port < 65536
+            or not isinstance(ticket, str) or not TICKET.fullmatch(ticket)):
+        raise ValueError("the organizer hook of a task is a port and a ticket")
+    return Hook(int(port), ticket)
+
+
+def with_depth(message, depth: int):
+    """Stamp on a task going down how deep in the tree it is."""
+    message.metadata.update({DEPTH_KEY: depth})
+    return message
+
+
+def depth_of(message) -> int | None:
+    """The depth a task message carries, None if none. ValueError if it is not a whole number from 0."""
+    found = MessageToDict(message.metadata).get(DEPTH_KEY)
+    if found is None:
+        return None
+    if isinstance(found, bool) or not isinstance(found, (int, float)) or found < 0 or found != int(found):
+        raise ValueError("the depth of a task is a whole number from 0")
+    return int(found)
+
+
+def with_answer(message, question: str | None):
+    """Stamp a message as the answer to the question with this id (nothing without one)."""
+    if question: message.metadata.update({ANSWER_KEY: question})
+    return message
+
+
+def answer_of(message) -> str | None:
+    return str(MessageToDict(message.metadata).get(ANSWER_KEY) or "") or None
 
 
 def with_brief(message, brief: str):

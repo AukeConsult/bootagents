@@ -202,8 +202,10 @@ message carry the context around it:</p>
   <tr><td><code data-fill="metadata.skillset">skillset</code></td><td>The rules the session's skillset sets: which roles, tools and credentials the task and the sub-agents below it may use, and some limits. Every agent that receives it applies it and passes it down with each sub-agent task; a skillset that does not parse fails the task.</td></tr>
   <tr><td><code data-fill="metadata.brief">brief</code></td><td>What came before: earlier tasks of the same session and their results, as one text. LLM and loop agents put it into their prompt, a plain agent ignores it. It is never passed down to sub-agents: the parent writes their tasks itself.</td></tr>
   <tr><td><code data-fill="metadata.request">request</code></td><td>The <strong>task request</strong>: what the sender asks of <em>every</em> agent of the task, as JSON, for example <code>{"debug": true, "guardrails": {"read_only": true}}</code>. Set once by the sender; each parent passes it on to its sub-agents with what holds the parent added, never loosened. A model cannot set it. One that does not parse fails the task.</td></tr>
+  <tr><td><code data-fill="metadata.organizer">organizer</code></td><td>On every message from an agent to a sub-agent: the lead's port and a ticket for that request. The sub-agent reports the status of its task straight to the lead. It refuses a task without it, or with another lead's port; a client of your own sends none.</td></tr>
+  <tr><td><code data-fill="metadata.depth">depth</code></td><td>On a task going down: how deep in the tree it is. Sub-agent processes are shared, so it is not a property of the process.</td></tr>
 </table>
-<p>How the agent was started (role, depth, budget, parent port) is not in the message. It is on the agent's command line.</p>
+<p>How the agent was started (role, the most budget it may be given, the lead's port) is not in the message. It is on the agent's command line.</p>
 
 <h2>4. What comes back</h2>
 <p>The answer is a stream of states. Only four are used:</p>
@@ -244,11 +246,11 @@ it passes the question to its own caller. A web role that may read any site is n
 <p>Only loop and repeat agents start others. A loop agent has one extra tool, <code>spawn_subagents</code>: the model names the roles and writes
 one self-contained task for each. A call is one <em>round</em>:</p>
 <ol>
-  <li>the parent starts one process per sub-agent, using the <code>runnable</code> its skill names, with <code>--depth</code>, <code>--budget</code> and <code>--parent-port</code>, and credentials on the child's stdin (never on the command line or in a task);</li>
-  <li>each child binds a port, announces it, and the parent sends it its task;</li>
+  <li>the parent borrows one process per sub-agent from the lead. The lead keeps one per role and parameter set, and starts a new one when there is none, using the <code>runnable</code> the skill names, with <code>--depth</code>, <code>--budget</code> and <code>--parent-port</code>, and credentials on its stdin (never on the command line or in a task);</li>
+  <li>a new process binds a port and announces it; the parent sends it the task, with the lead's hook, and the sub-agent reports the task's status to the lead;</li>
   <li>the parent forwards their log lines and questions upward and waits for all of them;</li>
   <li>the results go back to the model as the tool result, one block per role. The model can spawn again or answer;</li>
-  <li>when the task is over the parent stops its children.</li>
+  <li>when the round is over the parent gives the processes back. The lead stops one that has been idle long enough.</li>
 </ol>
 <p>Spawning is bounded so a request cannot run away:</p>
 <table class="t">
@@ -286,7 +288,7 @@ SQLite is a single-file embedded database; DuckDB is …
 
 ## word_counter
 {"words": 12, "longest_word": "embedded"}</pre></li>
-  <li><strong>Clean up.</strong> The round ends: the parent stops its child processes. A repeated role in one call becomes <code>researcher_2</code>, <code>researcher_3</code>, so no result overwrites another.</li>
+  <li><strong>Clean up.</strong> The round ends: the parent gives the processes back to the lead, which keeps them for other tasks and stops the idle ones. A repeated role in one call becomes <code>researcher_2</code>, <code>researcher_3</code>, so no result overwrites another.</li>
 </ol>
 <p>This is what one child's stream looks like to its parent, for a plain agent, and what it is reduced to by the client helper
 (<code>functions.serve.consume</code>) that both the parent and <code>bootagents-send</code> use:</p>

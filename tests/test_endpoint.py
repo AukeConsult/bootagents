@@ -4,11 +4,14 @@ network and the model are simulated."""
 import asyncio, json
 from types import SimpleNamespace
 import httpx
+from a2a.helpers import new_text_message
 import pytest
 import skills
 from functions import request as requests
 from functions import env, llm, skillset as ss, vault, web
 from functions.core.loop_agent import LoopAgent
+from functions.core.organizer import Remote
+from functions.task import Hook, with_hook
 from functions.core.web_agent import WebAgent
 from test_agent import FakeUp, text
 from test_web import PUBLIC, REAL_FETCHER, Net, page
@@ -83,8 +86,14 @@ def run_task(monkeypatch, role, sk, *calls, parent_port=None):
 
     class Context:
         task_id, context_id = "t1", "c1"
-        message = SimpleNamespace(metadata={})
+        message = new_text_message("x", role=1)
         def get_user_input(self): return "Read the API."
+
+    if parent_port:                                          # a sub-agent: the hook of its lead, which takes its reports
+        with_hook(Context.message, Hook(parent_port, "t" * 32))
+
+        async def accept(self, data): return {"ok": True}
+        monkeypatch.setattr(Remote, "report", accept)
 
     class Events:
         async def enqueue_event(self, e): pass
@@ -186,7 +195,7 @@ def hand_down(monkeypatch, sk, roles):
 
     class Context:
         task_id, context_id = "t2", "c2"
-        message = SimpleNamespace(metadata={})
+        message = new_text_message("x", role=1)
         def get_user_input(self): return "Read both."
 
     class Events:

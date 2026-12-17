@@ -332,11 +332,11 @@ Each agent (`functions.core.agent.Agent`) works the same way, whether it is the 
    its standing instructions.
 2. **Run.** It works on the task, sending log lines back to its caller as status updates. How it works depends on its
    type (below). It may ask the human a question: the task pauses with `INPUT_REQUIRED` and resumes with the answer.
-3. **Spawn.** A loop agent whose task has independent parts starts sub-agents (new processes, roles chosen from the
-   skill catalog; for each role it starts the runnable that role's skill names), forwards their log lines and questions
+3. **Spawn.** A loop agent whose task has independent parts gives them to sub-agents (processes lent by the lead, roles
+   chosen from the skill catalog; for each role the runnable that role's skill names is started), forwards their log lines and questions
    upward, and waits for all their results.
-4. **Finish.** It sends one result back to its caller (a text, and possibly files: see "What an agent returns"), then stops
-   the sub-agents it started.
+4. **Finish.** It sends one result back to its caller (a text, and possibly files: see "What an agent returns"). The
+   sub-agent processes it used are kept for later tasks (see [Concurrency](#concurrency)).
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
 `    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question for the human travels up
@@ -346,9 +346,111 @@ failure reaches the caller as a `FAILED` task.
 
 **Limits** (in `functions/task.py`): at most 4 sub-agents per agent, a depth of 2 below the root, and 12 sub-agents
 for the whole request (each agent hands a share of its budget only to children that can start agents themselves, a loop agent
-or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose parent stops
+or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose lead stops
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
+
+## Concurrency
+
+Several things happen at the same time, and this section says which, and what waits for what.
+
+| situation | what happens |
+|---|---|
+| Two tasks sent to one agent | they run side by side |
+| A second request **for a task that is still running** (the same task id) | it waits for the preceding one, then runs |
+| Several sub-agents of one round | they run side by side |
+| Two tasks that need the same sub-agent | one process serves both, at the same time |
+
+### Tasks run side by side
+
+An agent is one process with one `asyncio` event loop. Each task is a coroutine of its own with its own state: the
+conversation, the tool calls still to run, the sub-agents, the credentials, parameters, rules and token count. While one
+task waits for a model, a tool or a human, the others go on. There is no thread per task and no queue between tasks. (Tool
+functions do run in threads, so that a slow one does not stop the loop.)
+
+There is no limit on how many tasks run at once. Each may start its own sub-agents up to its budget, and each makes its own
+model calls.
+
+### One task, one request at a time
+
+A message that names a running task is either an **answer** or a **request**:
+
+- An answer names the question it answers (message metadata `answers` = the `question` id that came on the question). It goes
+  straight to the agent.
+- Anything else is a new request. It waits in line, in the order of arrival, until the preceding request has its result.
+
+```mermaid
+sequenceDiagram
+    participant A as Caller 1
+    participant B as Caller 2
+    participant X as Agent
+    A->>X: request (new task)
+    B->>X: request for the same task
+    Note over B,X: waits in line
+    X->>A: question (question id q1)
+    A->>X: answer (answers q1)
+    X->>A: result of request 1, the task stays open
+    X->>B: result of request 2, the task is completed
+```
+
+- Each caller gets only its own request's log lines, result and token count.
+- A model agent takes the next request as the next turn of the same conversation. Other agents run it as new input.
+- A later request is held by the task's skillset and guardrails **and** its own, so it can only be tighter.
+- The task is completed when nothing waits. After that it takes no more requests: send a new task.
+- If the preceding request fails or is cancelled, the waiting ones are refused and never run.
+- Nothing waits for ever: at most 10 requests wait for one task, and one that has waited `BOOTAGENTS_QUEUE_SECONDS`
+  (default 600) is refused. A refusal is an error that says why.
+
+From Python: `send_task(url, "and make it shorter", task=task_id)`, with the id from `on_task=`. The web page always sends
+new tasks. An A2A client that is not this program's must send the `answers` metadata when it answers a question, or its
+message is taken as the next request and waits.
+
+### One lead keeps the sub-agent processes
+
+Starting a process takes seconds (more with a real model, whose library has to load). The agent at the top of the tree,
+normally the lead, is the **organizer** (`functions.core.organizer`): it alone starts, lends and stops sub-agent
+processes, and every agent below it borrows from it. It keeps the book in memory; there is no process file to get stuck.
+
+```mermaid
+sequenceDiagram
+    participant L as Lead (organizer)
+    participant P as Parent agent
+    participant S as Sub-agent process
+    P->>L: lend me a "researcher"
+    alt none for this parameter set
+        L->>S: start
+    end
+    L->>P: address and lease
+    P->>S: the sub-task, with the lead's hook
+    S->>L: status: accepted, running, waiting
+    S->>P: log lines and result
+    S->>L: status: finished
+    P->>L: release the lease
+```
+
+- A process is used again only for the same **parameter set**: the role and its definition, the skillset's own roles it
+  needs, the skillset's values, the parameters, the model and the credential values. Change any of them and another process
+  is started. (The task text, the skillset's allow and deny lists, guardrails, depth and budget travel with each task.)
+- So two different parents share one process, and a parent that ends does not take its sub-agents with it.
+- A process with no lease and no running task for `BOOTAGENTS_IDLE_SECONDS` (default 300; 0 = at once) is stopped. A
+  sub-agent that waits for an answer is not idle. The lead keeps at most 12 unused processes.
+- **Cancelling cascades to tasks, never to processes.** When a task is cancelled, fails or ends, every task below it is
+  stopped. A tool that is already running in its thread still finishes, including a write, unless it asks
+  `tools.cancelled()`.
+- A sub-agent that stops reporting for `BOOTAGENTS_LOST_SECONDS` (default 15) and does not answer is killed; whoever
+  waits for it gets an error. When the lead ends, every sub-agent ends.
+
+**The hook.** Every message from an agent to a sub-agent carries `organizer`: the lead's port and a ticket for that one
+request. The sub-agent reports each task straight to the lead, at every change and every few seconds: state, what it is
+doing, step and tokens. Never task text, results or values. `GET http://127.0.0.1:<lead>/organizer/tasks` shows the whole
+tree as it runs.
+
+Messages between agents have no login, so only a port travels (always this computer), a sub-agent takes tasks only with
+the hook of the lead that started it, and a top agent takes none. A ticket is worth nothing once its request has ended.
+An unused sub-agent holds its credentials until it is stopped; a shorter idle time shortens that.
+
+The log says `started sub-agent researcher (pid 4321)` or `reusing sub-agent …`; the lead prints a stop with its
+reason. `python -m evals.pool_live` tests all of this with real processes (see [Test](#test)).
 
 ## What an agent returns
 
@@ -1044,6 +1146,10 @@ contact (checked: the same request with a contact in the User-Agent is answered 
 it is only ever sent as part of the User-Agent of web requests. A site that asks the visitor to prove they are not a robot (Michelin
 Guide, Visit Oslo, anything behind a "Just a moment..." page) cannot be read by these roles at all, and they do not try to get round it.
 
+**`BOOTAGENTS_IDLE_SECONDS`** (default 300), **`BOOTAGENTS_QUEUE_SECONDS`** (default 600) and
+**`BOOTAGENTS_LOST_SECONDS`** (default 15) are how long an unused sub-agent process is kept, how long a request may wait
+for its task and how long a silent sub-agent is given before it is looked into (see [Concurrency](#concurrency)).
+
 **`BOOTAGENTS_SERVICE_ID`** names the service this stack runs for (letters, digits and `. _ : @ / -`, at most 64
 characters; anything else is ignored). It follows a task through every message between the agents: the task going down
 (also to each sub-agent, and the human's answers), and the log lines, questions, result and failure coming back all carry
@@ -1508,7 +1614,21 @@ the compact version of the same catalog.
 pytest
 ```
 
-These check the code, offline. How well the AI does each role's job is measured by the eval rig, run by hand with the real
+These check the code, offline. The parts everything else rests on (parallel tasks, the line of requests, kept
+sub-agent processes) are also tested with real processes and every step under a time limit, so that a hang is a failure:
+
+```powershell
+python -m evals.pool_live --offline
+```
+
+```powershell
+python -m evals.pool_live --runs 3
+```
+
+The first is free and is part of `pytest`; the second uses the real model and costs tokens. Both write a report to
+`works/evals/pool-<time>/`.
+
+How well the AI does each role's job is measured by the eval rig, run by hand with the real
 model (`python -m evals`): see [EVALUATION.md](EVALUATION.md) for the plan and [evals/README.md](evals/README.md) for the commands.
 
 ## Project layout

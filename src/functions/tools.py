@@ -19,7 +19,7 @@ model or a task:
         token = vault.get("github_token")      # only works inside a tool that declared it; see functions.vault
 
 What the function returns is scrubbed of every held credential value before it is passed on."""
-import asyncio, importlib, json
+import asyncio, contextvars, importlib, json
 from dataclasses import dataclass
 from typing import Callable
 
@@ -120,6 +120,25 @@ def args_from_task(t: Tool, text: str) -> dict:
     if not required: return {}
     if len(required) == 1 and props.get(required[0], {}).get("type") == "string": return {required[0]: text}
     raise ValueError(f"the task for {t.name} must be a JSON object with the fields: {', '.join(required)}")
+
+
+_stop: contextvars.ContextVar = contextvars.ContextVar("task_stop", default=None)     # set when the running task is over
+
+
+def use_stop(flag) -> contextvars.Token:
+    """The threading.Event of the running task; tools run in threads that see it (cancelled)."""
+    return _stop.set(flag)
+
+
+def reset_stop(token: contextvars.Token) -> None:
+    _stop.reset(token)
+
+
+def cancelled() -> bool:
+    """For a tool that takes long: whether its task was cancelled or failed, so it should stop. A thread cannot be
+    interrupted, so a tool that does not ask runs to its end."""
+    flag = _stop.get()
+    return flag is not None and flag.is_set()
 
 
 async def run(t: Tool, args: dict) -> str:

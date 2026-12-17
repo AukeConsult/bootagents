@@ -265,8 +265,8 @@ def test_the_offline_lead_plans_only_with_the_roles_it_is_offered():
 
 # ---------------------------------------------------------------- the enforcement
 
-def job_under(rules, left=5):
-    return SimpleNamespace(task=Task("t", "x", "lead", 0, 10, "", "", "", rules), left=left, guards=guards.NONE, asked_by_sub=False,
+def job_under(rules, left=5, depth=0):
+    return SimpleNamespace(task=Task("t", "x", "lead", depth, 10, "", "", "", rules), left=left, guards=guards.NONE, asked_by_sub=False,
                            ledger=SimpleNamespace(total=SimpleNamespace(total=0)))
 
 
@@ -288,7 +288,7 @@ def test_a_loop_agent_refuses_roles_the_skillset_does_not_allow():
 def test_the_spawn_tool_is_offered_only_within_the_skillsets_depth_and_roles():
     job = job_under(READONLY)
     assert [t["name"] for t in loop_agent(0).extra_tools(job)] == ["spawn_subagents"]
-    assert loop_agent(1).extra_tools(job) == []                                        # max_depth 1
+    assert loop_agent().extra_tools(job_under(READONLY, depth=1)) == []                 # max_depth 1
     assert loop_agent(0).extra_tools(job_under(ss.Skillset(name="n", roles=frozenset()))) == []     # no role to start
     assert loop_agent(0).extra_tools(job_under(None))
     assert loop_agent(0).max_depth(job) == 1 and loop_agent(0).max_depth(job_under(None)) > 1

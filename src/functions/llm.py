@@ -29,6 +29,7 @@ LIVE: bool | None = None                 # None: live when the role's key is the
 CACHE = os.environ.get("BOOTAGENTS_PROMPT_CACHE", "1") != "0"          # mark the prompt for the API's prompt cache (a repeat read costs a tenth)
 MAX_SUBAGENTS = MAX_CHILDREN
 ANSWER_TOKENS = 16_000                   # the most one answer of a model may be; a cut answer fails the task (Turn.cut)
+NEXT = "Next request for this task:\n"     # starts the turn of a request that waited for the task (LLMAgent.follow_up)
 CUT = ("max_tokens", "model_context_window_exceeded")      # stop reasons that mean the answer is not whole
 LEAD = "lead"
 SPAWN = "spawn_subagents"
@@ -293,8 +294,17 @@ def _offline_plan(request: str, roles=None) -> list[dict]:
         return [{"role": f"worker{i+1}", "task": p} for i, p in enumerate(parts[:MAX_SUBAGENTS])]
     return [{"role": r, "task": f"As the {r}: {request}"} for r in ("researcher", "analyst", "critic")]
 
+def _from_last_request(messages: list[dict]) -> list[dict]:
+    """The history from the newest request of the task on, which the offline stand-in works from (a live model reads all)."""
+    for i in range(len(messages) - 1, 0, -1):
+        content = messages[i]["content"]
+        if messages[i]["role"] == "user" and isinstance(content, str) and content.startswith(NEXT):
+            return [{"role": "user", "content": content[len(NEXT):]}, *messages[i + 1:]]
+    return messages
+
+
 async def _offline_chat(role: str, messages: list[dict], tools: list[dict]) -> Turn:
-    names = {t["name"] for t in tools}
+    names, messages = {t["name"] for t in tools}, _from_last_request(messages)
     task, last = messages[0]["content"], messages[-1]
     if role == CONTEXT:
         return _text_turn(offline_summary(task))
