@@ -18,7 +18,7 @@ ARG PYTHON=3.13
 FROM python:${PYTHON}-slim-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends binutils && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY pyproject.toml README.md AGENT_INTERFACES.md PROPERTIES.md SKILLS.md EVALUATION.md bootagents.spec ./
+COPY pyproject.toml README.md AGENT_INTERFACES.md PROPERTIES.md SKILLS.md TOOLS.md EVALUATION.md bootagents.spec ./
 COPY evals/README.md ./evals/README.md
 COPY src ./src
 RUN pip install --no-cache-dir ".[build]"

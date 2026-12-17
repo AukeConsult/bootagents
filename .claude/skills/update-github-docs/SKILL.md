@@ -26,6 +26,7 @@ git status --short
 | What changed | Where it is documented |
 |---|---|
 | A role, a handler's schema, the limits in `functions.task` | `SKILLS.md`, generated: `python -m skills --write SKILLS.md` |
+| A tool: added, removed, renamed, its description or who uses it | `TOOLS.md`, generated: `python -m skills --tools TOOLS.md` |
 | A property or a kind in `functions.properties` | `PROPERTIES.md`, generated: `python -m skills --properties PROPERTIES.md` |
 | `functions.core`, `serve`, the skill fields, the task contract | `AGENT_INTERFACES.md` |
 | A request or an answer of the page's API | `src/client/API.md` |

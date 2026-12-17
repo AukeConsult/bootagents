@@ -247,7 +247,9 @@ with one result. See README.md for the full description.
   roles can still delegate). `lead` is root-only. `SKILLS.md` at the project root is the generated planning document
   (`skills.catalog_markdown()`, written for an LLM to plan with; plain agents' input formats come from their handler's
   schema). After changing a skill file, a handler's schema or the limits in `functions.task`, run
-  `python -m skills --write SKILLS.md`; a test fails while it is stale. Never edit it by hand.
+  `python -m skills --write SKILLS.md`; a test fails while it is stale. Never edit it by hand. `TOOLS.md`
+  is the same kind of document for the tools (`functions.tool_index`): after adding or changing a tool, or which role uses
+  one, run `python -m skills --tools TOOLS.md`.
 - **Credentials** (`functions.vault`; README "Credentials"): values are in the git-ignored `.env`, never in `os.environ`
   (children inherit that) and never in a model query. A skill (`credentials:`) or `@tool(..., credentials=[...])` declares
   names; `skills.credentials_needed(role, root)` is what an agent holds (the root loop agent also holds every spawnable

@@ -327,7 +327,7 @@ python -m evals --list
 ## Reference
 
 The rest of this page is the detail. Other documents: [SKILLS.md](SKILLS.md) (every role),
-[PROPERTIES.md](PROPERTIES.md) (every setting a role can have), [AGENT_INTERFACES.md](AGENT_INTERFACES.md) (the protocol
+[TOOLS.md](TOOLS.md) (every tool and where its code is), [PROPERTIES.md](PROPERTIES.md) (every setting a role can have), [AGENT_INTERFACES.md](AGENT_INTERFACES.md) (the protocol
 between agents), [EVALUATION.md](EVALUATION.md) (how the roles are evaluated).
 
 ## The agent lifecycle
@@ -1735,6 +1735,7 @@ src/functions/      shared libraries (imported by the runnables, never started d
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
 src/skills/         agent skill catalog: one <role>.md per agent role (see below)
 SKILLS.md           the generated skills document for planning: roles, inputs, limits, planning rules
+TOOLS.md            the generated index of every tool and where its code is
 evals/              the eval rig: how well each role does its job, run by hand with the real model
 tests/
 ```

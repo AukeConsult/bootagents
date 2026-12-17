@@ -34,7 +34,7 @@ SKILLS = collect_data_files("skills", includes=["*.md"])                        
 WEBUI = collect_data_files("client.webui", includes=["*.html", "*.css", "*.js"])  # the monitor page, served from these files
 # The documentation the monitor's Documentation page shows (client.documents). The plans and review notes are not shipped.
 DOCS = [(os.path.join(SPECPATH, p), os.path.normpath(os.path.join("documentation", os.path.dirname(p))))
-        for p in ("README.md", "AGENT_INTERFACES.md", "src/client/API.md", "PROPERTIES.md", "SKILLS.md", "EVALUATION.md",
+        for p in ("README.md", "AGENT_INTERFACES.md", "src/client/API.md", "PROPERTIES.md", "SKILLS.md", "TOOLS.md", "EVALUATION.md",
                   "evals/README.md")]
 
 # The code that exists only in its own build (the main build's skill parser needs functions.web and functions.sql, which are

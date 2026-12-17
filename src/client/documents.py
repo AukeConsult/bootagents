@@ -12,6 +12,7 @@ DOCUMENTS = (
     ("frontend-api", "Frontend API", "Guides", "src/client/API.md"),
     ("properties", "Properties and credentials", "Reference", "PROPERTIES.md"),
     ("skills", "Agent skills", "Reference", "SKILLS.md"),
+    ("tools", "Tools", "Reference", "TOOLS.md"),
     ("evaluation", "Evaluating the agents", "Evaluation", "EVALUATION.md"),
     ("eval-rig", "Running the evals", "Evaluation", "evals/README.md"),
     ("mcp-plan", "MCP servers", "Plans", "MCP_PLAN.md"),
