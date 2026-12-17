@@ -6,7 +6,7 @@ from bootagents import server
 
 def tree(tmp_path):
     for folder, name in [("bootagents", "a.py"), ("functions", "b.py"), ("handlers", "c.py"), ("skills", "role.md"), ("skills", "notes.txt"),
-                         ("webui", "page.js"), ("bootagents", "__pycache__/x.py")]:
+                         ("client", "webui/page.js"), ("bootagents", "__pycache__/x.py")]:
         p = tmp_path / folder / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text("x", encoding="utf-8")

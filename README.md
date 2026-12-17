@@ -77,6 +77,8 @@ agents and how `bootagents-send lead "..."` finds the lead: no ports are wired t
 
 ### One request, step by step
 
+Which code handles each hop is in [The path of a sent task](#the-path-of-a-sent-task).
+
 ```mermaid
 sequenceDiagram
     actor You
@@ -179,6 +181,10 @@ flowchart LR
     intake --> toolcall["<b>Tool call</b><br/>allowed, schema-valid,<br/>within limits"]
     toolcall --> scrub["<b>Output</b><br/>secrets replaced,<br/>outside text flagged"]
 ```
+
+Four more things hold for every task, described under Reference: **guardrails** built into the agent classes, the **task
+request** that carries what you ask of all agents of one task, **debug records** of what every agent was given, did and
+answered, and a sub-agent's way to **ask the agent that started it**.
 
 ## Quick start
 
@@ -328,22 +334,125 @@ Each agent (`functions.core.agent.Agent`) works the same way, whether it is the 
    its standing instructions.
 2. **Run.** It works on the task, sending log lines back to its caller as status updates. How it works depends on its
    type (below). It may ask the human a question: the task pauses with `INPUT_REQUIRED` and resumes with the answer.
-3. **Spawn.** A loop agent whose task has independent parts starts sub-agents (new processes, roles chosen from the
-   skill catalog; for each role it starts the runnable that role's skill names), forwards their log lines and questions
+3. **Spawn.** A loop agent whose task has independent parts gives them to sub-agents (processes lent by the lead, roles
+   chosen from the skill catalog; for each role the runnable that role's skill names is started), forwards their log lines and questions
    upward, and waits for all their results.
-4. **Finish.** It sends one result back to its caller (a text, and possibly files: see "What an agent returns"), then stops
-   the sub-agents it started.
+4. **Finish.** It sends one result back to its caller (a text, and possibly files: see "What an agent returns"). The
+   sub-agent processes it used are kept for later tasks (see [Concurrency](#concurrency)).
 
 Log lines are forwarded verbatim up the tree, indented by depth, so the root sees the whole run, for example
-`    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question travels up through
-every parent to the human, and the answer travels back down. If a sub-agent fails, its parent fails too, and the
+`    [generalist] finished` under `  [worker2] spawning 2 sub-agent(s)`. A sub-agent's question for the human travels up
+through every parent, and the answer travels back down (one for its parent stays there: see
+[Asking the agent above](#asking-the-agent-above)). If a sub-agent fails, its parent fails too, and the
 failure reaches the caller as a `FAILED` task.
 
 **Limits** (in `functions/task.py`): at most 4 sub-agents per agent, a depth of 2 below the root, and 12 sub-agents
 for the whole request (each agent hands a share of its budget only to children that can start agents themselves, a loop agent
-or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose parent stops
+or a repeat agent; a web, sql, llm or plain sub-agent takes one agent and nothing more, so the rest is left for a later round). A sub-agent whose lead stops
 answering exits on its own. These process basics (context, logging, child processes, the parent watch) belong to
 `Runnable`, so any runnable has them; `Agent` adds only the A2A parts (tasks, status updates, questions, results).
+
+## Concurrency
+
+Several things happen at the same time, and this section says which, and what waits for what.
+
+| situation | what happens |
+|---|---|
+| Two tasks sent to one agent | they run side by side |
+| A second request **for a task that is still running** (the same task id) | it waits for the preceding one, then runs |
+| Several sub-agents of one round | they run side by side |
+| Two tasks that need the same sub-agent | one process serves both, at the same time |
+
+### Tasks run side by side
+
+An agent is one process with one `asyncio` event loop. Each task is a coroutine of its own with its own state: the
+conversation, the tool calls still to run, the sub-agents, the credentials, parameters, rules and token count. While one
+task waits for a model, a tool or a human, the others go on. There is no thread per task and no queue between tasks. (Tool
+functions do run in threads, so that a slow one does not stop the loop.)
+
+There is no limit on how many tasks run at once. Each may start its own sub-agents up to its budget, and each makes its own
+model calls.
+
+### One task, one request at a time
+
+A message that names a running task is either an **answer** or a **request**:
+
+- An answer names the question it answers (message metadata `answers` = the `question` id that came on the question). It goes
+  straight to the agent.
+- Anything else is a new request. It waits in line, in the order of arrival, until the preceding request has its result.
+
+```mermaid
+sequenceDiagram
+    participant A as Caller 1
+    participant B as Caller 2
+    participant X as Agent
+    A->>X: request (new task)
+    B->>X: request for the same task
+    Note over B,X: waits in line
+    X->>A: question (question id q1)
+    A->>X: answer (answers q1)
+    X->>A: result of request 1, the task stays open
+    X->>B: result of request 2, the task is completed
+```
+
+- Each caller gets only its own request's log lines, result and token count.
+- A model agent takes the next request as the next turn of the same conversation. Other agents run it as new input.
+- A later request is held by the task's skillset and guardrails **and** its own, so it can only be tighter.
+- The task is completed when nothing waits. After that it takes no more requests: send a new task.
+- If the preceding request fails or is cancelled, the waiting ones are refused and never run.
+- Nothing waits for ever: at most 10 requests wait for one task, and one that has waited `BOOTAGENTS_QUEUE_SECONDS`
+  (default 600) is refused. A refusal is an error that says why.
+
+From Python: `send_task(url, "and make it shorter", task=task_id)`, with the id from `on_task=`. The web page always sends
+new tasks. An A2A client that is not this program's must send the `answers` metadata when it answers a question, or its
+message is taken as the next request and waits.
+
+### One lead keeps the sub-agent processes
+
+Starting a process takes seconds (more with a real model, whose library has to load). The agent at the top of the tree,
+normally the lead, is the **organizer** (`functions.core.organizer`): it alone starts, lends and stops sub-agent
+processes, and every agent below it borrows from it. It keeps the book in memory; there is no process file to get stuck.
+
+```mermaid
+sequenceDiagram
+    participant L as Lead (organizer)
+    participant P as Parent agent
+    participant S as Sub-agent process
+    P->>L: lend me a "researcher"
+    alt none for this parameter set
+        L->>S: start
+    end
+    L->>P: address and lease
+    P->>S: the sub-task, with the lead's hook
+    S->>L: status: accepted, running, waiting
+    S->>P: log lines and result
+    S->>L: status: finished
+    P->>L: release the lease
+```
+
+- A process is used again only for the same **parameter set**: the role and its definition, the skillset's own roles it
+  needs, the skillset's values, the parameters, the model and the credential values. Change any of them and another process
+  is started. (The task text, the skillset's allow and deny lists, guardrails, depth and budget travel with each task.)
+- So two different parents share one process, and a parent that ends does not take its sub-agents with it.
+- A process with no lease and no running task for `BOOTAGENTS_IDLE_SECONDS` (default 300; 0 = at once) is stopped. A
+  sub-agent that waits for an answer is not idle. The lead keeps at most 12 unused processes.
+- **Cancelling cascades to tasks, never to processes.** When a task is cancelled, fails or ends, every task below it is
+  stopped. A tool that is already running in its thread still finishes, including a write, unless it asks
+  `tools.cancelled()`.
+- A sub-agent that stops reporting for `BOOTAGENTS_LOST_SECONDS` (default 15) and does not answer is killed; whoever
+  waits for it gets an error. When the lead ends, every sub-agent ends.
+
+**The hook.** Every message from an agent to a sub-agent carries `organizer`: the lead's port and a ticket for that one
+request. The sub-agent reports each task straight to the lead, at every change and every few seconds: state, what it is
+doing, step and tokens. Never task text, results or values. `GET http://127.0.0.1:<lead>/organizer/tasks` shows the whole
+tree as it runs.
+
+Messages between agents have no login, so only a port travels (always this computer), a sub-agent takes tasks only with
+the hook of the lead that started it, and a top agent takes none. A ticket is worth nothing once its request has ended.
+An unused sub-agent holds its credentials until it is stopped; a shorter idle time shortens that.
+
+The log says `started sub-agent researcher (pid 4321)` or `reusing sub-agent …`; the lead prints a stop with its
+reason. `python -m evals.pool_live` tests all of this with real processes (see [Test](#test)).
 
 ## What an agent returns
 
@@ -418,6 +527,142 @@ sub-agent roles keeps what goes into their caller's model small; a limit on the 
 around it is removed). A model that answers otherwise is asked once more; after that the task fails.
 
 An attachment of an earlier task cannot yet be used as input to a new one.
+
+## The task request
+
+Whoever sends a task can ask something of **every agent** that works on it. It is a short, fixed list, set once, passed down
+to each sub-agent, and out of a model's reach:
+
+| field | meaning |
+|---|---|
+| `debug` | every agent sends back a record of what it was given, each step and its result (below) |
+| `guardrails` | limits for this task, which can only tighten what already holds (below) |
+
+On the Tasks page these are the **debug** box and the folded **Guardrails** section; on the console `bootagents-send --debug
+--read-only --max-agents 2 ...`; in Python `send_task(url, text, request=Request(debug=True, guardrails=...), on_debug=...)`.
+It never holds a role's parameters, values or credentials.
+
+## Guardrails
+
+A guardrail is a limit that the code enforces, whatever the task text, a web page or a model says. They are **built into the
+agent classes**, at four levels, each only tighter than the one before:
+
+1. **The class**, always on: a web agent reads public addresses only and follows robots.txt; a sql agent has no delete, drop
+   or raw SQL; connectors only read; a change on an MCP server needs your yes; at most 4 sub-agents at a time, depth 2.
+2. **The role**, in its skill file: `read_only: yes`, `no_network: yes`, `max_tokens: 50000`, `max_seconds: 120`,
+   `max_steps: 3`, `max_agents: 2`, and `asks_user: never`, which takes the question tool away.
+3. **The skillset** of the session: which roles, tools and credentials there are, its limits, and its narrowed roles.
+4. **The task**: the guardrails of the task request, for that task and everything started for it.
+
+| guardrail | what it does |
+|---|---|
+| `read_only` | nothing that changes data is offered or run; a plain agent whose function writes refuses the task |
+| `no_network` | no web or API role, no MCP server, no function that uses the network |
+| `no_questions` | no question to you, so what would need your approval is refused |
+| `max_seconds`, `max_tokens`, `max_steps` | the task stops (tokens are counted per agent with its sub-agents, not exactly across parallel ones) |
+| `max_depth`, `max_children`, `max_agents`, `max_rounds` | fewer sub-agents and rounds |
+| `deny_roles`, `deny_tools` | those roles and tools are not used |
+| `input_filter` | what it names is taken out before a model is given it (below) |
+| `result_filter` | what it names is taken out before an agent returns it (below) |
+| `table`, `sites`, `operations`, `files`, `max_requests`, `max_bytes` | a narrower role of that kind |
+
+What an agent is held by, it hands on to its sub-agents. A refusal names the guardrail and whether the role or the task set it.
+The session keeps the guardrails with the task they were sent with. [PROPERTIES.md](PROPERTIES.md) has the list for each class.
+
+### Content filters
+
+`input_filter` guards what reaches a model, `result_filter` what an agent gives back. Both take a comma-separated list; an entry
+is a type the code knows, or words of your own:
+
+| entry | takes out |
+|---|---|
+| `email`, `phone`, `card`, `iban`, `ip`, `url` | addresses, numbers and links in their usual written forms (a card number only if its check digit is right) |
+| `secret` | the usual forms of API keys and tokens |
+| `text:Project Falcon` | those words, in any case |
+| `text:PRJ-*` | the same, with `*` for the rest of a word |
+
+A match becomes a mark such as `[filtered: email]`, so you see that something was taken out. A word that is neither a type nor
+`text:...` is refused, so that a misspelled type never leaves what it was meant for unfiltered.
+
+```powershell
+bootagents-send lead --input-filter email --input-filter phone --result-filter "text:Project Falcon" "summarize the tickets"
+```
+
+In a role file it is `input_filter: email, phone`; a skillset's role and a task can add filters, never remove one.
+
+- **Input:** the task, the earlier tasks sent with it, what tools, web pages, files, MCP servers and sub-agents return, and your
+  answers are filtered on their way to the model, in every agent of the task and in the summaries written about it. The role's own
+  instructions and settings are not filtered. The session keeps your task as you wrote it.
+- **Result:** the answer, text files, log lines, questions, failures and debug records are filtered before they leave the agent.
+  A file that is not text cannot be checked and is not returned. A call that changes data is refused if the filter would hide
+  part of it from you, because you cannot approve what you do not see.
+
+A filter goes by the form of what it looks for. It can miss what is written in an unusual way, and it does not stop someone who
+sets out to get round it (a model asked to spell an address out letter by letter does): it is a guard against passing data on
+by mistake.
+
+### One rule for each guardrail
+
+Each guardrail is declared once, in `functions/properties.py`, with the values it takes: its form, its smallest and largest
+value (the largest is the code's own limit, so `max_depth: 9` is refused, not silently ignored) and which kinds of role have it.
+Saving a role, saving a skillset's role, sending a task and the console all ask that declaration, and the Skills page builds its
+fields from it. A role that cannot work under its own guardrails (`read_only` with a tool that changes data) is refused when it
+is saved, with everything that is wrong listed at once.
+
+## Debug records
+
+Send a task with **debug** and each agent of it (the lead and every sub-agent) sends back a record of every step: the task it
+got and under which rules, what was given to the model (only what is new since the call before) and what the model answered,
+each tool, MCP and connector call with its arguments and result, rounds and verdicts, questions and answers, and the result with
+its tokens. The records travel the way log lines do, arrive while the task runs and are **stored in the session**, in the file
+`works/sessions/<name>.json` (a `debug` step per task) and in its Markdown form. The **Debug** page shows them as a tree of
+agents with one fold per step. Records are whole, with credential values replaced, and they hold whatever data the task carried.
+They are never part of the context sent with a later task. A session file may be 100 MB; a record that would pass that is not
+stored and the task's log says so. `bootagents-send --debug` writes them to a file and prints its path. `BOOTAGENTS_TRACE` still
+writes the same records to files in a folder.
+
+## How agents talk
+
+A sub-agent never talks to you or to another sub-agent: everything goes through the agent that started it. The
+[Interfaces page](#from-the-web-page) of the monitor shows the same with what each arrow is on the wire.
+
+```mermaid
+sequenceDiagram
+    participant H as Human
+    participant L as lead (depth 0)
+    participant G as generalist (depth 1)
+    participant R as researcher (depth 2)
+    Note over H,R: 1. The task goes down, each parent writing its sub-agents' tasks
+    H->>L: task + request
+    L->>G: sub-task
+    G->>R: sub-task
+    Note over H,R: 2. Log lines and debug records go up through every parent
+    R-->>G: log, debug (WORKING)
+    G-->>L: passed on
+    L-->>H: passed on
+    Note over G,R: 3. A question for the parent stops at the parent
+    R->>G: ask_caller "which year?" (INPUT_REQUIRED, ask: caller)
+    G->>R: answer_subagent "2026"
+    Note over H,R: 4. A question for the human is relayed by every parent, and so is the answer
+    R->>G: ask_user "a free one?" (INPUT_REQUIRED)
+    G->>L: [researcher] asks
+    L->>H: [generalist] asks
+    H->>L: answer
+    L->>G: answer
+    G->>R: answer
+    Note over H,R: 5. Results go up one level at a time
+    R->>G: result + files (COMPLETED)
+    G->>L: its own result + all files
+    L->>H: final result
+```
+
+## Asking the agent above
+
+A sub-agent that lacks something its parent may know asks it with `ask_caller`, at most three times in a task. The question
+does not reach you: the parent's model, which is waiting for its results, gets the question, answers it with what it has or says
+it has nothing, and then gets the results. A parent may first use its own tools, ask you, or ask its own caller. A repeat agent
+has no model and passes the question one step up. The log shows each exchange (`asks its caller: …`, `answered critic: …`).
+A web role that may read any site is not given the tool.
 
 ## The eight agent types
 
@@ -903,6 +1148,10 @@ contact (checked: the same request with a contact in the User-Agent is answered 
 it is only ever sent as part of the User-Agent of web requests. A site that asks the visitor to prove they are not a robot (Michelin
 Guide, Visit Oslo, anything behind a "Just a moment..." page) cannot be read by these roles at all, and they do not try to get round it.
 
+**`BOOTAGENTS_IDLE_SECONDS`** (default 300), **`BOOTAGENTS_QUEUE_SECONDS`** (default 600) and
+**`BOOTAGENTS_LOST_SECONDS`** (default 15) are how long an unused sub-agent process is kept, how long a request may wait
+for its task and how long a silent sub-agent is given before it is looked into (see [Concurrency](#concurrency)).
+
 **`BOOTAGENTS_SERVICE_ID`** names the service this stack runs for (letters, digits and `. _ : @ / -`, at most 64
 characters; anything else is ignored). It follows a task through every message between the agents: the task going down
 (also to each sub-agent, and the human's answers), and the log lines, questions, result and failure coming back all carry
@@ -916,10 +1165,10 @@ stores it under a top-level `settings` tag (see [The session](#the-session)).
 bootagents-server
 ```
 
-While you are changing the code, start it with `--reload`: it watches the `.py` and `.md` files under `src/` (`bootagents`, `functions`,
+While you are changing the code, start it with `--reload`: it watches the `.py` and `.md` files under `src/` (`bootagents`, `client`, `functions`,
 `handlers`, `skills`) and, a moment after you save, stops everything it started and starts it again on the same ports. A start that fails
 (a syntax error, say) or a process that dies is reported and the server starts again on the next save. A running task is lost on a restart
-(the session file keeps what had happened). Changes to the page itself (`src/webui`) need no restart, only a reload of the browser tab, and
+(the session file keeps what had happened). Changes to the page itself (`src/client/webui`) need no restart, only a reload of the browser tab, and
 your own skills (`works/skills`) are picked up without one. It is for development, not for the packaged exe.
 
 ```powershell
@@ -969,6 +1218,10 @@ The input and an empty log are added when you press Send, log lines, questions a
 on, and the result is added when it ends (a failure is a result with `"ok": false` and the reason as its text). The array
 is in time order, so tasks that run at the same time are mixed: group by `task_id`. `task_id` is the page's id for the
 task; `agent_task_id` is the id the agent gave it.
+
+A task sent with **debug** also has a step `{"type": "debug", "task_id", "role", "records": [...]}` (see
+[Debug records](#debug-records); the page is given only how many there are, and asks for them on the Debug page), and one sent
+with guardrails keeps them on its input step.
 
 **Context.** After each step of a task, that is when it is sent, when the agent asks a question, when you answer and
 when the run ends, the page asks the **context agent** (`bootagents-context`, port 9500, started by `bootagents-server`)
@@ -1085,12 +1338,49 @@ bootagents-send 9450 -q "buy milk"                 # -q hides the agent's log li
 bootagents-send lead -o out "the cities as a CSV file"   # -o saves the attached files in a folder
 "some text" | bootagents-send 9400                 # the task can come from stdin
 bootagents-send http://127.0.0.1:9400 "hi"         # or give a full URL
+bootagents-send lead --debug "compare two databases"      # writes what every agent did to debug-<time>.jsonl
+bootagents-send lead --read-only --max-agents 2 --deny-tool web_fetch "tidy the notes"    # guardrails for this task
 ```
 
 The agent's log lines go to stderr and only the result goes to stdout, so the output can be piped. If the agent asks a
 question, it is shown and your answer is read from the terminal. The exit code is 0 when the task completed, 1 when it
 failed and 2 when no agent is answering on that port. A plain agent needs its exact input format (see `SKILLS.md`),
 for example `bootagents-send note_editor '{"id": 1, "text": "new text"}'` for a running `note_editor`.
+
+### The path of a sent task
+
+A task goes from the browser to the **page process**, and from there to the agent you picked (the lead is preselected).
+The browser never talks to an agent itself.
+
+```mermaid
+flowchart LR
+    browser["<b>Browser</b><br/>app.js, api.js"] -->|"POST /api/tasks"| api["<b>Page process</b><br/>clientapi.py, runs.py"]
+    api -->|"A2A, serve.send_task"| agent["<b>The agent</b><br/>serve.py, agent.py"]
+    agent -->|"A2A, one per sub-task"| subs["<b>Sub-agents</b>"]
+    api -.->|"summary of each step"| context["<b>context agent</b>"]
+```
+
+1. **The browser** ([api.js](src/client/webui/api.js), `sendTask`) posts the agent's port and your text to
+   `POST /api/tasks`, with the send options: `context`, `history`, `debug` and `guardrails`.
+2. **The API** ([clientapi.py](src/client/clientapi.py), `start_task`) refuses the request unless it comes from this page,
+   the text and options are valid, the port belongs to a running top-level agent and the session's skillset allows its
+   role. It then answers with the run's id at once, without waiting for the agent.
+3. **The run** ([runs.py](src/client/runs.py), `Runs.start`) adds the task to the session and, in the background, calls
+   `send_task` ([serve.py](src/functions/serve.py)) for the agent at `http://127.0.0.1:<port>`. The message is your text.
+   What came before in the session, the service id, the skillset and the task request travel beside it, in the message
+   metadata.
+4. **The agent** receives it on its A2A server (`serve` in `serve.py`). A new task goes straight on; a later message for
+   a task that is still running waits its turn, unless it answers the open question. `Agent.execute`
+   ([agent.py](src/functions/core/agent.py)) checks that it may run the task, `work()` does it (the lead may start
+   sub-agents and send them tasks of their own) and `finish` returns one result.
+5. **On the way back** the agent streams its log lines, and `Runs.drive` puts them in the run and the session. Nothing is
+   pushed to the browser: the Tasks page reads `GET /api/session` and `GET /api/tasks` every second.
+6. **A question** pauses the task. The run waits in the state `asking`, the page shows an answer box and
+   `POST /api/tasks/<id>/answer` sends your reply to the same task, naming the question it answers.
+
+The console takes a shorter way: `bootagents-send` and `bootagents-demo` call `send_task` themselves, so there is no
+session, no earlier context and no skillset from the page. What the messages hold is described in
+[AGENT_INTERFACES.md](AGENT_INTERFACES.md).
 
 ## Agent skill catalog
 
@@ -1173,6 +1463,8 @@ skill's `handler` and a skill's `tools` are functions already registered with `@
 runs in the executable of its kind, and the name must be lowercase letters, digits and `_`, not a built-in role's (a file cannot
 replace `lead` or `researcher`) and not ending in `_` and a number. A file that breaks a rule is skipped and listed, with the
 reason, at the top of the Skills page, and never stops an agent from starting. `SKILLS.md` stays about the built-in roles.
+The form also takes the role's [guardrails](#guardrails): read only, no network, and its own limits of time, tokens, steps and
+sub-agents.
 
 ### Skillsets
 
@@ -1359,25 +1651,44 @@ the compact version of the same catalog.
 pytest
 ```
 
-These check the code, offline. How well the AI does each role's job is measured by the eval rig, run by hand with the real
+These check the code, offline. The parts everything else rests on (parallel tasks, the line of requests, kept
+sub-agent processes) are also tested with real processes and every step under a time limit, so that a hang is a failure:
+
+```powershell
+python -m evals.pool_live --offline
+```
+
+```powershell
+python -m evals.pool_live --runs 3
+```
+
+The first is free and is part of `pytest`; the second uses the real model and costs tokens. Both write a report to
+`works/evals/pool-<time>/`.
+
+How well the AI does each role's job is measured by the eval rig, run by hand with the real
 model (`python -m evals`): see [EVALUATION.md](EVALUATION.md) for the plan and [evals/README.md](evals/README.md) for the commands.
 
 ## Project layout
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
+src/bootagents/     the agent runnables and the server launcher (lead, worker, dummy, context, server: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
     sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
     lead.py         The root agent (prefers port 9300): a Worker that runs under the 'lead' skill
     context.py      The context agent (prefers port 9500): an LLM agent that writes the running summary of a task, after each step
     dummy.py        A dummy top-level plain agent (prefers port 9400): a PlainAgent that echoes its task, with no LLM
-    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
-    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
     server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
+src/client/         the human's side: the web page and the console clients (monitor, send, demo are runnables too)
+    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
-src/webui/         the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared top menu: html, css and ES modules (no build step); served by monitor.py
+    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
+    clientapi.py    The JSON API under /api that serves the page (monitor.py serves the page's files and runs the process)
+    API.md          That API documented: every call, what it takes and answers
+    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
+    webui/          the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared
+                    top menu: html, css and ES modules (no build step); served by monitor.py
 src/functions/      shared libraries (imported by the runnables, never started directly)
     core/           the core classes
         runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
@@ -1401,10 +1712,12 @@ src/functions/      shared libraries (imported by the runnables, never started d
     ports.py        Ports without a port authority: bind, announce, pid check (see "Ports")
     tools.py        Registry of Python functions agents can run: as a plain agent's handler or an LLM tool
     task.py         The task contract (Task, log format, caller id in message metadata) and the spawn limits
+    request.py      The task request: what the sender asks of every agent of a task (debug, guardrails)
+    guards.py       Guardrails as values: checked, combined (only ever tighter), and what they refuse
+    trace.py        The records of what an agent was given, did and answered: debug records and BOOTAGENTS_TRACE
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
     llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
-    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
     session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools

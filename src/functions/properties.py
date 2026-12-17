@@ -43,6 +43,125 @@ MAX_RESULT_TOKENS = 16_000           # the highest max_result_tokens a role may 
 DEFAULT_FILES = "*.txt, *.md, *.csv, *.tsv, *.json, *.xml, *.yaml, *.yml, *.log"      # the files a file store gives out
 
 
+# What a level may give a guardrail (functions.guards): how two values of it are put together is by its form, and every form
+# can only get tighter. FLAG: yes wins. NUMBER: the lower wins. DENY: names are added. ALLOW: only what both name. PATTERNS:
+# what is read must be allowed by every list.
+FLAG, NUMBER, DENY, ALLOW, PATTERNS = "flag", "number", "deny", "allow", "patterns"
+FILTER = "filter"                    # content taken out of text (functions.filters): the filters add up
+
+FILTER_TYPES = ("email", "phone", "card", "iban", "ip", "url", "secret")     # what the code knows how to find
+TEXT_FILTER = "text:"                # before words of one's own; * stands for the rest of a word
+MAX_FILTERS = 50
+FILTER_TEXT = (3, 200)               # the shortest and longest words: a shorter one would take out half of every text
+
+
+def filter_entries(name: str, value) -> list[str]:
+    """The entries of a content filter, checked and written one way. A word that is no type is refused and not taken as text to
+    look for: a misspelled type must not leave what it was meant for unfiltered."""
+    if not (isinstance(value, (list, tuple)) and len(value) <= MAX_FILTERS and all(isinstance(i, str) for i in value)):
+        raise ValueError(f"the guardrail {name} is a list of at most {MAX_FILTERS} filters")
+    least, most = FILTER_TEXT
+    out = []
+    for at, item in enumerate(value, 1):
+        item = item.strip()
+        if not item:
+            continue
+        if item.lower() in FILTER_TYPES:
+            item = item.lower()
+        else:
+            words = item[len(TEXT_FILTER):].strip() if item.lower().startswith(TEXT_FILTER) else ""
+            if (len(words.replace("*", "").replace(" ", "")) < least or len(words) > most or words.count("*") > 2
+                    or "," in words or any(ord(c) < 32 for c in words)):
+                raise ValueError(f"{name}: entry {at} is not a filter; write one of {', '.join(FILTER_TYPES)}, or "
+                                 f"{TEXT_FILTER}<words to take out, at least {least} characters, * for the rest of a word>")
+            item = TEXT_FILTER + words
+        if item not in out:
+            out.append(item)
+    return out
+
+
+# the limits built into the code (functions.task takes its own from here), and so the most a guardrail can ask for
+TOP_DEPTH = 2                        # the root agent is depth 0; an agent at this depth cannot spawn
+TOP_CHILDREN = 4                     # sub-agents one agent may start at a time
+TOP_AGENTS = 12                      # sub-agents a whole request may start
+TOP_ROUNDS = 10                      # rounds of a repeat role
+TOP_REQUESTS = 50                    # web requests of one task
+TOP_TOKENS = 10_000_000              # the largest token budget
+LEAST_TOKENS = 1_000                 # a smaller budget cannot pay for one model call
+TOP_NUMBER = 1_000_000_000           # for a number the code sets no limit of its own
+
+
+@dataclass(frozen=True)
+class Guard:
+    """One guardrail, with everything that says which values it takes. Every place that writes or changes one (a skill file, a
+    skillset's role or limits, a task request, the forms) asks this and nothing else."""
+    name: str
+    form: str
+    text: str                        # what it does, in a line
+    least: int = 1                   # NUMBER: the smallest value that means something
+    most: int = TOP_NUMBER           # NUMBER: the largest; a class may hold it lower (its `tops`)
+    label: str = ""                  # on a form
+    role: bool = False               # a role states it as a property of its own
+
+    def check(self, value, most: int | None = None):
+        """A FLAG's, a NUMBER's or a FILTER's value, strictly; `most` is the class's ceiling where the class is known. ValueError
+        names the guardrail and what it takes, never the refused value."""
+        if self.form == FILTER:
+            return filter_entries(self.name, value)
+        if self.form == FLAG:
+            if not isinstance(value, bool):
+                raise ValueError(f"the guardrail {self.name} is true or false")
+            return value
+        top = self.most if most is None else most
+        if not isinstance(value, int) or isinstance(value, bool) or not self.least <= value <= top:
+            raise ValueError(f"the guardrail {self.name} is a whole number from {self.least} to {top}")
+        return value
+
+    def read(self, value, most: int | None = None):
+        """`check`, of a value as a skill file or a form writes it: yes/no and digits in a text count, a list is written with
+        commas."""
+        if self.form == FILTER:
+            return self.check(value.split(",") if isinstance(value, str) else value)
+        if isinstance(value, str):
+            word = value.strip().lower()
+            if self.form == FLAG and word in ("yes", "true", "no", "false"):
+                value = word in ("yes", "true")
+            elif self.form == NUMBER and word.isdigit():
+                value = int(word)
+        try:
+            return self.check(value, most)
+        except ValueError:
+            top = self.most if most is None else most
+            raise ValueError(f"{self.name} is yes or no" if self.form == FLAG
+                             else f"{self.name} must be a number from {self.least} to {top}") from None
+
+
+MAX_SECONDS = Guard("max_seconds", NUMBER, "stop at the deadline", label="Max seconds", role=True)
+DENY_ROLES = Guard("deny_roles", DENY, "these roles refuse the task")
+READ_ONLY = Guard("read_only", FLAG, "nothing that changes data is offered or run", label="Read only", role=True)
+NO_NETWORK = Guard("no_network", FLAG, "no web or API role, no MCP server, no function marked as using the network",
+                   label="No network", role=True)
+MAX_BYTES = Guard("max_bytes", NUMBER, "a smaller answer or file limit", most=DEFAULT_BYTES)
+OPERATIONS = Guard("operations", ALLOW, "only these calls")
+FILES = Guard("files", PATTERNS, "only these files")
+MAX_TOKENS = Guard("max_tokens", NUMBER, "stop before the next model call once this many tokens are used", least=LEAST_TOKENS,
+                   most=TOP_TOKENS, label="Max tokens", role=True)
+MAX_STEPS = Guard("max_steps", NUMBER, "at most this many model turns", most=10, label="Max steps", role=True)
+NO_QUESTIONS = Guard("no_questions", FLAG, "no question to the human, so what needs their approval is refused")
+DENY_TOOLS = Guard("deny_tools", DENY, "these tools are not offered and not run")
+MAX_DEPTH = Guard("max_depth", NUMBER, "how deep sub-agents may nest", least=0, most=TOP_DEPTH, label="Max depth", role=True)
+MAX_CHILDREN = Guard("max_children", NUMBER, "sub-agents one agent starts at a time", least=0, most=TOP_CHILDREN,
+                     label="Max at a time", role=True)
+MAX_AGENTS = Guard("max_agents", NUMBER, "sub-agents the task may start", least=0, most=TOP_AGENTS, label="Max sub-agents",
+                   role=True)
+MAX_ROUNDS = Guard("max_rounds", NUMBER, "at most this many rounds", most=TOP_ROUNDS)
+TABLE = Guard("table", ALLOW, "only these tables")
+SITES = Guard("sites", PATTERNS, "only these sites")
+MAX_REQUESTS = Guard("max_requests", NUMBER, "at most this many web requests", most=TOP_REQUESTS)
+INPUT_FILTER = Guard("input_filter", FILTER, "taken out of what a model is given", label="Input filter", role=True)
+RESULT_FILTER = Guard("result_filter", FILTER, "taken out of what the agent returns", label="Result filter", role=True)
+
+
 @dataclass(frozen=True)
 class Property:
     name: str
@@ -54,6 +173,15 @@ class Property:
     skill_file: bool = True          # it may be written in a skill file
     per_role: bool = False           # a credential: each role has its own stored one, never a shared one
     shared: bool = False             # a skillset's `values` may set it for every role that has it
+
+
+_GUARD = dict(group=SETTING, skillset=NARROW)
+_SECONDS = Property("max_seconds", "Max seconds", "guardrail: how long one task may take", **_GUARD)
+_READ_ONLY = Property("read_only", "Read only", "guardrail (yes): nothing that changes data is offered or run", **_GUARD)
+_FILTERS = f"{', '.join(FILTER_TYPES)} or {TEXT_FILTER}<words>, comma-separated"
+_INPUT_FILTER = Property("input_filter", "Input filter", f"guardrail: taken out before a model is given it ({_FILTERS})", **_GUARD)
+_RESULT_FILTER = Property("result_filter", "Result filter", f"guardrail: taken out of what it returns ({_FILTERS})", **_GUARD)
+_NO_NETWORK = Property("no_network", "No network", "guardrail (yes): no MCP server and no function that uses the network", **_GUARD)
 
 
 class Agent:
@@ -76,17 +204,34 @@ class Agent:
         Property("credentials", "Credentials", "names of extra credentials it holds", CREDENTIAL, NARROW, default=()),
         Property("spawnable", "Spawnable", "no: the planner never picks it", default="yes"),
         Property("param", "Parameters", "its own settings, each declared as param.<name>", SETTING, POINT, shared=True),
+        _SECONDS,
+        _RESULT_FILTER,
     )
     one_of: tuple = ()
     drops: tuple = ()                # names a class above accepts that this one does not
     foreign = ""                     # what to say when another kind sets one of this kind's own properties
+    # guardrails: what holds an agent of this class whatever anyone says (fixed), what a role, a skillset or a task may
+    # tighten (guards, enforced by the class), and why one of the others cannot concern it (cannot; a test keeps every
+    # guardrail on one side or the other for every kind)
+    fixed: tuple = ("runs only a role of the catalog that the skillset allows", "credentials are removed from all it sends")
+    tops: dict = {}                  # where the class's own limit is lower than a guardrail's `most` (the code takes it from here)
+    guards: tuple = (MAX_SECONDS, DENY_ROLES, RESULT_FILTER)
+    cannot: dict = {
+        "input_filter": "it sends nothing to a model",
+        "max_bytes": "it reads nothing through a connector", "operations": "it has no operations", "files": "it reads no file store",
+        "max_tokens": "it calls no model", "max_steps": "it calls no model", "no_questions": "it never asks",
+        "deny_tools": "no model picks its tools", "max_depth": "it starts no agents", "max_children": "it starts no agents",
+        "max_agents": "it starts no agents", "max_rounds": "it runs no rounds", "table": "it has no database tools",
+        "sites": "it reads no web pages", "max_requests": "it makes no web requests"}
 
 
 class Plain(Agent):
     kind = "plain"
     needs = (Property("handler", "Function", "module.path:function, registered with @tool"),)
-    accepts = ()
+    accepts = (_READ_ONLY, _NO_NETWORK)
     foreign = "only a plain skill has a handler"
+    fixed = ("its input is checked against the function's schema", "a call times out")
+    guards = (READ_ONLY, NO_NETWORK)
 
 
 _TOKEN = Property("auth_token", "Token", "the token of the site or API it calls; each role has its own", CREDENTIAL, POINT,
@@ -104,6 +249,8 @@ class Connector(Plain):
                Property("max_bytes", "Max size", "the largest answer or file it reads, in bytes", SETTING, NARROW, default=DEFAULT_BYTES,
                         shared=True))
     drops = ("handler",)
+    fixed = ("its address and key come from configuration only",)
+    guards = (MAX_BYTES,)
 
 
 class API(Connector):
@@ -113,6 +260,8 @@ class API(Connector):
                         POINT, default=""),
                Property("auth_user", "User name", "the user name of auth: basic", SETTING, POINT, default=""))
     foreign = "only an api skill has auth, auth_name and auth_user"
+    fixed = ("GET only, no redirects, public addresses only",)
+    guards = (OPERATIONS, NO_NETWORK)
 
 
 class FileStore(Connector):
@@ -124,6 +273,8 @@ class FileStore(Connector):
                Property("operations", "Operations", "which of list, find and read it offers", SETTING, NARROW, default="list, find, read"))
     drops = ("auth", "auth_token")
     foreign = "only a files skill has store and files"
+    fixed = ("it only reads, inside its folder, and never gives key-like or hidden files",)
+    guards = (OPERATIONS, FILES)
 
 
 class LLM(Agent):
@@ -137,12 +288,24 @@ class LLM(Agent):
                         default="@llm_key", shared=True),
                Property("max_result_tokens", "Max result size", "how long its result may be, in tokens (about 4 characters each): its "
                         "model is told to compress to that and asked once more when it is longer; a result is never cut", SETTING,
-                        POINT, shared=True))
+                        POINT, shared=True),
+               Property("max_tokens", "Max tokens", "guardrail: the tokens one task may use, sub-agents included", **_GUARD),
+               Property("max_steps", "Max steps", "guardrail: the model turns one task may take", **_GUARD),
+               _READ_ONLY, _NO_NETWORK, _INPUT_FILTER)
+    fixed = ("its model calls only registered tools", "a limit of model turns", "at most 2 questions to the human",
+             "a call that changes data on an MCP server needs the human's yes", "an answer that was cut off fails the task")
+    guards = (MAX_TOKENS, MAX_STEPS, NO_QUESTIONS, DENY_TOOLS, READ_ONLY, NO_NETWORK, INPUT_FILTER)
+    tops = {"max_steps": 6}
 
 
 class Loop(LLM):
     kind = "loop"
-    accepts = ()
+    accepts = (Property("max_depth", "Max depth", "guardrail: how deep its sub-agents may nest (0: none)", **_GUARD),
+               Property("max_children", "Max at a time", "guardrail: sub-agents it starts at a time", **_GUARD),
+               Property("max_agents", "Max agents", "guardrail: sub-agents one task may start", **_GUARD))
+    fixed = (f"depth {TOP_DEPTH}, {TOP_CHILDREN} sub-agents at a time, {TOP_AGENTS} in all",)
+    guards = (MAX_DEPTH, MAX_CHILDREN, MAX_AGENTS)
+    tops = {"max_steps": 8}
 
 
 class Repeat(Loop):
@@ -150,8 +313,12 @@ class Repeat(Loop):
     needs = (Property("worker", "Worker role", "the role that does the task each round"),
              Property("check", "Checker role", "the role that says whether it is done"))
     accepts = (Property("max_rounds", "Max rounds", "how many rounds at most", SETTING, NARROW, default=DEFAULT_ROUNDS, shared=True),)
-    drops = ("tools", "mcp", "llm_model", "llm_key", "max_result_tokens")
+    drops = ("tools", "mcp", "llm_model", "llm_key", "max_result_tokens", "max_steps")
     foreign = "only a repeat skill has worker, check and max_rounds"
+    fixed = ("at most 10 rounds",)
+    guards = (MAX_ROUNDS,)
+    cannot = {"max_steps": "it has no model turns of its own", "no_questions": "it never asks on its own",
+              "deny_tools": "it has no tools"}
 
 
 class SQL(LLM):
@@ -164,6 +331,8 @@ class SQL(LLM):
                         SETTING, NARROW, default=(), shared=True),)
     drops = ("mcp",)
     foreign = "only a sql skill has a database, a connection or a table"
+    fixed = ("no delete, drop or raw SQL", "values are bound and type-checked", "each write is one transaction")
+    guards = (TABLE,)
 
 
 class Web(LLM):
@@ -181,6 +350,9 @@ class Web(LLM):
     )
     drops = ("mcp",)
     foreign = "only a web skill has sites, search, max_requests, endpoint and auth_header"
+    fixed = ("public addresses only", "robots.txt, size, time and rate limits", "it only reads")
+    tops = {"max_steps": 10}
+    guards = (SITES, MAX_REQUESTS)
 
 
 CLASSES = (Plain, Connector, API, FileStore, LLM, Loop, Repeat, SQL, Web)       # the hierarchy, for the document
@@ -265,6 +437,59 @@ def skill_file_keys() -> tuple[str, ...]:
 def settable(kind: str) -> tuple[str, ...]:
     """The properties a skillset's role based on a role of this kind may set."""
     return tuple(p.name for p in of(kind) if p.skillset != FIXED)
+
+
+def guards_of(cls: type[Agent]) -> tuple[tuple[Guard, ...], dict]:
+    """(the guardrails the class enforces, its own and inherited; why each of the others cannot concern it)."""
+    have, why = {}, {}
+    for c in chain(cls):
+        for g in c.__dict__.get("guards", ()):
+            have[g.name] = g
+            why.pop(g.name, None)
+        for name, reason in c.__dict__.get("cannot", {}).items():
+            have.pop(name, None)
+            why[name] = reason
+    return tuple(have.values()), {n: w for n, w in why.items() if n not in have}
+
+
+def fixed_of(cls: type[Agent]) -> tuple[str, ...]:
+    """What holds every agent of the class, whatever a role, a skillset or a task says."""
+    return tuple(line for c in chain(cls) for line in c.__dict__.get("fixed", ()))
+
+
+ALL_GUARDS: dict[str, Guard] = {g.name: g for c in (Agent, *CLASSES) for g in c.__dict__.get("guards", ())}
+ROLE_GUARDS: tuple[str, ...] = tuple(n for n, g in ALL_GUARDS.items() if g.role)
+
+
+def top_of(kind: str, name: str) -> int:
+    """The most a role of this kind may ask for of the NUMBER guardrail `name`: the class's own limit, else the guardrail's."""
+    top = ALL_GUARDS[name].most
+    for c in chain(DECLARATIONS[kind]):
+        top = c.__dict__.get("tops", {}).get(name, top)
+    return top
+
+
+def role_guards() -> list[dict]:
+    """The guardrails a role may state, as plain data for the pages: each with the kinds that have it and their ceiling."""
+    out = []
+    for name in ROLE_GUARDS:
+        g = ALL_GUARDS[name]
+        kinds = {kind: top_of(kind, name) for kind, cls in DECLARATIONS.items() if any(x.name == name for x in guards_of(cls)[0])}
+        out.append({"name": name, "label": g.label, "text": g.text, "form": g.form, "least": g.least, "kinds": kinds})
+    return out
+
+
+def role_guard_problem(kind: str, name: str, value) -> str:
+    """What is wrong with a role of this kind stating this value for the guardrail `name`, "" if nothing is."""
+    have, why = guards_of(DECLARATIONS[kind])
+    if name not in {g.name for g in have}:
+        return f"{name}: a {kind} role cannot have it, {why.get(name, 'it is not one of its guardrails')}"
+    guard = ALL_GUARDS[name]
+    try:
+        guard.read(value, top_of(kind, name) if guard.form == NUMBER else None)
+    except ValueError as e:
+        return str(e)
+    return ""
 
 
 def table(kind: str) -> list[dict]:
@@ -357,6 +582,19 @@ def markdown() -> str:
         "| (empty) | fixed: a skillset cannot set it (kind, code, instructions) |", "",
         "Notes added by a skillset role follow the standard instructions; they never replace them.", "",
     ]
+    out += [
+        "## Guardrails", "",
+        "Guardrails are built into the agent classes. Four levels, **each only tighter** than the one before:", "",
+        "1. **the class**: fixed in code, nothing turns it off;",
+        "2. **the role**: properties in its skill file (`read_only: yes`, `max_tokens: 50000`, and `asks_user: never`);",
+        "3. **the skillset**: its limits, and its own roles narrowing a standard one;",
+        "4. **the task**: the guardrails sent with it (the task request), for that task only.", "",
+        "An agent hands what holds it on to every sub-agent it starts.", "",
+        "| Class | Always on | A role, skillset or task may tighten |", "|---|---|---|",
+        *[f"| {c.__name__} | {'; '.join(c.__dict__.get('fixed', ())) or '(as the class above)'} | "
+          f"{', '.join(f'`{g.name}`' for g in c.__dict__.get('guards', ()))} |" for c in (Agent, *CLASSES)], "",
+        "A class has everything of the class above it. A kind that drops an inherited guardrail says why in `cannot`.", "",
+    ]
     for cls in (Agent, *CLASSES):
         parent = _parent(cls)
         title = ("Agent (every role)" if cls is Agent else f"{cls.__name__} (kind `{cls.kind}`)" if cls.kind
@@ -385,9 +623,10 @@ def markdown() -> str:
 # the fields of a parsed skill that hold a property (the others every kind has)
 _SKILL_FIELDS = ("handler", "tools", "worker", "check", "max_rounds", "database", "connection", "table", "sites", "search",
                  "max_requests", "endpoint", "auth_header", "llm_model", "llm_key", "max_result_tokens", "auth", "auth_name", "auth_user", "operations",
-                  "max_bytes", "store", "files", "mcp")
+                  "max_bytes", "store", "files", "mcp", "max_seconds", "read_only", "no_network", "max_tokens", "max_steps",
+                  "max_depth", "max_children", "max_agents")
 
 
 def undeclared(skill, supports) -> list[str]:
     """The properties a parsed skill sets that `supports` (the names an agent class declares) does not have."""
-    return [n for n in _SKILL_FIELDS if getattr(skill, n, None) and n not in supports]
+    return [n for n in _SKILL_FIELDS if getattr(skill, n, None) not in (None, False, "", ()) and n not in supports]

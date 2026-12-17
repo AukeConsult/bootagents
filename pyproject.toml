@@ -22,15 +22,15 @@ build = ["pyinstaller"]
 
 [project.scripts]
 bootagents = "bootagents.__main__:main"
-bootagents-demo = "bootagents.demo:main"
+bootagents-demo = "client.demo:main"
 bootagents-lead = "bootagents.lead:main"
 bootagents-dummy = "bootagents.dummy:main"
 bootagents-context = "bootagents.context:main"
-bootagents-send = "bootagents.send:main"
+bootagents-send = "client.send:main"
 bootagents-worker = "bootagents.worker:main"
 bootagents-web = "bootagents.web_worker:main"
 bootagents-sql = "bootagents.sql_worker:main"
-bootagents-monitor = "bootagents.monitor:main"
+bootagents-monitor = "client.monitor:main"
 bootagents-server = "bootagents.server:main"
 
 [tool.setuptools.packages.find]
@@ -38,7 +38,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 skills = ["*.md"]
-webui = ["*.html", "*.css", "*.js"]
+"client.webui" = ["*.html", "*.css", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

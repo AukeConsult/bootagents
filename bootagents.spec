@@ -31,7 +31,7 @@ SRC = os.path.join(SPECPATH, "src")
 BASE = ("functions", "handlers", "skills", "a2a", "uvicorn", "anthropic")      # every build needs these
 ENTRY = [os.path.join(SRC, "bootagents", "__main__.py")]
 SKILLS = collect_data_files("skills", includes=["*.md"])                         # the skill catalog is read from these files
-WEBUI = collect_data_files("webui", includes=["*.html", "*.css", "*.js"])        # the monitor page, served from these files
+WEBUI = collect_data_files("client.webui", includes=["*.html", "*.css", "*.js"])  # the monitor page, served from these files
 
 # The code that exists only in its own build (the main build's skill parser needs functions.web and functions.sql, which are
 # small: the heavy part, the browser, will be imported only by functions.core.web_agent's side).
@@ -52,7 +52,7 @@ def modules(*packages):
 
 # the main build: everything except the web and sql agent classes (it keeps the small bootagents.web_worker and
 # bootagents.sql_worker stubs, which is how a lead resolves the runnable of a web or sql role)
-build("bootagents", modules("bootagents", *BASE), ONLY_WEB + ONLY_SQL + ["playwright"])
+build("bootagents", modules("bootagents", "client", *BASE), ONLY_WEB + ONLY_SQL + ["playwright"])
 # the web build: the worker plus the web agent class. Add the browser here when it exists, e.g.
 #     modules("playwright") + collect_data_files("playwright") in hidden, and its driver in binaries.
 build("bootagents-web", LEAF + ["bootagents.web_worker"] + modules(*BASE), ONLY_SQL)

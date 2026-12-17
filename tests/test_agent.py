@@ -6,7 +6,7 @@ from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 from bootagents.dummy import Dummy
 from bootagents.lead import Lead
-from bootagents.monitor import tree_order
+from client.clientapi import tree_order
 from bootagents.worker import Worker
 from functions import llm
 from functions.core.agent import Agent, Done, Job, Pause, wait_for_card
@@ -108,7 +108,7 @@ def script(monkeypatch, *turns):
     monkeypatch.setattr(llm, "chat", chat)
     return seen
 
-def job_for(role, text="do it", budget=12): return Job(Task("tid-1", text, role, budget=budget))
+def job_for(role, text="do it", budget=12, depth=0): return Job(Task("tid-1", text, role, depth, budget=budget))
 def call(name, **args): return llm._call_turn(name, args)
 def text(t): return llm._text_turn(t)
 def work(agent, job): return asyncio.run(agent.work(job, FakeUp()))
@@ -222,7 +222,7 @@ def test_only_loop_agents_are_offered_the_spawn_tool():
 
 def test_the_spawn_tool_disappears_at_max_depth_or_without_budget():
     job = job_for("generalist")
-    assert FakeLoop("g", 9400, depth=MAX_DEPTH).extra_tools(job) == []
+    assert FakeLoop("g", 9400).extra_tools(job_for("generalist", depth=MAX_DEPTH)) == []
     job.left = 0
     assert FakeLoop("g", 9400).extra_tools(job) == []
 
@@ -296,11 +296,12 @@ def test_each_round_is_charged_to_the_budget_so_the_request_stays_bounded(monkey
         agent, job, up = Real("lead", 9300), job_for("lead", budget=12), FakeUp()
         two = [{"role": "a", "task": "x"}, {"role": "b", "task": "y"}]
         await agent.start_round(job, up, "c1", two)
-        assert (job.left, agent.budgets) == (12 - 2 * (1 + 4), [5, 5])    # each child may start up to 4 of its own
+        shares = lambda: [s["budget"] for s in job.subtasks]                # what goes to each child with its task
+        assert (job.left, shares()) == (12 - 2 * (1 + 4), [5, 5])         # each child may start up to 4 of its own
         agent.end_round(job)
         await agent.start_round(job, up, "c2", two + [{"role": "c", "task": "z"}])
         assert len(job.subtasks) == 2 and job.left == 0                    # only 2 agents were left in the budget
-        assert agent.budgets[2:] == [0, 0]                                 # and those children cannot start any
+        assert shares() == [0, 0]                                          # and those children cannot start any
         agent.end_round(job)
         assert agent.extra_tools(job) == []                                # nothing left, so no spawn tool is offered
     asyncio.run(go())
@@ -328,7 +329,7 @@ def test_leaf_sub_agents_take_one_agent_each_so_the_lead_can_start_more_rounds(m
     async def go():
         agent, job, up = Real("lead", 9300), job_for("lead", budget=6), FakeUp()
         await agent.start_round(job, up, "c1", [{"role": "web_researcher", "task": "x"}, {"role": "web_reader", "task": "y"}])
-        assert (job.left, agent.budgets) == (4, [0, 0])                    # two agents spent, four left for the next round
+        assert (job.left, [s["budget"] for s in job.subtasks]) == (4, [0, 0])     # two agents spent, four left
         agent.end_round(job)
         await agent.start_round(job, up, "c2", [{"role": "fact_checker", "task": "z"}, {"role": "sql", "task": "w"}])
         assert job.left == 2 and len(job.subtasks) == 2
@@ -371,8 +372,8 @@ def test_a_failing_sub_agent_fails_the_parent(monkeypatch):
 
 def test_a_spawn_call_at_max_depth_is_refused_not_obeyed(monkeypatch):
     script(monkeypatch, call("spawn_subagents", subagents=[{"role": "critic", "task": "a"}]), text("gave up"))
-    job = job_for("lead")
-    assert work(FakeLoop("lead", 9300, depth=MAX_DEPTH), job) == Done("gave up")
+    job = job_for("lead", depth=MAX_DEPTH)
+    assert work(FakeLoop("lead", 9300), job) == Done("gave up")
     assert tool_results(job)[0]["is_error"] is True
 
 

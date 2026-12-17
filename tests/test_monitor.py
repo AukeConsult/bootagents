@@ -4,14 +4,14 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from bootagents.context import Context
 from bootagents.dummy import Dummy
 from bootagents.worker import Worker
 from functions import context, sql
 from functions.core.agent import wait_for_card
 from functions.core.runnable import free_port
-from functions.runs import Runs
+from client.runs import Runs
 
 LOCAL = "http://127.0.0.1:9000"
 JSON = {"Content-Type": "application/json"}
@@ -22,10 +22,10 @@ def registry(tmp_path, monkeypatch):
     """A private registry the agents (child processes) write to and the monitor reads from."""
     monkeypatch.delenv("LLM_CORE_API_KEY", raising=False)
     monkeypatch.setenv("A2A_REGISTRY", str(tmp_path / "registry"))
-    monkeypatch.setattr(monitor, "REG", tmp_path / "registry")
+    monkeypatch.setattr(clientapi, "REG", tmp_path / "registry")
     monkeypatch.setattr("functions.registry.REG", tmp_path / "registry")
-    monkeypatch.setattr(monitor, "RUNS", Runs())
-    monkeypatch.setattr(monitor, "MISSING", {})
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "MISSING", {})
     (tmp_path / "registry").mkdir()
     return tmp_path / "registry"
 
@@ -100,8 +100,8 @@ def test_the_page_runs_only_its_own_scripts(client):
         assert not re.search(r"<script(?![^>]*\bsrc=)", r.text) and not re.search(r"\son\w+=", r.text)   # no inline script or handler
 
 
-@pytest.mark.parametrize("path", ["/static/nope.js", "/static/__init__.py", "/static/index.html", "/static/agents.html", "/static/../bootagents/monitor.py",
-                                  "/static/%2e%2e/bootagents/monitor.py", "/static/..%5Cbootagents%5Cmonitor.py", "/static/"])
+@pytest.mark.parametrize("path", ["/static/nope.js", "/static/__init__.py", "/static/index.html", "/static/agents.html", "/static/../monitor.py",
+                                  "/static/%2e%2e/monitor.py", "/static/..%5Cmonitor.py", "/static/"])
 def test_only_the_listed_files_are_served(client, path):
     assert client.get(path).status_code == 404
 
@@ -202,7 +202,7 @@ def test_another_host_name_is_refused_so_dns_rebinding_cannot_reach_it(registry)
 def test_a_cross_site_origin_is_refused(client, registry):
     register(registry, 9400)
     r = client.post("/api/tasks", json={"port": 9400, "text": "x"}, headers={"Origin": "http://evil.example"})
-    assert r.status_code == 403 and monitor.RUNS.list() == []
+    assert r.status_code == 403 and clientapi.RUNS.list() == []
 
 
 def test_the_pages_own_origin_is_accepted(client, registry):
@@ -214,7 +214,7 @@ def test_the_pages_own_origin_is_accepted(client, registry):
 def test_writes_must_be_json(client, registry):
     register(registry, 9400)
     r = client.post("/api/tasks", content='{"port": 9400, "text": "x"}', headers={"Content-Type": "text/plain"})
-    assert r.status_code == 415 and monitor.RUNS.list() == []
+    assert r.status_code == 415 and clientapi.RUNS.list() == []
 
 
 @pytest.mark.parametrize("body", [None, [], {}, {"port": "x", "text": "t"}, {"port": 9400}, {"port": 9400, "text": "  "},
@@ -230,7 +230,7 @@ def test_a_task_goes_only_to_a_registered_top_level_agent(client, registry):
     for port in (9500, 8080):                                                       # a sub-agent, and an unknown port
         r = client.post("/api/tasks", json={"port": port, "text": "x"})
         assert r.status_code == 404
-    assert monitor.RUNS.list() == []
+    assert clientapi.RUNS.list() == []
 
 
 def test_the_agent_list_carries_each_roles_input_and_output(client, registry):
@@ -253,24 +253,24 @@ def test_an_agent_that_does_not_answer_is_shown_as_down_but_its_entry_is_kept(cl
     port = int(next(registry.glob("*.json")).stem)
     for _ in range(2):
         assert [(i["port"], i["up"]) for i in client.get("/api").json()] == [(port, False)]
-    assert (registry / f"{port}.json").exists() and port in monitor.MISSING
+    assert (registry / f"{port}.json").exists() and port in clientapi.MISSING
 
 
 def test_a_silent_agent_is_removed_only_after_the_grace_period(client, registry):
     register(registry, free_port())
     port = int(next(registry.glob("*.json")).stem)
     client.get("/api")
-    monitor.MISSING[port] -= monitor.GRACE + 1                                       # silent for longer than the grace period
+    clientapi.MISSING[port] -= clientapi.GRACE + 1                                       # silent for longer than the grace period
     assert client.get("/api").json()[0]["up"] is False                               # still reported down this time
-    assert not (registry / f"{port}.json").exists() and port not in monitor.MISSING  # but the stale entry is gone
+    assert not (registry / f"{port}.json").exists() and port not in clientapi.MISSING  # but the stale entry is gone
     assert client.get("/api").json() == []
 
 
 def test_an_agent_that_answers_again_is_forgiven(client, registry):
     with agent(Dummy, "dummy", registry) as port:
-        monitor.MISSING[port] = time.time() - monitor.GRACE - 5                      # it had been silent for a long time
+        clientapi.MISSING[port] = time.time() - clientapi.GRACE - 5                      # it had been silent for a long time
         item = client.get("/api").json()[0]
-        assert item["up"] is True and port not in monitor.MISSING and (registry / f"{port}.json").exists()
+        assert item["up"] is True and port not in clientapi.MISSING and (registry / f"{port}.json").exists()
 
 
 def wait_until(check, timeout=60):
@@ -283,7 +283,7 @@ def wait_until(check, timeout=60):
 
 
 def test_the_context_agent_writes_a_summary_after_each_step_of_a_task(client, registry, monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs(summarizer=monitor.summarize))
+    monkeypatch.setattr(clientapi, "RUNS", Runs(summarizer=clientapi.summarize))
     with agent(Dummy, "dummy", registry) as port, agent(Context, "context", registry):
         run_id = client.post("/api/tasks", json={"port": port, "text": "hello context"}).json()["id"]
         wait_for(client, run_id, "completed")
@@ -296,8 +296,8 @@ def test_the_context_agent_writes_a_summary_after_each_step_of_a_task(client, re
 
 
 def test_without_a_context_agent_there_are_no_summaries_and_nothing_breaks(client, registry, monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs(summarizer=monitor.summarize))
-    assert asyncio.run(monitor.summarize("Goal: x")) is None and monitor.context_agent() is None
+    monkeypatch.setattr(clientapi, "RUNS", Runs(summarizer=clientapi.summarize))
+    assert asyncio.run(clientapi.summarize("Goal: x")) is None and clientapi.context_agent() is None
     with agent(Dummy, "dummy", registry) as port:
         run_id = client.post("/api/tasks", json={"port": port, "text": "hello"}).json()["id"]
         wait_for(client, run_id, "completed")
@@ -307,9 +307,9 @@ def test_without_a_context_agent_there_are_no_summaries_and_nothing_breaks(clien
 
 def test_only_a_running_top_level_context_agent_is_used(registry):
     register(registry, 9501, role="context", parent_port=9300, kind="llm")                  # a sub-agent with that role
-    assert monitor.context_agent() is None
+    assert clientapi.context_agent() is None
     register(registry, 9502, role="context", kind="llm")
-    assert monitor.context_agent()["port"] == 9502
+    assert clientapi.context_agent()["port"] == 9502
 
 
 def test_the_page_shows_context_blocks_and_whether_the_context_agent_runs(client):
@@ -362,7 +362,7 @@ def test_the_session_endpoints_are_local_only_and_changes_must_be_json(registry)
         assert c.post("/api/session/new", json={}).status_code == 403
         assert c.post("/api/session/name", json={"name": "x"}).status_code == 403
     with TestClient(monitor.app, base_url=LOCAL) as c:
-        monitor.RUNS.session.start("keep", "lead", "keep me")
+        clientapi.RUNS.session.start("keep", "lead", "keep me")
         before = c.get("/api/session").json()["name"]
         for path, body in (("/api/session/new", {}), ("/api/session/name", {"name": "changed"})):
             assert c.post(path, content=json.dumps(body), headers={"Content-Type": "text/plain"}).status_code == 415
@@ -372,8 +372,8 @@ def test_the_session_endpoints_are_local_only_and_changes_must_be_json(registry)
 
 
 def test_a_new_session_can_be_started_with_or_without_a_name(client, tmp_path):
-    monitor.RUNS.session.store = tmp_path / "area"                              # a saved name is never given out twice
-    monitor.RUNS.session.start("t", "lead", "q")
+    clientapi.RUNS.session.store = tmp_path / "area"                              # a saved name is never given out twice
+    clientapi.RUNS.session.start("t", "lead", "q")
     first = client.get("/api/session").json()["name"]
     r = client.post("/api/session/new", json={})
     assert r.status_code == 200 and r.json()["name"] != first
@@ -384,8 +384,8 @@ def test_a_new_session_can_be_started_with_or_without_a_name(client, tmp_path):
 
 
 def test_the_session_can_be_renamed_and_bad_or_used_names_are_refused(client, tmp_path):
-    monitor.RUNS.session.store = tmp_path / "area"
-    monitor.RUNS.session.start("t", "lead", "q")
+    clientapi.RUNS.session.store = tmp_path / "area"
+    clientapi.RUNS.session.start("t", "lead", "q")
     old = client.get("/api/session").json()
     assert old["file"] is not None
     assert client.post("/api/session/name", json={"name": "Final plan"}).json() == {"name": "Final plan"}
@@ -421,7 +421,7 @@ def test_a_task_sent_from_the_page_runs_on_a_real_agent(client, registry):
 
 
 def test_a_task_becomes_input_log_and_result_steps_with_its_id_and_is_saved(client, registry, tmp_path):
-    monitor.RUNS.session.store = tmp_path / "area"
+    clientapi.RUNS.session.store = tmp_path / "area"
     with agent(Dummy, "dummy", registry) as port:
         run_id = client.post("/api/tasks", json={"port": port, "text": "hello session"}).json()["id"]
         wait_for(client, run_id, "completed")
@@ -471,7 +471,7 @@ def test_a_question_and_the_human_answer_are_in_the_sessions_log(client, registr
 
 
 def test_a_new_session_while_a_task_runs_leaves_the_result_in_the_old_one(client, registry, tmp_path):
-    monitor.RUNS.session.store = tmp_path / "area"
+    clientapi.RUNS.session.store = tmp_path / "area"
     with agent(Worker, "critic", registry) as port:
         run_id = client.post("/api/tasks", json={"port": port, "text": "suggest which database to pick"}).json()["id"]
         wait_for(client, run_id, "asking")
@@ -509,7 +509,7 @@ def test_an_agent_that_is_no_longer_running_gives_a_failed_run(client, registry)
 
 
 def test_a_tasks_tokens_reach_the_run_and_the_sessions_result_step(client, registry, tmp_path):
-    monitor.RUNS.session.store = tmp_path / "area"
+    clientapi.RUNS.session.store = tmp_path / "area"
     with agent(Worker, "critic", registry) as port:                                  # an llm agent: it calls a (stand-in) model
         run_id = client.post("/api/tasks", json={"port": port, "text": "Check the tone of: thanks a lot"}).json()["id"]
         run = wait_for(client, run_id, "completed")
@@ -517,7 +517,7 @@ def test_a_tasks_tokens_reach_the_run_and_the_sessions_result_step(client, regis
     result = client.get("/api/session").json()["steps"][-1]
     assert result["type"] == "result" and result["tokens"] == run["tokens"]
     assert "### Tokens" in client.get("/api/session.md").text
-    saved = json.loads(open(tmp_path / "area" / f"{monitor.RUNS.session.name}.json", encoding="utf-8").read())
+    saved = json.loads(open(tmp_path / "area" / f"{clientapi.RUNS.session.name}.json", encoding="utf-8").read())
     assert saved["steps"][-1]["tokens"] == run["tokens"]                            # and it is on disk, by name
 
 
@@ -530,7 +530,7 @@ def test_a_plain_agents_task_has_no_tokens_section(client, registry):
 
 def test_the_sessions_settings_hold_the_service_id_and_are_saved(client, tmp_path, monkeypatch):
     monkeypatch.setenv("BOOTAGENTS_SERVICE_ID", "shop-7")
-    monitor.RUNS.session.store = tmp_path / "area"
+    clientapi.RUNS.session.store = tmp_path / "area"
     assert client.post("/api/session/new", json={"name": "with-service"}).status_code == 200
     doc = client.get("/api/session").json()
     assert doc["settings"]["service_id"] == "shop-7" and client.get("/api/session.json").json()["settings"] == doc["settings"]
@@ -554,7 +554,8 @@ def test_the_agent_card_on_the_interfaces_page_is_exactly_what_an_agent_serves(c
 
 def test_a_task_can_say_whether_it_goes_with_context_and_how_much_history(client, registry, monkeypatch):
     seen = []
-    monkeypatch.setattr(monitor.RUNS, "start", lambda url, role, text, with_context=True, history=5: seen.append((with_context, history)) or type("R", (), {"id": "x"})())
+    monkeypatch.setattr(clientapi.RUNS, "start", lambda url, role, text, with_context=True, history=5, debug=False, guardrails=None:
+                        seen.append((with_context, history)) or type("R", (), {"id": "x"})())
     register(registry, 9400)
     post = lambda **extra: client.post("/api/tasks", json={"port": 9400, "text": "hi", **extra})
     assert post().status_code == 201 and post(context=False).status_code == 201 and post(history=0).status_code == 201

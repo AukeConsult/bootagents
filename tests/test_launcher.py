@@ -16,7 +16,7 @@ def ran(monkeypatch):
 
 def test_command_runs_the_runnable_module_as_main(ran):
     assert launcher.main(["demo", "do it", "now"]) == 0
-    assert ran == [("bootagents.demo", "__main__", True, ["bootagents.demo", "do it", "now"])]
+    assert ran == [("client.demo", "__main__", True, ["client.demo", "do it", "now"])]
 
 
 def test_dash_m_runs_any_module_like_python(ran):

@@ -1,37 +1,34 @@
-"""The web page: every agent process (up/down, pid, counts, recent tasks and logs) and a form to send a task to a running
-top-level agent, with its log lines, questions and result shown as it works. http://127.0.0.1:9000 (if that port is taken
-it takes another and says which; `bootagents-server` prints the address)
+"""The JSON API under /api that serves the frontend (client/webui): every agent process, the tasks sent from the page, the
+session and the saved sessions, the roles, the skillsets, the setup and the MCP servers. `routes` is the list of them;
+client.monitor puts it in one app with the page's files.
 
 The page can start agents' work, so everything is local only: the Host header must be this page's own address (blocks DNS
 rebinding), a cross-site Origin is refused, and writes must be JSON (a browser cannot send that cross-site without a
-CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent.
+CORS preflight, which this server never grants). Every route goes through local_only; keep new ones behind it. A task can
+only be sent to a registered top-level agent.
 
-The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
-all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/setup (and the page /setup), /api/mcp/inspect and /api/mcp/servers... (and the page /mcp), /api/session(.md|.json),
-/api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/session/attachments/<file>,
-/api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file> (a file of a result, only ever as a
-download), and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
-import asyncio, httpx, time, uvicorn
-from starlette.applications import Starlette
+Routes: /api/agents (also /api), /api/skills..., /api/skill-options, /api/skillsets..., /api/skillset-options|preview|import|
+draft|export, /api/setup, /api/mcp/inspect, /api/mcp/servers..., /api/settings, /api/workers, /api/interfaces, /api/tasks,
+/api/tasks/<id>/answer, /api/session(.md|.json), /api/session/debug/<id>, /api/session/name|new|open|skillset,
+/api/session/attachments/<file>, /api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file>
+(a file of a result, only ever as a download)."""
+import asyncio, httpx, inspect, json, time
+from urllib.parse import quote
+from a2a.types import TaskState
+from google.protobuf.json_format import MessageToDict
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-import json
-from pathlib import Path
-from urllib.parse import quote
-from a2a.types import TaskState
-import inspect
-from dataclasses import replace
-from google.protobuf.json_format import MessageToDict
-import skills, webui
+import skills
+from client.runs import Runs
 from functions import agents as agent_list, context, tools, properties
 from functions import task as task_contract, tokens
-from functions import mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
+from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
+from functions.core.runnable import watch_parent
 from functions.registry import REG
-from functions.core.runnable import Runnable, watch_parent
-from functions.session import Session, sessions_dir
-from functions.runs import Runs
+from functions.request import Request
 from functions.serve import build_card, send_task
+from functions.session import Session, sessions_dir
 
 PORT = ports.preferred("monitor")                 # 9000, or BOOTAGENTS_MONITOR_PORT: the port it prefers; Monitor.run sets HOSTS from the one it really gets
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -42,12 +39,13 @@ def context_agent():
     """The registry entry of the running top-level context agent, or None."""
     return next((d for d in agents().values() if d.get("role") == context.CONTEXT and not d.get("parent_port")), None)
 
-async def summarize(text):
+async def summarize(text, held=None):
     """Ask the context agent to write the context of a task (see functions.context). None if it is not running or fails."""
     target = context_agent()
     if target is None:
         return None
-    r = await asyncio.wait_for(send_task(f"http://127.0.0.1:{target['port']}", text), CONTEXT_TIMEOUT)
+    more = {"request": Request(guardrails=held)} if held else {}             # the summarized task's content filters
+    r = await asyncio.wait_for(send_task(f"http://127.0.0.1:{target['port']}", text, **more), CONTEXT_TIMEOUT)
     if r["state"] != TaskState.TASK_STATE_COMPLETED:
         return None
     return ("\n".join(r["artifacts"]) or r["text"]).strip() or None
@@ -163,6 +161,8 @@ async def skill_options(request):
         "mcp": mcp_definitions.offered(),                  # the saved servers' read tools a skill may name
         "search": list(web.SEARCHES), "max_rounds": task_contract.MAX_ROUNDS, "name_rule": skills.USER_NAME.pattern,
         "requirements": requirements.table(), "asks_user": list(requirements.ASKS_USER),
+        "guardrails": properties.role_guards(),            # the form builds its limit fields from this
+        "filter_types": list(properties.FILTER_TYPES),
         "by_kind": {k: [s.name for s in skills.load().values() if s.kind == k] for k in skills.KINDS}})      # roles to copy from, per kind                      # what each kind must say: the form marks it
 
 async def skill_source(request):
@@ -236,7 +236,8 @@ async def skillset_options(request):
                          "credential_info": skillset.credential_info(),          # who uses each, and whether .env has it (yes/no only)
                          "shared": shared_options(),                             # what the `values` section may set
                          "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,
-                                    "max_children": task_contract.MAX_CHILDREN, "max_tokens": [1000, 10_000_000]},
+                                    "max_children": task_contract.MAX_CHILDREN,
+                                    "max_tokens": [properties.MAX_TOKENS.least, properties.MAX_TOKENS.most]},
                          "text_chars": skillset.MAX_TEXT})
 
 async def get_skillset(request):
@@ -380,7 +381,9 @@ async def get_interfaces(request):
                    "max_agents": task_contract.MAX_AGENTS, "max_rounds": task_contract.MAX_ROUNDS,
                    "default_rounds": task_contract.DEFAULT_ROUNDS},
         "metadata": {"parent_task": "parent_task", "service_id": task_contract.SERVICE_KEY, "skillset": task_contract.SKILLSET_KEY,
-                     "brief": "brief", "tokens": tokens.KEY},
+                     "brief": "brief", "tokens": tokens.KEY, "request": task_contract.REQUEST_KEY,
+                     "organizer": task_contract.HOOK_KEY, "depth": task_contract.DEPTH_KEY,
+                     "debug": task_contract.DEBUG_KEY, "ask": task_contract.ASK_KEY},
         "service_var": task_contract.SERVICE_VAR,
         "parent_check_s": wait["interval"].default, "parent_misses": wait["misses"].default,
         "tool_timeout_s": tools.TIMEOUT,
@@ -403,6 +406,11 @@ async def start_task(request):
     with_context, history = body.get("context", True), body.get("history", context.EXCHANGES)
     if not isinstance(with_context, bool) or isinstance(history, bool) or not isinstance(history, int) or not 0 <= history <= context.MAX_HISTORY:
         return error(f'"context" is true or false and "history" a whole number from 0 to {context.MAX_HISTORY}', 400)
+    debug = body.get("debug", False)
+    if not isinstance(debug, bool):
+        return error('"debug" is true or false', 400)
+    try: held = guards.from_dict(body.get("guardrails"))
+    except ValueError as e: return error(str(e), 400)
     target = agents().get(port)
     if target is None or target.get("parent_port"):
         return error("that is not a running top-level agent", 404)        # no sub-agents, no arbitrary ports
@@ -410,7 +418,7 @@ async def start_task(request):
     rules = RUNS.session.rules()
     if skills.get(role).spawnable and not rules.allows_role(role):          # (entry-point roles such as lead are not governed by the lists)
         return error(f"the session's skillset {rules.name!r} does not allow the {role} agent", 403)
-    run = RUNS.start(f"http://127.0.0.1:{port}", role, text, with_context, history)
+    run = RUNS.start(f"http://127.0.0.1:{port}", role, text, with_context, history, debug, held)
     return JSONResponse({"id": run.id}, status_code=201)
 
 async def answer_task(request):
@@ -427,6 +435,22 @@ async def answer_task(request):
 
 async def get_session(request):
     return JSONResponse(RUNS.session.snapshot())
+
+async def get_debug(request):
+    """The debug records of one task of the current session, from number `from` on (the page adds to what it has). `id` is the
+    task's id, or `latest` for the newest task that has records."""
+    wanted = request.path_params["id"]
+    steps = [s for s in RUNS.session.steps if s["type"] == "debug"]
+    step = steps[-1] if wanted == "latest" and steps else next((s for s in steps if s["task_id"] == wanted), None)
+    if step is None:
+        return error("there are no debug records for that task in this session", 404)
+    try: start = max(int(request.query_params.get("from", "0")), 0)
+    except ValueError: return error('"from" is a number', 400)
+    task = RUNS.session.find(step["task_id"], "input") or {}
+    run = RUNS.get(step["task_id"])
+    return JSONResponse({"id": step["task_id"], "role": step["role"], "text": task.get("text", ""), "full": bool(step.get("full")),
+                         "state": run.state if run else None, "total": len(step["records"]), "records": step["records"][start:]},
+                        headers={"Cache-Control": "no-store"})
 
 def attachment(text, media_type, extension):
     filename = quote(f"{RUNS.session.name}.{extension}")        # the name may hold letters outside ASCII
@@ -561,25 +585,7 @@ async def set_session_skillset(request):
     except PermissionError as e: return error(str(e), 409)
     return JSONResponse(RUNS.session.settings)
 
-# The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
-# served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
-# the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/interfaces": "interfaces.html", "/setup": "setup.html", "/mcp": "mcp.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "session.js", "dom.js", "interfaces.js", "mcp.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
-MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
-WEBUI = Path(webui.__file__).parent
-PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
-
-def asset(name):
-    media = MEDIA[Path(name).suffix]
-    async def serve(request):
-        return Response((WEBUI / name).read_bytes(), media_type=media, headers=PAGE_HEADERS)
-    return serve
-
-app = Starlette(routes=[
-    *[Route(path, local_only(asset(name))) for path, name in PAGES.items()],
-    *[Route(f"/static/{name}", local_only(asset(name))) for name in STATIC],
+routes = [
     Route("/api", local_only(api)),                      # the old name of /api/agents
     Route("/api/agents", local_only(api)),
     Route("/api/skills", local_only(list_skills), methods=["GET"]),
@@ -614,6 +620,7 @@ app = Starlette(routes=[
     Route("/api/tasks", local_only(start_task, write=True), methods=["POST"]),
     Route("/api/tasks/{id}/answer", local_only(answer_task, write=True), methods=["POST"]),
     Route("/api/session", local_only(get_session)),
+    Route("/api/session/debug/{id}", local_only(get_debug)),
     Route("/api/session.md", local_only(download_markdown)),
     Route("/api/session.json", local_only(download_json)),
     Route("/api/session/name", local_only(rename_session, write=True), methods=["POST"]),
@@ -625,19 +632,4 @@ app = Starlette(routes=[
     Route("/api/sessions", local_only(list_sessions)),
     Route("/api/sessions/{name}/md", local_only(saved_session_markdown)),
     Route("/api/sessions/{name}/json", local_only(saved_session_json)),
-])
-
-class Monitor(Runnable):
-    port = PORT
-
-    def run(self):
-        RUNS.session.restore_latest()                                 # go on in the session that was last open, with its skillset
-        sock = self.listen()                                          # PORT if it is free, else whatever the OS gives
-        HOSTS.clear()
-        HOSTS.update({f"127.0.0.1:{self.port}", f"localhost:{self.port}"})   # the Host header must be this page's real address
-        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
-
-main = Monitor.main
-
-if __name__ == "__main__":
-    main()
+]

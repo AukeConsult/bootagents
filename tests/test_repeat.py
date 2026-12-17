@@ -127,7 +127,7 @@ def test_it_stops_when_the_budget_or_depth_is_used_up(catalog):
     with pytest.raises(RuntimeError, match="budget exhausted"):                  # one agent: the worker, not the checker
         run(FakeRepeat("r_llm", {"w_llm": ["a"], "c_llm": [DONE]}), job_for("r_llm", budget=1))
     with pytest.raises(RuntimeError, match="depth or budget exhausted"):
-        run(FakeRepeat("r_llm", {}, depth=MAX_DEPTH), job_for("r_llm"))
+        run(FakeRepeat("r_llm", {}), job_for("r_llm", depth=MAX_DEPTH))
 
 
 def test_a_question_from_a_sub_agent_pauses_and_the_task_resumes_where_it_stopped(catalog):
@@ -153,10 +153,10 @@ def test_a_leaf_round_costs_one_agent_each_and_hands_down_none(catalog, monkeypa
     monkeypatch.setattr(agent, "run_child", nothing)
     job = job_for("r_llm", budget=12)
     asyncio.run(agent.start_round(job, FakeUp(), "x", [{"role": "w_llm", "task": "t"}], leaf=True))
-    assert seen == [0] and job.left == 11
-    job = job_for("r_llm", budget=12)
+    assert seen == [0] and job.left == 11 and [s["budget"] for s in job.subtasks] == [0]
+    job, agent.children = job_for("r_llm", budget=12), {}
     asyncio.run(agent.start_round(job, FakeUp(), "x", [{"role": "w_llm", "task": "t"}]))   # the loop agent's accounting
-    assert seen == [0, 0] and job.left == 11                  # an llm role starts nobody, so a normal round gives it none either
+    assert job.left == 11 and [s["budget"] for s in job.subtasks] == [0]    # an llm role starts nobody: none for it either
 
 
 # ---------------------------------------------------------------- the skill

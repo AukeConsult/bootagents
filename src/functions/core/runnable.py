@@ -8,15 +8,56 @@ The basics every runnable shares live here:
   - process context: port, depth, budget and parent_port, with the common command-line flags (context_parser)
   - a log buffer (log / record) whose lines carry the runnable's label and depth
   - child processes: spawn_child starts a runnable one level deeper wired back to this one, stop ends them
+  - kept child processes: lease_child gives a process for a key (a new one only if there is none), release_child gives it
+    back; one that nobody uses for BOOTAGENTS_IDLE_SECONDS is stopped
   - the parent watch: a child exits on its own when the runnable that started it stops answering
   - credentials: a runnable names the credentials it needs (credential_names); a top-level one reads them from
     .env at startup, a child is handed what its parent holds on its stdin (see functions.vault)"""
 import argparse, asyncio, collections, importlib, os, socket, subprocess, sys, threading, time
+import contextvars
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 import httpx
-from functions import env, ports, vault
+from functions import filters, env, ports, vault
 from functions.task import MAX_AGENTS, format_log
+
+IDLE_VAR = "BOOTAGENTS_IDLE_SECONDS"  # how long a kept child process may go unused before it is stopped (0: at once)
+IDLE_SECONDS = 300.0
+MAX_IDLE = 12                          # unused processes one runnable keeps; the longest unused is stopped first
+PROBE_SECONDS = 10.0                   # an unused process must answer within this before it is used again
+
+# the log indent of the task a coroutine works on: a process can serve tasks at different depths (None: the process's own)
+INDENT: contextvars.ContextVar = contextvars.ContextVar("log_indent", default=None)
+
+
+def idle_seconds() -> float:
+    """BOOTAGENTS_IDLE_SECONDS, or the default if it is not set or not a number from 0."""
+    try: seconds = float(os.environ.get(IDLE_VAR, "").strip() or IDLE_SECONDS)
+    except ValueError: return IDLE_SECONDS
+    return seconds if seconds >= 0 else IDLE_SECONDS
+
+
+@dataclass(eq=False)
+class Child:
+    """A kept child process. `users` counts the tasks running in it."""
+    key: str
+    name: str                                    # for the log lines
+    proc: object = None
+    port: int = 0
+    users: int = 0
+    idle_since: float = 0.0
+    starting: "asyncio.Task | None" = None
+    granted: frozenset = frozenset()             # the names of the credentials it was handed
+
+    @property
+    def pid(self):
+        return getattr(self.proc, "pid", "?")
+
+    def alive(self) -> bool:
+        poll = getattr(self.proc, "poll", None)
+        return poll is None or poll() is None
+
 
 EMBEDDED_FLAG = "--skills-stdin"      # on the command line of a child that is handed its skillset's own roles, on its stdin after the credentials
 
@@ -82,6 +123,8 @@ class Runnable(ABC):
 
     def __init__(self):
         self.logs = collections.deque(maxlen=50)
+        self.children: dict[str, Child] = {}                 # the kept child processes, by key
+        self.reaper: "asyncio.Task | None" = None
 
     @property
     def label(self) -> str:
@@ -118,7 +161,9 @@ class Runnable(ABC):
         wanted = runnable.credential_names()
         if handed: vault.hold(given)                                          # the parent chose what this role may have
         elif wanted and not runnable.parent_port: vault.hold_from_file(wanted)
-        if runnable.parent_port: watch_parent(runnable.parent_port)
+        if runnable.parent_port:
+            own = type(runnable).orphaned is not Runnable.orphaned
+            watch_parent(runnable.parent_port, **({"on_dead": runnable.orphaned} if own else {}))
         runnable.run()
 
     @classmethod
@@ -194,14 +239,16 @@ class Runnable(ABC):
 
     # ---- logging
     def record(self, line: str) -> str:
-        """Keep an already formatted log line (for the monitor) and return it, with any credential value replaced."""
-        line = vault.scrub(line)
+        """Keep an already formatted log line (for the monitor) and return it, with any credential value replaced
+        and what the task's result filter takes out."""
+        line = filters.out(vault.scrub(line))
         self.logs.append(line)
         return line
 
     def log(self, text: str) -> str:
         """Format a log line from this runnable (label and depth-indented), keep it, and return it."""
-        return self.record(format_log(self.label, self.depth, text))
+        depth = INDENT.get()
+        return self.record(format_log(self.label, self.depth if depth is None else depth, text))
 
     # ---- child processes
     def spawn_child(self, cls: "type[Runnable]", *args, port: int | None = None, budget: int, credentials=(),
@@ -217,6 +264,129 @@ class Runnable(ABC):
                          **({"embedded": embedded} if embedded else {}))
         if note: proc.announce_file = note                                # child_port(proc) reads the port from here
         return proc
+
+    # ---- kept child processes
+    async def lease_child(self, key: str, name: str, start) -> "tuple[Child, bool]":
+        """(the process for `key`, whether it was there already). `start` is an async function that returns (process, port)
+        once the process serves; it runs only when there is none, and once however many ask at the same time. Give the
+        process back with release_child."""
+        child = self.children.get(key)
+        if child is not None and child.starting is None and not await self.usable(child):
+            child = self.children.get(key)                   # (another task may have replaced it meanwhile)
+        reused = child is not None
+        if child is None:
+            child = self.children[key] = Child(key, name)
+            child.starting = asyncio.ensure_future(self.start_kept(child, start))
+        child.users += 1
+        self.watch()
+        try:
+            if child.starting is not None:
+                await asyncio.shield(child.starting)         # a caller that gives up does not stop it for the others
+        except BaseException:
+            self.release_child(child)
+            raise
+        return child, reused
+
+    async def start_kept(self, child: Child, start) -> None:
+        try:
+            child.proc, child.port = await start()
+        except BaseException:
+            if self.children.get(child.key) is child: del self.children[child.key]
+            raise
+        finally:
+            child.starting = None
+        if child.users <= 0: self.rest(child)                # everyone who asked for it gave up
+
+    async def usable(self, child: Child) -> bool:
+        """Whether a kept process can take more work: it is alive and, when nobody is using it, it answers. One that cannot
+        is discarded (never one that others are working in: a busy process may be slow to answer)."""
+        if not child.alive():
+            self.discard_child(child, "it has ended")
+            return False
+        if child.users > 0 or not child.port or getattr(child.proc, "pid", None) is None:
+            return True
+        child.users += 1                                     # it is not idle while it is asked
+        try:
+            async with httpx.AsyncClient() as h:
+                await h.get(f"http://127.0.0.1:{child.port}/status", timeout=PROBE_SECONDS)
+            return True
+        except Exception:
+            self.discard_child(child, "it did not answer")
+            return False
+        finally:
+            child.users -= 1
+
+    def release_child(self, child: Child) -> None:
+        child.users -= 1
+        if child.users <= 0 and child.starting is None:
+            self.rest(child)
+
+    def rest(self, child: Child) -> None:
+        """Nobody uses it: stop it now (no idle time) or when it has been unused long enough."""
+        if self.children.get(child.key) is not child:        # discarded already
+            return
+        child.idle_since = time.monotonic()
+        seconds = idle_seconds()
+        if self.busy(child):                                 # it still reports work: the reaper looks again
+            self.watch()
+            return
+        if seconds <= 0:
+            self.discard_child(child, "it is not kept")
+            return
+        unused = sorted((c for c in self.children.values() if c.users <= 0 and c.starting is None and not self.busy(c)),
+                        key=lambda c: c.idle_since)
+        for old in unused[:max(0, len(unused) - MAX_IDLE)]:
+            self.discard_child(old, f"more than {MAX_IDLE} unused processes")
+        self.watch()
+
+    def watch(self) -> None:
+        """Have the reaper running while there are kept processes."""
+        loop = asyncio.get_running_loop()
+        if self.reaper is None or self.reaper.done() or self.reaper.get_loop() is not loop:
+            self.reaper = loop.create_task(self.reap())
+
+    def discard_child(self, child: Child, why: str) -> None:
+        """Take a kept process out of use and stop it."""
+        if self.children.get(child.key) is not child:
+            return
+        del self.children[child.key]
+        print(self.log(f"stopped sub-agent {child.name} (pid {child.pid}): {why}"), file=sys.stderr, flush=True)
+        self.discarded(child)
+        if child.proc is None:
+            return
+        if idle_seconds() <= 0:
+            self.stop([child.proc])
+        else:                                                # stopping waits for the process: not on the event loop
+            threading.Thread(target=self.stop, args=([child.proc],), daemon=True).start()
+
+    async def reap(self) -> None:
+        """Stop the processes that have been unused for the idle time, while there are kept processes."""
+        while self.children:
+            seconds = idle_seconds()
+            await asyncio.sleep(min(1.0, max(seconds / 10, 0.05 if seconds > 0 else 0.2)))
+            self.check_health()
+            now = time.monotonic()
+            for child in list(self.children.values()):
+                if child.starting is not None:
+                    continue
+                if not child.alive():                        # dead: whoever uses it must hear of it
+                    self.discard_child(child, "it has ended")
+                elif child.users <= 0 and not self.busy(child) and now - child.idle_since >= seconds:
+                    self.discard_child(child, f"unused for {now - child.idle_since:.0f} s")
+
+    # ---- what an agent knows about its kept processes (an organizer hears from the tasks in them)
+    def busy(self, child: Child) -> bool:
+        return False
+
+    def discarded(self, child: Child) -> None:
+        pass
+
+    def check_health(self) -> None:
+        pass
+
+    def orphaned(self) -> None:
+        """The runnable that started this one is gone."""
+        os._exit(0)
 
     @staticmethod
     def stop(procs: list[subprocess.Popen]) -> None:

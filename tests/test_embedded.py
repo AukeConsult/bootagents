@@ -6,7 +6,7 @@ import pytest
 from a2a.types import TaskState
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import monitor
 from bootagents.sql_worker import SQLWorker
 from bootagents.worker import Worker
 from functions import llm, skillset as ss, sql, vault

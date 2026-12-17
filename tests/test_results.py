@@ -6,17 +6,17 @@ import pytest
 from a2a.types import TaskState
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from bootagents.context import ContextAgent
-from bootagents.send import Send
+from client.send import Send
 from functions import api, llm, params, properties, results, serve, sql, stores, tools, vault
-from functions import runs as runs_module
+from client import runs as runs_module
 from functions.connectors import ConnectorError
 from functions.core.agent import Done, Job
 from functions.core.llm_agent import LLMAgent
 from functions.core.plain_agent import PlainAgent
 from functions.core.repeat_agent import RepeatAgent
-from functions.runs import Runs
+from client.runs import Runs
 from functions.session import Session
 from functions.task import Task
 from handlers import files
@@ -339,7 +339,7 @@ def test_the_page_only_ever_downloads_an_attachment(tmp_path, monkeypatch):
                     media_type=results.JSON, attachments=[page_of_script])
     monkeypatch.setattr(runs_module, "send_task", send)
     runs = Runs(Session(tmp_path, "shown"))
-    monkeypatch.setattr(monitor, "RUNS", runs)
+    monkeypatch.setattr(clientapi, "RUNS", runs)
 
     async def go():
         run = runs.start("http://x", "dummy", "go")

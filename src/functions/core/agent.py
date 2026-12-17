@@ -9,6 +9,10 @@
   4. FINISH   It sends one result back to its caller (a text, and possibly attachments: functions.results), then stops any
               sub-agents it started.
 
+Tasks run side by side, each with its own Job. One task runs one request at a time: a message for a running task that is not
+the answer to its open question waits in the task's line (functions.core.task_queue) and then runs as the next request,
+with its own job, rules and token count; the task ends when nothing waits.
+
 This module holds the base class Agent and what all types share (Job, Done, Pause, Result). The six types are
 base classes of their own, each in its own module, and differ only in how they RUN (the work() method):
 
@@ -31,20 +35,27 @@ Runnable. A loop agent starts, for each sub-agent, the runnable its role's skill
 Credentials (functions.vault): an agent holds the ones its skill, handler and tools declare and the key of its model, taken
 from .env if it is top-level (again for each task, `task_secrets`) or handed down by its parent. They are used only in code. Everything an agent sends out (log lines,
 the result, a failure, a question) is scrubbed of the values it holds."""
-import asyncio, sys, traceback
+import asyncio, json, os, sys, threading, time, traceback, uuid
 from pathlib import Path
 from abc import abstractmethod
 from dataclasses import dataclass
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.tasks import TaskUpdater
 from a2a.helpers import new_task_from_user_message, new_text_message
-from a2a.types import TaskState
+from a2a.types import CancelTaskRequest, TaskState
+from a2a.utils.errors import TaskNotCancelableError, TaskNotFoundError
 import skills
-from functions import llm, params, properties, requirements, skillset, trace, vault
+from functions import filters, guards, llm, params, properties, requirements, skillset, tools, trace, vault
+from functions import request as requests
 from functions import results, tokens
-from functions.core.runnable import Runnable, wait_for_http
-from functions.serve import serve
-from functions.task import MAX_AGENTS, SERVICE_KEY, Task, brief_of, parent_id_of, service_id, service_of, skillset_of, with_service
+from functions.core.organizer import (ASKING_CALLER, ASKING_YOU, CANCELLED, FAILED, FINISHED, RUNNING, Organizer, Remote,
+                                      Reporter)
+from functions.core.runnable import INDENT, Runnable, wait_for_http
+from functions.core.task_queue import Refused, TaskQueue
+from functions.serve import connect, serve
+from functions.task import (ASK_KEY, DEBUG_KEY, DONE_KEY, MAX_AGENTS, MAX_DEPTH, QUESTION_KEY, REQUEST_ID_KEY, SERVICE_KEY, Hook,
+                            Task, answer_of, brief_of, budget_of, depth_of, hook_of, parent_id_of, request_of, service_id,
+                            service_of, skillset_of, with_service)
 
 
 async def wait_for_card(port: int, proc=None, timeout: float = 30.0) -> None:
@@ -59,7 +70,9 @@ class Done:
 
 @dataclass
 class Pause:
-    """work() result: the agent needs the human. `who` says whose answer resumes it: ("self", None) or ("child", role)."""
+    """work() result: the agent needs an answer before it can go on. `who` says whose it is and where the question goes:
+    ("self", None) its own question to the human, ("child", role) a sub-agent's, passed up; ("caller", None) its own question
+    to the agent that started it, ("child_caller", role) a sub-agent's question for the caller, passed one step up."""
     text: str
     who: tuple
 
@@ -80,7 +93,10 @@ class Job:
         self.layer, self.slots = {}, {}        # the skillset's setup for this task, and which stored credential each slot means
         self.sql_tools = None                  # the tools over this task's database (sql agents, built on first use)
         self.remote_tools = None               # the tools of the role's MCP servers (llm agents, built on first use)
-        self.asking = None                     # ("self", None) or ("child", role): whose answer we are waiting for
+        self.asking = None                     # Pause.who: whose answer we are waiting for
+        self.request_id = ""                   # the message id of the request being worked on: stamped on what is sent about it
+        self.finished = False                  # its result is sent and the job only waits for the task's next request
+        self.closed = False                    # the job is over: a sub-agent it gets now is given straight back
         self.pending_answer = None             # the human's answer to this agent's own question, until it is used
         self.approving = None                  # the id of the tool call the human is being asked to approve
         # the LLM conversation (llm and loop agents)
@@ -96,11 +112,31 @@ class Job:
         self.round_attachments = []            # those of the round that just ended
         self.child_texts = {}                  # name -> a sub-agent's whole result, for {{result:name}} in the answer
         self.ledger = tokens.Ledger()          # what the model calls of this agent and of every sub-agent below it cost, by role
+        self.hook: Hook | None = None          # the organizer of this task's tree, which hears its status
+        self.reporter: Reporter | None = None  # sends that status (one for all requests of a task)
+        self.stop = threading.Event()          # set when the job ends unfinished: tools can ask (tools.cancelled)
         # delegation (loop agents)
         self.left = task.budget                # sub-agents this job may still start (itself and below)
+        # what holds this task (functions.guards): the role's own guardrails, the task request's, and both together
+        self.role_guards, self.task_guards, self.guards = guards.NONE, task.request.guardrails, task.request.guardrails
+        self.deadline = task.request.deadline  # when the task has to stop, as seconds since 1970 (None: no time limit)
+        self.records = []                      # debug records not yet sent to the caller
+        self.sent_messages = 0                 # how much of the model's input the debug records already hold
+        self.sent_system = self.sent_tools = None
+        # questions between an agent and its sub-agents
+        self.caller_asks = 0                   # questions this agent has put to its caller
+        self.caller_waiting = []               # (role, question) of sub-agents' questions for this agent, not yet taken
+        self.open_question = None              # (role, question) the model has been asked and not answered
+        self.answering = None                  # the answer_subagent call whose round is being collected
+        self.asked_by_sub = False              # a sub-agent has asked, so the model has the tool that answers
+        self.filtered = 0                      # matches the input filter has kept from the model so far
+        self.questions_heard = 0               # sub-agents' questions given to the model: answering one is no step of its own
+        self.reminded = False                  # the model was told once to answer before it finishes
+        self.draining = False                  # the round is collected without the model's answer
         self.spawn_id = None                   # the tool call whose sub-agents are running
         self.subtasks, self.results = [], {}   # that round's sub-agents, and their results by role
-        self.procs, self.bg = [], []
+        self.bg = []                           # the coroutines talking to the running sub-agents
+        self.leases, self.running, self.child_tasks = {}, {}, {}   # by role: the lease, its coroutine, the task's id there
         self.events = asyncio.Queue()          # ("log"|"ask"|"done"|"fail", role, text) from the sub-agent coroutines
         self.waiting = []                      # sub-agent questions not yet relayed upward
         self.answers = {}                      # role -> Future resolved with the answer for that sub-agent
@@ -122,6 +158,9 @@ class Agent(Runnable, AgentExecutor):
         super().__init__()
         self.role, self.port, self.depth, self.budget, self.parent_port = role, port, depth, budget, parent_port
         self.jobs: dict[str, Job] = {}
+        self.queues: dict[str, TaskQueue] = {}          # the line of requests of each running task
+        self.stopping: set = set()                      # calls under way while a job ends (kept so they are not collected)
+        self.organizer = Organizer(self)                # used when this agent is the top of a tree
 
     @property
     def label(self) -> str:
@@ -174,6 +213,7 @@ class Agent(Runnable, AgentExecutor):
             self.log(f"{p.level}: {p.text}")
         sock = self.listen()                                                      # the port: wanted, or any the OS gives
         serve(self.role, s.description, self.port, self, "work", s.description, sock=sock,
+              extra_routes=() if self.parent_port else self.organizer.routes(),
               meta=dict(role=self.role, kind=s.kind, about=self.about, depth=self.depth, parent_port=self.parent_port,
                         live=llm.live(self.role), model=llm.model(self.role) if llm.live(self.role) else None,   # for the monitor page
                         credentials=vault.held(),                               # and the names (never values) held
@@ -201,6 +241,23 @@ class Agent(Runnable, AgentExecutor):
         """The value of one of the role's parameters in this task."""
         return job.params.get(name, default)
 
+    # ---- guardrails (functions.guards): the class declares which it enforces (functions.properties)
+    def check_guards(self, job: Job) -> None:
+        """Refuse a task the role may not work on at all under its guardrails; a class adds what else it cannot do."""
+        skill = skills.get(self.role)
+        if name := job.guards.refuses_role(skill):
+            raise PermissionError(f"the guardrail {name} ({self.held_by(job, name)}) does not allow the {self.role} agent")
+        self.check_deadline(job)
+
+    def held_by(self, job: Job, name: str) -> str:
+        """Where a guardrail comes from, for the message that refuses something."""
+        return "set by the task" if job.task_guards.get(name) is not None else "set by the role"
+
+    def check_deadline(self, job: Job) -> None:
+        """Stop once max_seconds is over (a call that is running is not interrupted)."""
+        if job.deadline is not None and time.time() > job.deadline:
+            raise RuntimeError(f"{self.role} stopped by the guardrail max_seconds: the time for this task is over")
+
     def admit(self, rules) -> None:
         """Refuse a task whose skillset does not allow this agent's role. Roles that never run as sub-agents (lead, context)
         are entry points the human picks, so the roles lists do not govern them."""
@@ -214,8 +271,17 @@ class Agent(Runnable, AgentExecutor):
         return job.task.service_id if job else service_id()
 
     def message(self, up, text: str):
-        """A message to the caller about the task: scrubbed, with the task's service id."""
-        return with_service(new_text_message(vault.scrub(text)), self.service_for(up))
+        """A message to the caller about the task: scrubbed of credentials and of what the task's result filter takes out,
+        with the task's service id."""
+        message = with_service(new_text_message(filters.out(vault.scrub(text))), self.service_for(up))
+        return self.stamp(message, up)
+
+    def stamp(self, message, up, **more):
+        """Say which request of the task a message is about."""
+        job = self.jobs.get(getattr(up, "task_id", None))
+        if job and job.request_id: message.metadata.update({REQUEST_ID_KEY: job.request_id, **more})
+        elif more: message.metadata.update(more)
+        return message
 
     async def send(self, up, line: str):
         await up.update_status(TaskState.TASK_STATE_WORKING, message=self.message(up, line))
@@ -223,19 +289,132 @@ class Agent(Runnable, AgentExecutor):
     async def say(self, up, text: str):
         await self.send(up, self.log(text))
 
+    # ---- debug: records go to the caller the way log lines do, marked so that nobody takes them for one
+    async def send_record(self, up, record: str):
+        # a record is a JSON text, filtered value by value where it was made (functions.trace): not again as one text
+        message = with_service(new_text_message(vault.scrub(record)), self.service_for(up))
+        self.stamp(message, up, **{DEBUG_KEY: True})
+        await up.update_status(TaskState.TASK_STATE_WORKING, message=message)
+
+    async def flush(self, job: Job, up):
+        """Send what has been recorded since the last time (functions.trace collects it)."""
+        while job.records:
+            await self.send_record(up, job.records.pop(0))
+
+    async def note(self, job: Job, up, event: str, **data):
+        """Record a step of the task and send it on at once."""
+        trace.write(self.role, job.task.id, event, **data)
+        await self.flush(job, up)
+
+    # ---- the organizer: who hears about a task, and what this process keeps for others
+    def hook_for(self, message) -> "tuple[Hook | None, int]":
+        """(the hook a new request came with, the task's depth), or PermissionError: a sub-agent takes tasks only from the tree
+        of the lead that started it, so it never runs one it cannot report, and nobody can point an agent at a false lead."""
+        hook = hook_of(message)
+        if not self.parent_port:
+            if hook is not None:
+                raise PermissionError("a request with an organizer hook is taken only by an agent that lead started")
+            return None, self.depth
+        if hook is None:
+            raise PermissionError("a sub-agent takes tasks only from the agents of its lead: the request has no organizer hook")
+        if hook.port != self.parent_port:
+            raise PermissionError("the organizer hook is not the lead that started this agent")
+        deep = depth_of(message)
+        return hook, min(MAX_DEPTH, max(self.depth, self.depth if deep is None else deep))
+
+    async def report_to(self, job: Job, data: dict) -> dict:
+        """Deliver one status report: over HTTP from a sub-agent, straight into the book in the master."""
+        if self.parent_port:
+            return await Remote(job.hook, self.port).report(data)
+        return self.organizer.report({**data, "ticket": job.hook.ticket, "port": self.port})
+
+    def new_reporter(self, job: Job) -> Reporter:
+        about = {"task": job.task.id, "parent": job.task.parent_id or "", "role": self.role, "depth": job.task.depth,
+                 "pid": os.getpid()}
+        tid = job.task.id
+        return Reporter(lambda data: self.report_to(job, data), about, lambda why: self.stop_task(tid, why))
+
+    def stop_task(self, tid: str, why: str) -> None:
+        """The organizer says a task here must stop."""
+        print(self.log(f"task {tid[:8]} is to stop: {why}"), file=sys.stderr, flush=True)
+        self.later(self.organizer.cancel_at(self.port, tid))           # the server's own cancel, so the caller hears of it
+
+    def later(self, coroutine) -> None:
+        task = asyncio.get_running_loop().create_task(coroutine)
+        self.stopping.add(task)
+        task.add_done_callback(self.stopping.discard)
+
+    def activity(self, job: Job, text: str) -> None:
+        """What the task is doing now, for the organizer: never task text, results or values."""
+        if job.reporter:
+            queue = self.queues.get(job.task.id)
+            job.reporter.set(activity=text, step=job.steps, tokens=job.ledger.total.total, queued=queue.waiting if queue else 0)
+
+    def busy(self, child) -> bool:
+        return self.organizer.busy(child.port)
+
+    def discarded(self, child) -> None:
+        self.organizer.gone(child.port)
+
+    def check_health(self) -> None:
+        self.organizer.check_health()
+
+    def orphaned(self) -> None:
+        """The lead is gone: tell running tools, give them a moment, and end."""
+        for job in list(self.jobs.values()):
+            job.stop.set()
+        if self.jobs:
+            time.sleep(1)
+        os._exit(0)
+
+    # ---- one request of a task at a time
+    async def wait_turn(self, message) -> "TaskQueue | None":
+        """Called before the message reaches execute(). A message for a task that is not running here passes (the library
+        refuses one for a task that has ended). The answer to the open question passes. Anything else waits for its turn and
+        returns the queue it then holds. task_queue.Refused when it will not be run."""
+        queue = self.queues.get(message.task_id) if message.task_id else None
+        if queue is None:
+            return None
+        if (question := answer_of(message)) is not None:
+            if question != queue.question:
+                raise Refused("that answer is for a question that is not open any more")
+            queue.question = None
+            return None
+        await queue.turn()
+        return queue
+
+    def follow_up(self, job: Job, previous: Job) -> None:
+        """What a request that waited takes over from the one before it. Nothing here: it runs as new input. An LLM agent
+        goes on with the conversation."""
+
     # ---- the lifecycle
     async def execute(self, context, event_queue):
         tid = context.task_id
         up = TaskUpdater(event_queue, tid, context.context_id)
-        held = own = given = layer = slots = box = None                  # the task's own credentials, roles, parameters and setup in this context, undone at the end
+        held = own = given = layer = slots = box = sink = shown = None           # the task's own credentials, roles, parameters and setup in this context, undone at the end
+        stopper = indent = None
+        records: list = []
         try:
             job = self.jobs.get(tid)
-            if job is None:                                              # 1. INTAKE: a new task
-                await event_queue.enqueue_event(new_task_from_user_message(context.message))
+            if job is None or job.finished:                              # 1. INTAKE: a new task, or its next request
+                previous = job
+                if previous is None:
+                    queue = self.queues[tid] = TaskQueue()               # this request holds the task until it has its result
+                    await queue.lock.acquire()
+                    if getattr(context, "current_task", None) is None:
+                        await event_queue.enqueue_event(new_task_from_user_message(context.message))
+                hook, depth = self.hook_for(context.message)             # refused before anything is loaded
+                asked = request_of(context.message)                      # a request that does not parse fails the task
+                if asked.debug: sink = trace.use(records)
                 named = skillset_of(context.message)
                 roles = () if self.parent_port or named is None else tuple(skillset.embedded_defs(named))   # a top-level agent reads them
                 own = skills.use_embedded(roles) if roles else None      # (a sub-agent was handed them by its parent at start-up)
                 rules = skillset.combine(named, skillset.floor())        # the task's, and this stack's: both apply
+                if previous is not None:                                 # a later request is held by the task's rules too
+                    rules = skillset.combine(previous.task.skillset, rules)
+                    if not roles and previous.roles:
+                        roles = previous.roles
+                        own = skills.use_embedded(roles)
                 self.admit(rules)
                 store = skillset.task_values(rules)                      # the task's, with the floor's over them
                 layer = params.use_layer(store)                          # the skillset's values, over the roles' own
@@ -250,36 +429,77 @@ class Agent(Runnable, AgentExecutor):
                 given = params.use(values)
                 if skills.get(self.role).kind in ("loop", "repeat"):          # an agent that starts agents does not offer or start the
                     rules = skillset.combine(rules, requirements.not_ready_rules(rules))      # roles that cannot work here
-                task = Task(tid, context.get_user_input(), self.role, self.depth,
-                            self.budget if rules is None else rules.limit("max_agents", self.budget),
+                given_budget = budget_of(context.message)                # the caller's share; never more than this process's own
+                budget = self.budget if given_budget is None else min(self.budget, given_budget)
+                task = Task(tid, context.get_user_input(), self.role, depth,
+                            budget if rules is None else rules.limit("max_agents", budget),
                             parent_id_of(context.message), brief_of(context.message),
                             service_of(context.message) or service_id(),          # the caller's, else this stack's
-                            rules)
+                            rules, asked)
                 job = self.jobs[tid] = Job(task)
+                job.request_id = getattr(context.message, "message_id", "")
+                stopper = tools.use_stop(job.stop)
+                indent = INDENT.set(depth)
+                if previous is not None:
+                    job.reporter = previous.reporter
+                    job.task_guards = job.guards = guards.combine(previous.task_guards, job.task_guards)
+                    self.follow_up(job, previous)
                 box = results.use(job.attachments)
                 job.secrets, job.roles, job.params, job.layer, job.slots = secrets, roles, values, store, targets
-                trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id)
+                job.records = records
+                job.role_guards = guards.of_role(skill)
+                job.guards = guards.combine(job.role_guards, job.task_guards)
+                if (seconds := job.guards.get("max_seconds")) is not None:       # the role's limit counts from here
+                    job.deadline = min(job.deadline or float("inf"), time.time() + seconds)
+                job.left = job.guards.low("max_agents", job.left)
+                shown = filters.use(job.guards.get("result_filter", ()))    # from here on, what goes up is filtered
+                if self.parent_port:
+                    job.hook = hook
+                elif previous is None:                                  # this agent is the organizer of the task's tree
+                    job.hook = self.organizer.open(tid, job, job.left)
+                else:
+                    job.hook = previous.hook
+                    self.organizer.renew(job.hook, job, job.left)
+                if job.reporter is None:
+                    reporter = self.new_reporter(job)
+                    await reporter.start()                              # a task that cannot report itself is not run
+                    job.reporter = reporter
+                trace.write(self.role, tid, "task", text=task.text, parent=task.parent_id, depth=task.depth, brief=task.brief,
+                            parameters=values, credentials=sorted(vault.held()), guardrails=job.guards.to_dict(),
+                            skillset=None if rules is None else rules.name)
+                await self.flush(job, up)
+                self.check_guards(job)
                 origin = f" from {task.parent_id[:8]}" if task.parent_id else ""
-                await self.say(up, f"started task {tid[:8]}{origin}: {task.text[:60]}")
-                if values: await self.say(up, "parameters: " + ", ".join(f"{n}={str(v)[:40]}" for n, v in values.items()))
-            else:                                                        # resumed: the human answered
+                await self.say(up, f"started task {tid[:8]}{origin}: {filters.out(task.text)[:60]}")
+                if values: await self.say(up, "parameters: " + ", ".join(f"{n}={filters.out(str(v))[:40]}" for n, v in values.items()))
+            else:                                                        # resumed: the question was answered
+                if job.task.request.debug: sink = trace.use(job.records)
                 held = vault.use_task_secrets(job.secrets)
                 own = skills.use_embedded(job.roles) if job.roles else None
                 given, layer, slots = params.use(job.params), params.use_layer(job.layer), vault.use_aliases(job.slots)
                 box = results.use(job.attachments)
+                shown = filters.use(job.guards.get("result_filter", ()))
+                stopper, indent = tools.use_stop(job.stop), INDENT.set(job.task.depth)
+                if job.reporter: job.reporter.set(state=RUNNING)
                 self.deliver_answer(job, context.get_user_input())
             await self.drive(job, up)
         except Exception as e:                       # report the failure through the task state, so the caller sees it
             print(vault.scrub(traceback.format_exc()), file=sys.stderr)
             trace.write(self.role, tid, "failed", text=repr(e))
             job = self.jobs.get(tid)
-            self.cleanup(tid)
+            if job is not None and job.finished: job = None              # it failed before it got a job of its own
+            while records or (job and job.records):                      # what was recorded goes out before the failure
+                await self.send_record(up, (job.records if job and job.records else records).pop(0))
+            if job and job.reporter: await job.reporter.end(FAILED)
+            self.cleanup(tid, "the preceding request for this task failed, so this one was not run", FAILED)
             where = ""
             if isinstance(e, (TypeError, KeyError, IndexError, AttributeError)) and e.__traceback__:      # a bug, not a refusal: say where
                 last = traceback.extract_tb(e.__traceback__)[-1]
                 where = f" (at {Path(last.filename).name}:{last.lineno} in {last.name})"
-            failure = with_service(new_text_message(vault.scrub(f"{self.role} failed: {e!r}{where}")),
+            failure = with_service(new_text_message(filters.out(vault.scrub(f"{self.role} failed: {e!r}{where}"))),
                                    job.task.service_id if job else service_of(context.message) or service_id())
+            if request_id := job.request_id if job else getattr(context.message, "message_id", ""):
+                failure.metadata.update({REQUEST_ID_KEY: request_id})
             if job: failure.metadata.update({tokens.KEY: job.ledger.to_dict()})     # a failed task cost tokens too
             await up.failed(failure)
         finally:
@@ -289,26 +509,43 @@ class Agent(Runnable, AgentExecutor):
             if layer is not None: params.reset_layer(layer)
             if slots is not None: vault.reset_aliases(slots)
             if box is not None: results.reset(box)
+            if sink is not None: trace.reset(sink)
+            if shown is not None: filters.reset(shown)
+            if stopper is not None: tools.reset_stop(stopper)
+            if indent is not None: INDENT.reset(indent)
 
     def deliver_answer(self, job: Job, answer: str):
         who, job.asking = job.asking, None
         if who is None: return
         kind, ref = who
-        if kind == "self": job.pending_answer = answer
+        trace.write(self.role, job.task.id, "answer", text=answer, **({"of": ref} if ref else {}))
+        if kind in ("self", "caller"): job.pending_answer = answer
         else: job.answers[ref].set_result(answer)
 
     async def drive(self, job: Job, up):
+        await self.flush(job, up)                                        # an answer that resumed the task, if one did
         outcome = await self.work(job, up)                               # 2. RUN (and 3. SPAWN, for loop agents)
         if isinstance(outcome, Pause):
             job.asking = outcome.who
-            if outcome.who[0] == "self": await self.say(up, f"needs input: {outcome.text}")
-            await up.requires_input(self.message(up, outcome.text))      # pause; the task stays open
+            kind = outcome.who[0]
+            for_caller = kind in ("caller", "child_caller")
+            if kind == "self": await self.say(up, f"needs input: {outcome.text}")
+            if kind == "caller": await self.say(up, f"asks its caller: {outcome.text}")
+            await self.note(job, up, "question", to="caller" if for_caller else "human", text=outcome.text)
+            message = self.message(up, outcome.text)
+            question = uuid.uuid4().hex[:12]                             # the answer names it; anything else waits its turn
+            message.metadata.update({QUESTION_KEY: question})
+            if queue := self.queues.get(job.task.id): queue.question = question
+            if job.reporter:
+                job.reporter.set(state=ASKING_CALLER if for_caller else ASKING_YOU, activity="")
+            if for_caller: message.metadata.update({ASK_KEY: "caller"})
+            await up.requires_input(message)                             # pause; the task stays open
             return                                                       # the framework re-calls execute() on the reply
         await self.finish(job, up, outcome.text)                         # 4. FINISH
 
     def result_text(self, text: str) -> tuple[str, str]:
         """(the text to send, its media type). A role that `returns: json` sends nothing but JSON."""
-        text = vault.scrub(text)
+        text = filters.out(vault.scrub(text))
         if skills.get(self.role).returns != "json":
             return text, results.type_of(text)
         checked = results.as_json(text)
@@ -321,17 +558,81 @@ class Agent(Runnable, AgentExecutor):
         attached = [results.make(a.name, a.data, a.media_type) for a in job.attachments]       # checked against what is held here
         if attached: await self.say(up, "attached: " + results.describe(attached))
         await self.say(up, "finished")
-        trace.write(self.role, job.task.id, "result", text=text, **({"attachments": [a.info() for a in attached]} if attached else {}))
+        await self.note(job, up, "result", text=text, tokens=job.ledger.to_dict(),
+                        **({"attachments": [a.info() for a in attached]} if attached else {}))
+        queue = self.queues.get(job.task.id)
+        more = queue is not None and queue.waiting > 0
+        if queue is not None and not more: queue.close("the task is finishing: send this as a new task")    # before any await
+        if not more and job.reporter: await job.reporter.end(FINISHED)     # before the caller can give the process back
         await up.add_artifact(results.parts(text, media_type, attached), name=f"{self.role} result",
                               metadata={tokens.KEY: job.ledger.to_dict(),        # every answer says what it cost, sub-agents included
+                                        **({REQUEST_ID_KEY: job.request_id} if job.request_id else {}),
                                         **({SERVICE_KEY: job.task.service_id} if job.task.service_id else {})})
-        await up.complete()
-        self.cleanup(job.task.id)
+        if not more:
+            await up.complete()
+            self.cleanup(job.task.id, state=FINISHED)
+            return
+        job.finished = True                                              # the task stays open for the request that waits
+        self.release_children(job)
+        done = self.message(up, "")
+        done.metadata.update({DONE_KEY: True, tokens.KEY: job.ledger.to_dict()})
+        await up.update_status(TaskState.TASK_STATE_WORKING, message=done)
+        queue.release()
 
-    def cleanup(self, tid: str):
+    def release_children(self, job: Job) -> None:
+        """Give back the sub-agent processes a job uses. A sub-task that is still running is cancelled first: the process is
+        kept for other tasks, so ending the job must not leave it working."""
+        leases, job.leases = job.leases, {}
+        running, job.running = job.running, {}
+        for role, lease in leases.items():
+            talking = running.get(role)
+            if talking is None or talking.done() or role in job.results:
+                if talking is not None: talking.cancel()
+                self.give_back(job, lease)
+                continue
+            self.later(self.cancel_subtask(job, lease, talking, job.child_tasks.get(role)))
+        job.bg = []
+
+    def give_back(self, job: Job, lease) -> None:
+        """Release one lent process: in the master directly, else by telling the organizer."""
+        if self.parent_port:
+            self.later(Remote(job.hook, self.port).release(lease.id))
+        else:
+            self.organizer.release(lease.id)
+
+    async def cancel_subtask(self, job: Job, lease, talking: asyncio.Task, task_id: "asyncio.Future | None") -> None:
+        """Tell a sub-agent to stop one task, then give its process back. If it cannot be told, the organizer notices: from the
+        task's next report, or from a process that no longer answers."""
+        try:
+            if task_id is not None:
+                found = await asyncio.wait_for(asyncio.shield(task_id), 10)
+                talking.cancel()
+                client = await connect(f"http://127.0.0.1:{lease.port}")
+                try: await asyncio.wait_for(client.cancel_task(CancelTaskRequest(id=found)), 10)
+                finally: await client.close()
+        except (TaskNotCancelableError, TaskNotFoundError):
+            pass                                     # it had ended already
+        except Exception as e:
+            print(self.log(f"a sub-task could not be cancelled ({type(e).__name__})"), file=sys.stderr, flush=True)
+        finally:
+            talking.cancel()
+            self.give_back(job, lease)
+
+    def cleanup(self, tid: str, reason: str = "the task has ended", state: str = CANCELLED):
+        queue = self.queues.pop(tid, None)
+        if queue: queue.close(reason)
         job = self.jobs.pop(tid, None)
         if job:
-            for t in job.bg: t.cancel()
-            self.stop(job.procs)
+            job.closed = True
+            if state != FINISHED: job.stop.set()
+            self.release_children(job)
+            if job.reporter and not job.reporter.over:
+                self.later(job.reporter.end(state))
+            if job.hook and not self.parent_port:
+                self.organizer.close(job.hook.ticket)          # the whole tree below this task is over
 
-    async def cancel(self, context, event_queue): self.cleanup(context.task_id)
+    async def cancel(self, context, event_queue):
+        print(self.log(f"cancelled task {context.task_id[:8]}"), file=sys.stderr, flush=True)
+        job = self.jobs.get(context.task_id)
+        if job and job.reporter: await job.reporter.end(CANCELLED)
+        self.cleanup(context.task_id, "the task was cancelled, so this request was not run")

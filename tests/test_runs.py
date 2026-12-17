@@ -1,10 +1,10 @@
-"""Tests for functions.runs: tasks sent from a web page, with the agent's questions held for the human."""
+"""Tests for client.runs: tasks sent from a web page, with the agent's questions held for the human."""
 import asyncio, json
 import pytest
 from a2a.types import TaskState
 from functions import context
-from functions import runs as runs_module
-from functions.runs import MAX_LOG_LINES, MAX_RUNS, Runs
+from client import runs as runs_module
+from client.runs import MAX_LOG_LINES, MAX_RUNS, Runs
 
 WORKING, DONE, FAILED = TaskState.TASK_STATE_WORKING, TaskState.TASK_STATE_COMPLETED, TaskState.TASK_STATE_FAILED
 

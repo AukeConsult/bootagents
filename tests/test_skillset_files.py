@@ -4,9 +4,9 @@ import asyncio, json
 import pytest
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from functions import llm, skillset as ss, skillset_draft as draft, vault
-from functions.runs import Runs
+from client.runs import Runs
 
 CANARY = "CANARY-77d0c2e1a9"
 LOCAL = "http://127.0.0.1:9000"
@@ -24,7 +24,7 @@ def work_area(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 

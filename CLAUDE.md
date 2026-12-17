@@ -6,10 +6,14 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `web_worker`, `sql_worker`, `dummy`, `context`, `send`, `monitor`, `server`, `demo`. Each
-  can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
+- `src/bootagents/` holds the agent **runnables** `lead`, `worker`, `web_worker`, `sql_worker`, `dummy`, `context` and the launcher `server`;
+  `src/client/` holds the human's side: the runnables `send`, `monitor`, `demo`, the page's JSON API (`client.clientapi`: every
+  `/api` handler and its `routes`), the page's runs (`client.runs`) and the page itself (`client/webui/`). `monitor.py` only
+  serves the page's files and runs the process; a new endpoint goes in `clientapi.py` and gets a row in `src/client/API.md`,
+  which documents the API (keep it in step when a request or an answer changes). Nothing in `functions` imports from `client` or `bootagents`; new client/frontend code goes in `src/client/`. Each
+  runnable can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` + `context` and stays up; `monitor` is the web page (port 9000)
-  with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
+  with a form that sends a task to a registered top-level agent. Its runs (`client.runs.Runs`) are in memory: the
   page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.session`
   (`functions.session.Session`) is the page's session: JSON `{"name", "steps"}`, an array of `input`, `log` and
   `result` steps that share the run id as `task_id`. `Runs.start()` adds the input and an empty log, `drive()` appends log
@@ -17,7 +21,7 @@ with one result. See README.md for the full description.
   failure). After each milestone (sent, question, answer, result) `Runs.milestone()` has the context written in the
   background, one summary at a time per task: `Runs(summarizer=...)` calls it with `functions.context.payload()` (goal,
   role, the previous context, the new log lines, the event) and adds the answer as a `context` step (`after` says which
-  milestone); `monitor.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
+  milestone); `clientapi.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
   port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
   agent, or a failure: no step, and the run is unaffected. The history also goes forward: `Runs.start()` sends each task
   with a **brief** (`functions.context.brief(*session.earlier())`: the newest summary plus the last 5 completed
@@ -33,7 +37,7 @@ with one result. See README.md for the full description.
   store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
-  agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
+  agents' `live` flags. The page is static files in `src/client/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
   vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) Setup at `/setup` (the credentials and parameters the roles declare, see the Parameters and the setup bullet) MCP at `/mcp` (`mcp.js`, `/api/mcp/...`: an MCP server's description and tools, read by `functions.mcp_client`, saved as pinned definitions in
   `works/mcp/` by `functions.mcp_definitions` (tool `access` is the human's mark; a definition never holds a key); no tool is
   called; a public server needs https, one on this computer or network may be http (the agent makes the call; the user's decision), link-local
@@ -42,7 +46,7 @@ with one result. See README.md for the full description.
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
-  file type or folder in `webui` needs a line in `pyproject.toml` package-data and `bootagents.spec`. Every monitor route goes
+  file type or folder in `client/webui` needs a line in `pyproject.toml` package-data and `bootagents.spec`. Every monitor route (`clientapi.routes` and the pages) goes
   through `local_only` (Host must be `127.0.0.1:9000`/`localhost:9000`, no foreign Origin, writes must be JSON); keep new
   routes behind it, because the page can start agents' work. `send` is the human's console client for one running agent (result on stdout, logs on stderr, exit codes
   0/1/2); `demo` and `send` share `functions.serve.send_task`, which relays an agent's questions to the human.
@@ -112,6 +116,16 @@ with one result. See README.md for the full description.
 - `bootagents.worker.Worker` is a factory, not an agent: its `from_argv` reads the role's `kind` and returns the matching
   class (`agent_class`; a loop agent is just `LoopAgent`, it starts sub-agents by the role's `runnable`). `Lead` is a `Worker` with default role `lead` and port 9300. Do not add agent logic to those two;
   change the classes in `functions.core`. Roles differ only by skill file.
+- **Concurrency and kept processes** (the mechanisms everything rests on; skill `.claude/skills/core-mechanisms/SKILL.md`
+  has the details, the invariants and how to test them; read it before changing `core/`, `serve.py` or how tasks and answers
+  are sent): tasks run side by side; one task runs one request at a time (`core.task_queue.TaskQueue`, `Agent.wait_turn`,
+  `serve.QueueingHandler`), and **a message for a running task is an answer only if it names the open question**
+  (`with_answer`). Sub-agent processes belong to the **organizer**, the top agent of the tree (`core.organizer`): it lends
+  them per parameter set (`LoopAgent.parameter_set`, `Runnable.lease_child/release_child`) and stops idle ones. Every
+  message to a sub-agent carries its hook (`with_hook`: port and ticket, never logged or shown) and depth, and every task
+  reports its status there; a sub-agent refuses a task without its lead's hook. Cancelling cascades to tasks, never to
+  processes (`BOOTAGENTS_IDLE_SECONDS`, `_QUEUE_SECONDS`, `_LOST_SECONDS`): anything that ends a job must go through
+  `Agent.cleanup/release_children`, never kill a pooled process for one task, and nothing may wait without a limit.
 - `functions.tools` is the registry of Python functions (`@tool(name, description, schema)`), used both as a plain
   agent's `handler` and as an LLM `tools:` entry. Put your functions in `src/handlers/` (every module there is imported
   automatically). Inputs are validated against the schema and calls time out; the LLM can only name registered tools.
@@ -277,6 +291,45 @@ with one result. See README.md for the full description.
   `EVALUATION.md` holds the pattern, the per-role coverage table and the roadmap; keep the table up to date. Do not start a
   live eval unless asked (it costs tokens). Skills: `add-eval-cases`, `review-eval-run` in `.claude/skills/`.
 
+- **Guardrails** (`functions.guards`, declared in `functions.properties`; README "Guardrails"; `tests/test_guardrails.py`):
+  limits built into the agent classes, at four levels, **each only tighter**: class (`fixed`, in code), role (skill file:
+  `guards.ROLE_GUARDS`, and `asks_user: never` = no `ask_user` tool), skillset, task request. Every class declares `guards`
+  (it enforces them) or `cannot` (why it can't be concerned); a test keeps each guardrail on one side for every kind, so a new
+  kind or guardrail must say. `Agent.execute` combines them into `job.guards`; `Agent.check_guards` (each class calls the one
+  above) refuses a task, `check_deadline` runs before each step, `LLMAgent.tool_specs`/`refuse_tool` hide and refuse tools
+  (both: a model can name a hidden one), `LoopAgent` limits and hides roles (`blocked`, `prompt_rules`), the connector, sql and
+  web agents narrow what they build per task. `Tool.writes`/`Tool.network` (`@tool(..., writes=True, network=True)`) are what
+  `read_only`/`no_network` go by: **mark every new tool**. `combine` can never loosen; keep it so, and keep the parent's
+  `job.guards` going down to sub-agents (`LoopAgent.run_child`). A role written against its own guardrails is refused
+  (`requirements.guard_problems`).
+- **One rule per guardrail** (`functions.properties.Guard`; `tests/test_guardrail_rules.py`): form, least, most, label and
+  whether a role states it are declared there and nowhere else; `Guard.check/read` is what skill files, skillset roles and
+  limits, task requests and the console verify with, `top_of(kind, name)` is the class's ceiling (`tops`; agent classes take
+  `max_steps` from it, `functions.task` takes `MAX_DEPTH/CHILDREN/AGENTS/ROUNDS` from the `TOP_*`), and `role_guards()` is what
+  `/api/skill-options` gives the form. The send box's `min`/`max` in `index.html` must equal them (a test checks). Never add
+  a range or a field list of its own for a guardrail somewhere else.
+- **Content filters** (`functions.filters`, form `FILTER`): `input_filter` is applied at the one model call
+  (`LLMAgent.model_input`, on a copy; the job keeps the whole), `result_filter` through a ContextVar set in `Agent.execute` at
+  the points that already scrub credentials (`Agent.message`, `result_text`, the failure text, `Runnable.record`,
+  `trace._clean`, `results.make`). A new way out of an agent must go through `filters.out`, and an excerpt is filtered before
+  it is cut (`filters.out(x)[:60]`). Every filter pattern keeps bounded repetitions; entries are a `FILTER_TYPES` name or
+  `text:`, anything else refused.
+- **The task request** (`functions.request`, `task.with_request/request_of`, metadata `request`; README "The task request"):
+  a fixed list of fields (`debug`, `guardrails`, `deadline`) set by the sender and passed down; a new field is declared there.
+  A model never sets it, it never holds parameters, values or credentials, and one that does not parse fails the task.
+- **Debug records** (`functions.trace`; README "Debug records"): with `debug`, `trace.write` also collects records for the task
+  (`trace.use`), and `Agent.flush/note` send them as `WORKING` updates marked `debug`; parents forward them unchanged
+  (`LoopAgent.collect`), `serve.consume` hands them to `on_debug` only, `serve.TaskStore` drops them from the history. The
+  session keeps them in a `debug` step (counted, not sent, in `snapshot`; `/api/session/debug/{id}`, `webui/debug.js`), saves at
+  most once a second while there are records and stops storing before the file would be too large to open. They are never part
+  of a context summary or brief. A new step an agent takes calls `self.note(...)`; a model call records its input first
+  (`LLMAgent.record_input`: only what is new). Values are whole, credentials scrubbed.
+- **Asking the caller** (README "Asking the agent above"; `tests/test_debug_and_ask.py`): a sub-agent's `ask_caller` pauses
+  with `Pause(q, ("caller", None))`, the question is marked `ask: caller` and no parent passes it up. The parent loop agent gets
+  it as the result of the waiting call and answers with `answer_subagent` (`Job.open_question`, `caller_waiting`); no new
+  round meanwhile; a model that won't answer is reminded once, then `between_steps` collects with "nothing"
+  (`llm.NOTHING`). A repeat agent forwards it (`child_caller`). A web role with `sites: *` is never offered `ask_caller`: keep it so.
+  The four asking and delegating tools are `llm.ALWAYS` (not role tools) and `history.EXEMPT` keeps the answers.
 - **MCP tools of a role** (`functions.mcp_tools`; README "MCP servers"; the plan and what is left: `MCP_PLAN.md`): an llm or
   loop skill has `mcp.<server>: tool, tool` lines (`Skill.mcp`; property `mcp`, which sql, web and repeat drop). The agent
   builds them as ordinary `tools.Tool`s named `<server>__<tool>` from the saved definition (`LLMAgent.remote_tools`) and calls
@@ -294,7 +347,7 @@ with one result. See README.md for the full description.
   other agent needed, on 127.0.0.1, with a key. The saved definitions of the servers we call are
   `functions/mcp_definitions.py`.
 
-Call the contents of `src/bootagents/` "runnables" in docs.
+Call the contents of `src/bootagents/`, and `send`/`monitor`/`demo` in `src/client/`, "runnables" in docs.
 
 ## Commands
 
@@ -325,7 +378,7 @@ the one test you need to understand a failure you are looking at. When asked, sa
   the process is alive (`wait_for_card` does). A failing agent reports `up.failed(...)` and does not re-raise.
 - Never block an agent's event loop: while it is blocked it cannot answer `/status`. `import anthropic` takes ~3s cold, so
   `llm._client()` does it in a thread and caches the client (the first live task used to freeze the lead, and the monitor
-  then deleted its registry entry). For the same reason the monitor (`monitor.one`) shows a silent agent as down and only
+  then deleted its registry entry). For the same reason the monitor (`clientapi.one`) shows a silent agent as down and only
   removes its registry entry after `GRACE` seconds of silence, never on one missed answer: an agent registers itself once.
 - Inside a `python -m pkg.mod` process a class's `__module__` is `__main__`; `Runnable.popen` resolves the real name so
   agents can start agents. Run runnables with `-m`, never as plain scripts.
@@ -348,7 +401,7 @@ the one test you need to understand a failure you are looking at. When asked, sa
   `ports.new_announce`/`popen(announce=)`/`ports.wait_announced`. Never `free_port()` in production code (racy; it is for
   tests). Anything that needs an agent's address reads the registry (`functions.registry.entries()/find(role)`), never a
   hardcoded port; `bootagents-send` takes a role. Registry entries carry the pid and are pruned when the pid is gone
-  (`ports.pid_alive`, which must never signal: `os.kill` terminates on Windows). `monitor.HOSTS` follows the real port.
+  (`ports.pid_alive`, which must never signal: `os.kill` terminates on Windows). `clientapi.HOSTS` follows the real port.
   A test that starts the real server must not assume 9000/9300/9500.
 - **Service id** (`BOOTAGENTS_SERVICE_ID`, `task.service_id()`; README "Settings"): `Task.service_id` is the incoming message's
   (`service_of`), else the process's environment. `Agent.message(up, text)` is how an agent sends anything about a task (it
@@ -363,6 +416,6 @@ the one test you need to understand a failure you are looking at. When asked, sa
   message metadata under `tokens.KEY`; `serve.consume` returns it as `r["tokens"]`. `Runs.drive` keeps it on the run and
   `Session.finish(tokens=)` stores it in the result step (`tokens` field, `### Tokens` in the Markdown); the page shows it
   under the result. A new agent type that calls a model must add its usage to the ledger.
-- `bootagents-server --reload` (development) polls the `.py`/`.md` files of `bootagents`, `functions`, `handlers` and `skills` under `src/` (`server.snapshot/changed`, `Server.wait_for_change`), waits until a burst of saves has stopped, stops the three processes and starts them again; a failed start or a dead process waits for the next change instead of ending it. `webui/` is read from disk on every request and user skills are re-scanned, so neither restarts anything. `tests/test_server_reload.py` covers the watcher.
+- `bootagents-server --reload` (development) polls the `.py`/`.md` files of `bootagents`, `client`, `functions`, `handlers` and `skills` under `src/` (`server.snapshot/changed`, `Server.wait_for_change`), waits until a burst of saves has stopped, stops the three processes and starts them again; a failed start or a dead process waits for the next change instead of ending it. `webui/` is read from disk on every request and user skills are re-scanned, so neither restarts anything. `tests/test_server_reload.py` covers the watcher.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
   starts it must kill the whole tree (`taskkill /PID <pid> /T /F`, see `tests/test_server.py`).

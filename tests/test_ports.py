@@ -3,7 +3,7 @@ import asyncio, json, os, socket, subprocess, sys, threading
 from pathlib import Path
 import httpx
 import pytest
-from bootagents.send import Send
+from client.send import Send
 from bootagents.worker import Worker
 from functions import ports, registry
 from functions.core.runnable import Runnable, child_port, free_port
@@ -297,7 +297,7 @@ async def _card(port):
 
 def test_two_pages_can_run_at_once_each_trusts_only_its_own_address(reg):
     """The monitor prefers 9000; the second one (and the first, if 9000 is busy) gets another port, and its Host check follows."""
-    import bootagents.monitor as m
+    import client.monitor as m
     notes = [ports.new_announce(), ports.new_announce()]
     procs = [m.Monitor.popen(announce=n) for n in notes]
     try:
@@ -337,7 +337,7 @@ def test_a_port_in_the_environment_or_env_file_replaces_the_standard_one(monkeyp
 def test_the_agents_take_their_preferred_port_from_it_when_they_are_loaded():
     import subprocess, sys
     code = ("from bootagents.lead import Lead; from bootagents.context import Context; from bootagents.dummy import Dummy; "
-            "from bootagents import monitor; from bootagents.web_worker import WebWorker; from bootagents.sql_worker import SQLWorker; "
+            "from client import monitor; from bootagents.web_worker import WebWorker; from bootagents.sql_worker import SQLWorker; "
             "print(Lead.default_port, Context.default_port, Dummy.default_port, monitor.PORT, WebWorker.default_port, SQLWorker.default_port)")
     env = {**os.environ, "BOOTAGENTS_LEAD_PORT": "9310", "BOOTAGENTS_CONTEXT_PORT": "9510", "BOOTAGENTS_DUMMY_PORT": "9410",
            "BOOTAGENTS_MONITOR_PORT": "9010", "BOOTAGENTS_WEB_PORT": "9610", "BOOTAGENTS_SQL_PORT": "9710"}

@@ -113,8 +113,8 @@ def test_the_two_runnables_name_their_executable_and_the_launcher_has_commands_f
 def test_nothing_the_main_build_runs_imports_the_web_or_sql_agent_classes():
     """So the spec can leave functions.core.web_agent and sql_agent out of the main build, and a browser out of it."""
     code = ("import importlib, sys\n"
-            "for m in ('bootagents.__main__', 'bootagents.server', 'bootagents.lead', 'bootagents.monitor', 'bootagents.demo',\n"
-            "          'bootagents.worker', 'bootagents.web_worker', 'bootagents.sql_worker', 'bootagents.send', 'bootagents.dummy',\n"
+            "for m in ('bootagents.__main__', 'bootagents.server', 'bootagents.lead', 'client.monitor', 'client.demo',\n"
+            "          'bootagents.worker', 'bootagents.web_worker', 'bootagents.sql_worker', 'client.send', 'bootagents.dummy',\n"
             "          'bootagents.context', 'functions.core.loop_agent', 'functions.core.repeat_agent'):\n"
             "    importlib.import_module(m)\n"
             "import skills; skills.load()\n"

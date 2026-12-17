@@ -19,7 +19,7 @@ model or a task:
         token = vault.get("github_token")      # only works inside a tool that declared it; see functions.vault
 
 What the function returns is scrubbed of every held credential value before it is passed on."""
-import asyncio, importlib, json
+import asyncio, contextvars, importlib, json
 from dataclasses import dataclass
 from typing import Callable
 
@@ -45,21 +45,24 @@ class Tool:
     fn: Callable
     credentials: tuple[str, ...] = ()       # names of the credentials the function reads with vault.get (never in the spec)
     approval: bool = False                  # it changes data: the human approves each call first (LLMAgent.approval)
+    writes: bool = False                    # it changes data: the guardrail read_only keeps it from being run
+    network: bool = False                   # it uses the network: the guardrail no_network does the same
 
     def spec(self) -> dict:
         """The tool as the LLM API wants it. It has no credential field: the model can neither give nor ask for a value."""
         return {"name": self.name, "description": self.description, "input_schema": self.schema}
 
 
-def tool(name: str, description: str, schema: dict | None = None, credentials=()):
-    """Decorator: register a function under `name`."""
+def tool(name: str, description: str, schema: dict | None = None, credentials=(), writes=False, network=False):
+    """Decorator: register a function under `name`. Say `writes=True` for one that changes data and `network=True` for one that
+    reaches another system: the guardrails read_only and no_network go by these marks."""
     schema = schema or {"type": "object", "properties": {}}
     credentials = vault.check_names(credentials)
     def register(fn):
         old = _REGISTRY.get(name)
         if old and (old.fn.__module__, old.fn.__qualname__) != (fn.__module__, fn.__qualname__):
             raise ValueError(f"tool {name!r} is already registered by {old.fn.__module__}.{old.fn.__qualname__}")
-        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn, credentials)
+        fn.tool = _REGISTRY[name] = Tool(name, description, schema, fn, credentials, writes=writes, network=network)
         return fn
     return register
 
@@ -117,6 +120,25 @@ def args_from_task(t: Tool, text: str) -> dict:
     if not required: return {}
     if len(required) == 1 and props.get(required[0], {}).get("type") == "string": return {required[0]: text}
     raise ValueError(f"the task for {t.name} must be a JSON object with the fields: {', '.join(required)}")
+
+
+_stop: contextvars.ContextVar = contextvars.ContextVar("task_stop", default=None)     # set when the running task is over
+
+
+def use_stop(flag) -> contextvars.Token:
+    """The threading.Event of the running task; tools run in threads that see it (cancelled)."""
+    return _stop.set(flag)
+
+
+def reset_stop(token: contextvars.Token) -> None:
+    _stop.reset(token)
+
+
+def cancelled() -> bool:
+    """For a tool that takes long: whether its task was cancelled or failed, so it should stop. A thread cannot be
+    interrupted, so a tool that does not ask runs to its end."""
+    flag = _stop.get()
+    return flag is not None and flag.is_set()
 
 
 async def run(t: Tool, args: dict) -> str:

@@ -16,7 +16,7 @@ import mimetypes
 import re
 from dataclasses import dataclass
 
-from functions import vault
+from functions import filters, vault
 
 TEXT, JSON = "text/plain", "application/json"
 RETURNS = ("text", "json")             # what a role's `returns` property may say
@@ -76,7 +76,7 @@ def is_textual(media_type: str) -> bool:
 def make(name, data, media_type: str | None = None) -> Attachment:
     """A checked attachment. A held credential is removed from a text file; a binary one that holds it is refused (one packed
     inside a zip, PDF or office file cannot be seen). ValueError for one that is too large."""
-    name = clean_name(name)
+    name = clean_name(filters.out(str(name)))
     media_type = (media_type or guess_type(name)).split(";")[0].strip().lower()
     if not _MEDIA.fullmatch(media_type):
         media_type = OCTETS
@@ -85,9 +85,14 @@ def make(name, data, media_type: str | None = None) -> Attachment:
     if not isinstance(data, (bytes, bytearray)):
         raise ValueError("an attachment's content is a text or bytes")
     data = bytes(data)
+    checked = False
     if is_textual(media_type):
-        try: data = vault.scrub(data.decode("utf-8")).encode("utf-8")
+        try:
+            data = filters.out(vault.scrub(data.decode("utf-8"))).encode("utf-8")
+            checked = True
         except UnicodeDecodeError: pass                      # not UTF-8: checked as binary below
+    if filters.active() and not checked:
+        raise ValueError(f"the file {name} is not a text, so the result filter cannot check it: it is not passed on")
     if found := vault.found_in(data):
         raise ValueError(f"the file {name} holds the credential {found} and is not passed on")
     if len(data) > MAX_BYTES:
