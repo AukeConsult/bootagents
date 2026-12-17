@@ -13,12 +13,12 @@ from functions import llm, ports
 from functions.core.runnable import Runnable, wait_for_http
 from bootagents.context import Context
 from bootagents.lead import Lead
-from bootagents.monitor import Monitor
+from client.monitor import Monitor
 
 
-# --reload watches the code the processes were started from. The page's own files (webui/) are read from disk on every request, so a
+# --reload watches the code the processes were started from. The page's own files (client/webui/) are read from disk on every request, so a
 # change there needs only a reload of the browser tab; user skills (works/skills) are re-read by the agents; neither restarts anything.
-WATCHED = ("bootagents", "functions", "handlers", "skills")           # folders of src/
+WATCHED = ("bootagents", "client", "functions", "handlers", "skills")           # folders of src/
 SUFFIXES = {".py", ".md"}                                              # code, and the skill definitions
 POLL = 0.5                                                             # seconds between looks at the files
 QUIET = 0.6                                                            # a change is acted on once the files have stopped changing this long

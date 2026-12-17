@@ -134,9 +134,9 @@ def test_popen_refuses_when_run_as_a_plain_script(monkeypatch):
 
 
 def test_all_bootagents_runnables_share_the_base_class():
-    from bootagents.demo import Demo
+    from client.demo import Demo
     from bootagents.lead import Lead
-    from bootagents.monitor import Monitor
+    from client.monitor import Monitor
     from bootagents.worker import Worker
     for cls in (Demo, Lead, Monitor, Worker):
         assert issubclass(cls, Runnable)
@@ -149,6 +149,6 @@ def test_worker_from_argv():
 
 
 def test_demo_from_argv_defaults():
-    from bootagents.demo import Demo, DEFAULT_REQUEST
+    from client.demo import Demo, DEFAULT_REQUEST
     assert Demo.from_argv([]).request == DEFAULT_REQUEST
     assert Demo.from_argv(["hi"]).request == "hi"

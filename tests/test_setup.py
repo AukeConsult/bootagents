@@ -8,7 +8,7 @@ import pytest
 import skills
 from starlette.testclient import TestClient
 
-from bootagents import monitor
+from client import monitor
 from bootagents.worker import Worker
 from functions import env, params, setup, skillset as ss, vault
 from functions.core.agent import wait_for_card

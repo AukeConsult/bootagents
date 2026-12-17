@@ -3,7 +3,7 @@
     bootagents server                       the web page + lead + context agent (what bootagents-server does)
     bootagents demo "request"               the same as bootagents-demo; likewise lead, worker, dummy, context, send, monitor
     bootagents web <role> <port>            a web agent (the bootagents-web build); sql: a sql agent (the bootagents-sql build)
-    bootagents -m bootagents.monitor        run any module the way `python -m` would
+    bootagents -m client.monitor            run any module the way `python -m` would
 
 This is what the PyInstaller exes run (see bootagents.spec: bootagents, bootagents-web and bootagents-sql, each with its
 own set of modules, all with this entry point). A frozen exe has no `python -m`, so `Runnable.popen`, which
@@ -11,7 +11,8 @@ starts a child as `<sys.executable> -m <module> <args>`, starts the exe itself w
 module as `__main__`, the same as Python would."""
 import runpy, sys
 
-COMMANDS = {name: f"bootagents.{name}" for name in ("server", "demo", "monitor", "lead", "worker", "dummy", "context", "send")}
+COMMANDS = {name: f"bootagents.{name}" for name in ("server", "lead", "worker", "dummy", "context")}
+COMMANDS |= {name: f"client.{name}" for name in ("demo", "monitor", "send")}      # the human's side (src/client)
 COMMANDS |= {"web": "bootagents.web_worker", "sql": "bootagents.sql_worker"}      # these two run in their own builds
 USAGE = f"usage: bootagents {{{'|'.join(COMMANDS)}}} [args...]\n       bootagents -m <module> [args...]"
 

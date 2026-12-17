@@ -4,8 +4,8 @@ import os, time
 import pytest
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
-from functions.runs import Runs
+from client import clientapi, monitor
+from client.runs import Runs
 
 LOCAL = "http://127.0.0.1:9000"
 POET = dict(name="haiku_poet", description="Writes haiku.", use_when="a poem is wanted", avoid_when="facts are wanted", asks_user="never",
@@ -115,7 +115,7 @@ def test_a_field_cannot_smuggle_in_another_field():
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 

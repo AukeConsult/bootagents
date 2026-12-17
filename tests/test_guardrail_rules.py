@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from a2a.types import TaskState
 
-import skills, webui
+import skills
+from client import webui
 from functions import filters, guards, llm, properties as P, request as requests, results, skillset as ss, task as task_module, tools
 from functions.core.llm_agent import LLMAgent
 from functions.core.plain_agent import PlainAgent

@@ -10,12 +10,12 @@ from a2a.helpers import new_text_message
 from a2a.types import TaskState
 from starlette.testclient import TestClient
 
-from bootagents import monitor
+from client import clientapi, monitor
 from bootagents.worker import Worker
 from functions import env, llm, params, properties, refs, skillset as ss, vault
 from functions.core.agent import wait_for_card
 from functions.core.runnable import free_port
-from functions.runs import Runs
+from client.runs import Runs
 from functions.serve import send_task
 from functions.session import Session
 from functions.task import skillset_of, with_skillset
@@ -37,7 +37,7 @@ def work_area(tmp_path, monkeypatch):
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 

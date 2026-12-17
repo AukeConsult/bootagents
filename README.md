@@ -77,6 +77,8 @@ agents and how `bootagents-send lead "..."` finds the lead: no ports are wired t
 
 ### One request, step by step
 
+Which code handles each hop is in [The path of a sent task](#the-path-of-a-sent-task).
+
 ```mermaid
 sequenceDiagram
     actor You
@@ -1163,10 +1165,10 @@ stores it under a top-level `settings` tag (see [The session](#the-session)).
 bootagents-server
 ```
 
-While you are changing the code, start it with `--reload`: it watches the `.py` and `.md` files under `src/` (`bootagents`, `functions`,
+While you are changing the code, start it with `--reload`: it watches the `.py` and `.md` files under `src/` (`bootagents`, `client`, `functions`,
 `handlers`, `skills`) and, a moment after you save, stops everything it started and starts it again on the same ports. A start that fails
 (a syntax error, say) or a process that dies is reported and the server starts again on the next save. A running task is lost on a restart
-(the session file keeps what had happened). Changes to the page itself (`src/webui`) need no restart, only a reload of the browser tab, and
+(the session file keeps what had happened). Changes to the page itself (`src/client/webui`) need no restart, only a reload of the browser tab, and
 your own skills (`works/skills`) are picked up without one. It is for development, not for the packaged exe.
 
 ```powershell
@@ -1344,6 +1346,41 @@ The agent's log lines go to stderr and only the result goes to stdout, so the ou
 question, it is shown and your answer is read from the terminal. The exit code is 0 when the task completed, 1 when it
 failed and 2 when no agent is answering on that port. A plain agent needs its exact input format (see `SKILLS.md`),
 for example `bootagents-send note_editor '{"id": 1, "text": "new text"}'` for a running `note_editor`.
+
+### The path of a sent task
+
+A task goes from the browser to the **page process**, and from there to the agent you picked (the lead is preselected).
+The browser never talks to an agent itself.
+
+```mermaid
+flowchart LR
+    browser["<b>Browser</b><br/>app.js, api.js"] -->|"POST /api/tasks"| api["<b>Page process</b><br/>clientapi.py, runs.py"]
+    api -->|"A2A, serve.send_task"| agent["<b>The agent</b><br/>serve.py, agent.py"]
+    agent -->|"A2A, one per sub-task"| subs["<b>Sub-agents</b>"]
+    api -.->|"summary of each step"| context["<b>context agent</b>"]
+```
+
+1. **The browser** ([api.js](src/client/webui/api.js), `sendTask`) posts the agent's port and your text to
+   `POST /api/tasks`, with the send options: `context`, `history`, `debug` and `guardrails`.
+2. **The API** ([clientapi.py](src/client/clientapi.py), `start_task`) refuses the request unless it comes from this page,
+   the text and options are valid, the port belongs to a running top-level agent and the session's skillset allows its
+   role. It then answers with the run's id at once, without waiting for the agent.
+3. **The run** ([runs.py](src/client/runs.py), `Runs.start`) adds the task to the session and, in the background, calls
+   `send_task` ([serve.py](src/functions/serve.py)) for the agent at `http://127.0.0.1:<port>`. The message is your text.
+   What came before in the session, the service id, the skillset and the task request travel beside it, in the message
+   metadata.
+4. **The agent** receives it on its A2A server (`serve` in `serve.py`). A new task goes straight on; a later message for
+   a task that is still running waits its turn, unless it answers the open question. `Agent.execute`
+   ([agent.py](src/functions/core/agent.py)) checks that it may run the task, `work()` does it (the lead may start
+   sub-agents and send them tasks of their own) and `finish` returns one result.
+5. **On the way back** the agent streams its log lines, and `Runs.drive` puts them in the run and the session. Nothing is
+   pushed to the browser: the Tasks page reads `GET /api/session` and `GET /api/tasks` every second.
+6. **A question** pauses the task. The run waits in the state `asking`, the page shows an answer box and
+   `POST /api/tasks/<id>/answer` sends your reply to the same task, naming the question it answers.
+
+The console takes a shorter way: `bootagents-send` and `bootagents-demo` call `send_task` themselves, so there is no
+session, no earlier context and no skillset from the page. What the messages hold is described in
+[AGENT_INTERFACES.md](AGENT_INTERFACES.md).
 
 ## Agent skill catalog
 
@@ -1635,18 +1672,23 @@ model (`python -m evals`): see [EVALUATION.md](EVALUATION.md) for the plan and [
 
 ```
 pyproject.toml
-src/bootagents/     the runnables (lead, worker, dummy, context, send, monitor, server, demo: each can be started as its own process)
+src/bootagents/     the agent runnables and the server launcher (lead, worker, dummy, context, server: each can be started as its own process)
     worker.py       The standard agent: python -m bootagents.worker <role> <port> [--depth N --budget N --parent-port P]
     web_worker.py   The same for web roles (kind: web), which run in their own executable (bootagents-web)
     sql_worker.py   The same for sql roles (kind: sql), which run in their own executable (bootagents-sql)
     lead.py         The root agent (prefers port 9300): a Worker that runs under the 'lead' skill
     context.py      The context agent (prefers port 9500): an LLM agent that writes the running summary of a task, after each step
     dummy.py        A dummy top-level plain agent (prefers port 9400): a PlainAgent that echoes its task, with no LLM
-    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
-    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
     server.py       bootagents-server: starts the page and the lead and keeps running, for use from the page
+src/client/         the human's side: the web page and the console clients (monitor, send, demo are runnables too)
+    send.py         bootagents-send: sends one task to a running agent and prints the result (you, from the console)
     demo.py         Starts monitor + lead, sends one request, prints the log, answers questions from the terminal
-src/webui/         the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared top menu: html, css and ES modules (no build step); served by monitor.py
+    monitor.py      The web page, http://127.0.0.1:9000: agent tree with recent log lines, and a form to send a task
+    clientapi.py    The JSON API under /api that serves the page (monitor.py serves the page's files and runs the process)
+    API.md          That API documented: every call, what it takes and answers
+    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
+    webui/          the monitor's pages (tasks, agents, roles, skillsets, sessions, setup, ...) as plain static files, with a shared
+                    top menu: html, css and ES modules (no build step); served by monitor.py
 src/functions/      shared libraries (imported by the runnables, never started directly)
     core/           the core classes
         runnable.py     Runnable: the base class every runnable extends. Process basics: context flags (depth,
@@ -1676,7 +1718,6 @@ src/functions/      shared libraries (imported by the runnables, never started d
     env.py          Loads settings (API key, model, ...) from a .env file when the package is imported
     llm.py          chat(): one model turn with tools. Claude if LLM_KEY is in .env, else offline stand-in
     serve.py        Hosts an AgentExecutor as an A2A server; client helpers (connect, consume)
-    runs.py         Runs: tasks sent from the web page, with their logs, questions and results held in memory
     session.py     Session: the page's JSON session of input/log/result steps per task, saved by name in works/sessions
     registry.py     Where running agents advertise themselves (override with A2A_REGISTRY)
 src/handlers/       your Python functions (examples: a SQLite notes database, a word counter), registered as tools
