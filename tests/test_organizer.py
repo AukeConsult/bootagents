@@ -54,9 +54,9 @@ def made(monkeypatch):
     return host, book, hook.ticket, cancelled
 
 
-def report(book, ticket, port, task, state=org.ACCEPTED, parent="", depth=0, role="r"):
+def report(book, ticket, port, task, state=org.ACCEPTED, parent="", depth=0, role="r", **more):
     return book.report({"ticket": ticket, "port": port, "task": task, "state": state, "parent": parent, "depth": depth,
-                        "role": role})
+                        "role": role, **more})
 
 
 def run(coroutine):
@@ -138,6 +138,17 @@ def test_a_last_report_after_the_request_ended_still_takes_the_task_off_the_tree
         assert report(book, "x" * 32, 5000, "t1", org.CANCELLED)["cancel"]           # not with another ticket
         assert report(book, ticket, 5000, "t1", org.CANCELLED) == {"ok": True}
         assert not book.tasks
+    run(go())
+
+
+def test_the_last_report_brings_the_last_counts(made):
+    async def go():
+        host, book, ticket, _ = made
+        host.child("w", 5000)
+        report(book, ticket, 5000, "t1", parent="root", activity="calling the model")
+        report(book, ticket, 5000, "t1", org.FINISHED, activity="", step=2, tokens=700)
+        last = book.tree()[-1]
+        assert (last["state"], last["activity"], last["step"], last["tokens"]) == (org.FINISHED, "", 2, 700)
     run(go())
 
 

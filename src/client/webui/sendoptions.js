@@ -1,4 +1,4 @@
-// The options under the task box: send the task with the session's context (the running summary and earlier tasks), how many earlier
+// The standard parameters in the Tasks page's side column: send the task with the session's context (the running summary and earlier tasks), how many earlier
 // tasks go along, debug, and the guardrails. They are kept in the browser, so they are as you left them next time. The server checks
 // them again.
 import {$} from './dom.js';

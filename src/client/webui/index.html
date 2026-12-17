@@ -5,14 +5,17 @@
 <title>Agent monitor · Tasks</title>
 <link rel="stylesheet" href="static/style.css">
 </head>
-<body>
+<body class="tasks">
 <nav id="menu"></nav>
-<div id="mode"></div>
 
+<!-- the side column comes first in the document, so a narrow window shows the session on top; style.css puts it to the right -->
+<div class="frames">
+<aside>
+<div id="mode"></div>
 <h1>Session</h1>
-<div class="c wide docbox">
+<div class="c">
   <div class="sendrow">
-    <label><small>session id</small> <input id="dname" size="34" aria-label="session id (its name)"></label>
+    <label><small>session id</small> <input id="dname" aria-label="session id (its name)"></label>
     <label title="the rules for the agents of this session: roles, tools, credentials, limits. It is stored on the session."><small>skillset</small> <select id="dskill" aria-label="skillset of the session"></select></label>
     <button id="dnew" type="button">new session</button>
     <button id="dview" type="button" title="read the session as Markdown or JSON, copy it or download it">view session</button>
@@ -22,46 +25,59 @@
   <div><small id="dctx"></small></div>
 </div>
 
-<h1>Send a task</h1>
-<form id="sendform" class="c wide">
+<h1>Standard parameters</h1>
+<div class="c" id="sendopts">
+  <div><small>Sent with every task from this page. This browser remembers them.</small></div>
   <div class="sendrow">
-    <label><small>to</small> <select id="who" aria-label="the agent that gets the task"></select></label>
-    <small id="hint"></small>
-  </div>
-  <textarea id="txt" rows="3" placeholder="What should the agent do?"></textarea>
-  <div class="sendrow">
-    <button>Send</button>
-    <label title="send the running summary and the earlier tasks of this session along with the task"><input type="checkbox" id="withctx" checked> send with context</label>
-    <label title="how many of the session's earlier tasks (with their results) go along; 0 sends only the summary"><small>earlier tasks</small> <input type="number" id="history" min="0" max="20" value="5" aria-label="how many earlier tasks to send along"></label>
-    <label title="every agent sends back what it was given, each step it takes and what it answers; it is kept in the session"><input type="checkbox" id="debug"> debug</label>
-    <span id="msg"></span>
+    <label title="send the running summary and the earlier tasks of this session along with the task"><input type="checkbox" id="withctx" checked form="sendform"> send with context</label>
+    <label title="how many of the session's earlier tasks (with their results) go along; 0 sends only the summary"><small>earlier tasks</small> <input type="number" id="history" min="0" max="20" value="5" form="sendform" aria-label="how many earlier tasks to send along"></label>
+    <label title="every agent sends back what it was given, each step it takes and what it answers; it is kept in the session"><input type="checkbox" id="debug" form="sendform"> debug</label>
   </div>
   <details id="guardbox">
     <summary id="guardsum">Guardrails</summary>
     <div><small>Limits for this task and every agent started for it. They only tighten what the roles and the skillset already allow.</small></div>
     <div class="sendrow">
-      <label title="nothing that changes data is offered or run"><input type="checkbox" id="g_read_only"> read only</label>
-      <label title="no web or API role, no MCP server, no function that uses the network"><input type="checkbox" id="g_no_network"> no network</label>
-      <label title="no question to you, so what needs your approval is refused"><input type="checkbox" id="g_no_questions"> no questions</label>
-      <label><small>max seconds</small> <input type="number" id="g_max_seconds" min="1" aria-label="max seconds"></label>
-      <label title="for each agent, its sub-agents included"><small>max tokens</small> <input type="number" id="g_max_tokens" min="1000" max="10000000" aria-label="max tokens"></label>
-      <label title="sub-agents the task may start; 0: none"><small>max agents</small> <input type="number" id="g_max_agents" min="0" max="12" aria-label="max sub-agents"></label>
+      <label title="nothing that changes data is offered or run"><input type="checkbox" id="g_read_only" form="sendform"> read only</label>
+      <label title="no web or API role, no MCP server, no function that uses the network"><input type="checkbox" id="g_no_network" form="sendform"> no network</label>
+      <label title="no question to you, so what needs your approval is refused"><input type="checkbox" id="g_no_questions" form="sendform"> no questions</label>
+      <label><small>max seconds</small> <input type="number" id="g_max_seconds" form="sendform" min="1" aria-label="max seconds"></label>
+      <label title="for each agent, its sub-agents included"><small>max tokens</small> <input type="number" id="g_max_tokens" form="sendform" min="1000" max="10000000" aria-label="max tokens"></label>
+      <label title="sub-agents the task may start; 0: none"><small>max agents</small> <input type="number" id="g_max_agents" form="sendform" min="0" max="12" aria-label="max sub-agents"></label>
     </div>
     <div class="sendrow">
-      <label title="roles that must not work on this task, comma-separated"><small>deny roles</small> <input id="g_deny_roles" size="28" aria-label="denied roles"></label>
-      <label title="tools that must not be run, comma-separated"><small>deny tools</small> <input id="g_deny_tools" size="28" aria-label="denied tools"></label>
-      <label title="taken out of what a model is given: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>input filter</small> <input id="g_input_filter" size="28" aria-label="input filter"></label>
-      <label title="taken out of what is returned: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>result filter</small> <input id="g_result_filter" size="28" aria-label="result filter"></label>
+      <label title="roles that must not work on this task, comma-separated"><small>deny roles</small> <input id="g_deny_roles" form="sendform" aria-label="denied roles"></label>
+      <label title="tools that must not be run, comma-separated"><small>deny tools</small> <input id="g_deny_tools" form="sendform" aria-label="denied tools"></label>
+      <label title="taken out of what a model is given: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>input filter</small> <input id="g_input_filter" form="sendform" aria-label="input filter"></label>
+      <label title="taken out of what is returned: email, phone, card, iban, ip, url, secret or text:words, comma-separated"><small>result filter</small> <input id="g_result_filter" form="sendform" aria-label="result filter"></label>
     </div>
   </details>
-</form>
-
+</div>
 <h1>Agents</h1>
-<div class="c wide" id="astatus"></div>
+<div class="c" id="astatus"></div>
+</aside>
 
-<h1>Tasks in this session</h1>
-<small id="dempty">Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
-<div class="g" id="doc"></div>
+<!-- the ruler between the main section and the right section: it sizes the right section -->
+<div id="splitter" role="separator" aria-orientation="vertical" aria-label="width of the right section" tabindex="0"
+     title="Drag to size the right section (or the arrow keys); double-click for the default width"></div>
+
+<main>
+<!-- the dialog of the session, oldest task first, in its own scrolling window; the input box stays below it -->
+<div id="chat">
+  <small id="dempty">Empty. Each task you send is added here: its input, the log of the run, and its result.</small>
+  <div class="g" id="doc"></div>
+</div>
+<form id="sendform" class="composer" aria-label="Send a task">
+  <textarea id="txt" rows="2" placeholder="What should the agent do?" aria-label="the task (Enter sends, Shift+Enter is a new line)"></textarea>
+  <div class="sendrow">
+    <label><small>to</small> <select id="who" aria-label="the agent that gets the task"></select></label>
+    <span id="msg"></span>
+    <span class="grow"></span>
+    <button title="Enter sends, Shift+Enter is a new line">Send</button>
+  </div>
+  <small id="hint"></small>
+</form>
+</main>
+</div>
 
 <script type="module" src="static/app.js"></script>
 </body>
