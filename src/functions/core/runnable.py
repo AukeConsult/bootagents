@@ -19,7 +19,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 import httpx
-from functions import filters, env, ports, vault
+from functions import auth, filters, env, ports, vault
 from functions.task import MAX_AGENTS, format_log
 
 IDLE_VAR = "BOOTAGENTS_IDLE_SECONDS"  # how long a kept child process may go unused before it is stopped (0: at once)
@@ -97,9 +97,16 @@ async def wait_for_http(url: str, proc=None, timeout: float = 30.0) -> None:
             except Exception: await asyncio.sleep(0.1)
     raise RuntimeError(f"{url} never came up")
 
-def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, on_dead=None) -> threading.Thread:
-    """Exit this process if the parent on this port stops answering, so a crashed parent leaves no orphans behind."""
-    check = check or (lambda: httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5).status_code == 200)
+
+PARENT_PID_FLAG = "--parent-pid"           # taken off the command line by main, like --announce
+
+
+def watch_parent(port: int, interval: float = 2.0, misses: int = 3, check=None, on_dead=None,
+                 pid: int | None = None) -> threading.Thread:
+    """Exit this process if the parent on this port stops answering, so a crashed parent leaves no orphans behind. With
+    `pid`, the parent's process must be alive too: a new one that takes over its port is not the parent."""
+    check = check or (lambda: (pid is None or ports.pid_alive(pid))
+                      and httpx.get(f"http://127.0.0.1:{port}/status", timeout=1.5).status_code == 200)
     on_dead = on_dead or (lambda: os._exit(0))
     def loop():
         bad = 0
@@ -151,6 +158,7 @@ class Runnable(ABC):
         process, from .env. Only the names this runnable declares are kept, and they are never put into os.environ."""
         argv = list(sys.argv[1:] if argv is None else argv)
         announce, argv = ports.take_option(argv, "--announce")
+        parent_pid, argv = ports.take_option(argv, PARENT_PID_FLAG)
         handed, carried = vault.FLAG in argv, EMBEDDED_FLAG in argv
         given = vault.read_handoff(sys.stdin.buffer) if handed else {}              # (the credentials come first, then the roles)
         if carried:                                                                 # the roles of the skillset, before the agent is built
@@ -163,7 +171,8 @@ class Runnable(ABC):
         elif wanted and not runnable.parent_port: vault.hold_from_file(wanted)
         if runnable.parent_port:
             own = type(runnable).orphaned is not Runnable.orphaned
-            watch_parent(runnable.parent_port, **({"on_dead": runnable.orphaned} if own else {}))
+            watch_parent(runnable.parent_port, **({"on_dead": runnable.orphaned} if own else {}),
+                         **({"pid": int(parent_pid)} if parent_pid and parent_pid.isdigit() else {}))
         runnable.run()
 
     @classmethod
@@ -253,14 +262,16 @@ class Runnable(ABC):
     # ---- child processes
     def spawn_child(self, cls: "type[Runnable]", *args, port: int | None = None, budget: int, credentials=(),
                     embedded: str | None = None) -> subprocess.Popen:
-        """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port.
+        """Start `cls` as a child one level deeper, running: python -m <cls> <args> <port> --depth --budget --parent-port
+        --parent-pid.
         Without `port` the child takes any port from the OS and announces it: `await child_port(proc)` is the number. With
         one, the child wants that port (and falls back if it is taken; the announcement is then the only way to know).
         `credentials` are the names the child needs; it is handed those this process holds, on its stdin (see vault).
         `embedded` is the text of the skillset's own roles, handed down the same way."""
         note = ports.new_announce() if port is None else None
         proc = cls.popen(*args, 0 if port is None else port, "--depth", self.depth + 1, "--budget", budget,
-                         "--parent-port", self.port, credentials=vault.grant(credentials), **({"announce": note} if note else {}),
+                         "--parent-port", self.port, PARENT_PID_FLAG, os.getpid(), credentials=vault.grant(credentials),
+                         **({"announce": note} if note else {}),
                          **({"embedded": embedded} if embedded else {}))
         if note: proc.announce_file = note                                # child_port(proc) reads the port from here
         return proc
@@ -307,8 +318,8 @@ class Runnable(ABC):
             return True
         child.users += 1                                     # it is not idle while it is asked
         try:
-            async with httpx.AsyncClient() as h:
-                await h.get(f"http://127.0.0.1:{child.port}/status", timeout=PROBE_SECONDS)
+            async with httpx.AsyncClient(headers=auth.headers()) as h:
+                await h.get(f"http://127.0.0.1:{child.port}/status", timeout=PROBE_SECONDS)       # any answer will do: it is alive
             return True
         except Exception:
             self.discard_child(child, "it did not answer")

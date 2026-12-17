@@ -1,5 +1,6 @@
 """Tests for functions.core.runnable.Runnable and the runnables built on it."""
 import os, sys
+
 import pytest
 from functions.core import runnable
 from functions.core.runnable import Runnable
@@ -73,7 +74,7 @@ def test_spawn_child_passes_context_one_level_deeper(monkeypatch):
     parent.port, parent.depth = 9300, 1
     assert parent.spawn_child(Echo, "researcher", port=9401, budget=5) == "proc"
     assert calls == [[sys.executable, "-m", Echo.__module__, "researcher", "9401",
-                      "--depth", "2", "--budget", "5", "--parent-port", "9300"]]
+                      "--depth", "2", "--budget", "5", "--parent-port", "9300", "--parent-pid", str(os.getpid())]]
 
 
 def test_stop_terminates_waits_kills_stragglers_and_waits_for_the_killed():
@@ -147,6 +148,26 @@ def test_watch_parent_stays_alive_while_the_parent_answers():
     dead = threading.Event()
     runnable.watch_parent(1, interval=0.01, misses=3, check=lambda: True, on_dead=dead.set)
     assert not dead.wait(0.2)
+
+
+def test_main_hands_the_watch_the_parents_process_and_takes_it_off_the_command_line(monkeypatch):
+    watched = []
+    monkeypatch.setattr(runnable, "watch_parent", lambda port, **more: watched.append((port, more)))
+    class Child(Echo):
+        parent_port = 9300
+    Echo.ran.clear()
+    Child.main(["--parent-pid", "4321"])
+    assert watched == [(9300, {"pid": 4321})] and Echo.ran == [()]
+
+
+def test_a_new_process_on_the_parents_port_is_not_the_parent(monkeypatch):
+    import threading
+    gone = subprocess.Popen([sys.executable, "-c", "pass"]); gone.wait(30)
+    monkeypatch.setattr(runnable.httpx, "get", lambda url, timeout: types.SimpleNamespace(status_code=200))   # it answers
+    dead, alive = threading.Event(), threading.Event()
+    runnable.watch_parent(1, interval=0.01, pid=gone.pid, on_dead=dead.set)
+    runnable.watch_parent(1, interval=0.01, pid=os.getpid(), on_dead=alive.set)
+    assert dead.wait(5) and not alive.wait(0.2)
 
 
 def test_popen_resolves_the_module_name_inside_a_python_dash_m_process(monkeypatch):

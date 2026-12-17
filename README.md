@@ -7,8 +7,12 @@ agents ask, and see what it cost in tokens.
 Built in Python on the [A2A (Agent2Agent) protocol](https://a2a-protocol.org), with Claude as the model. It runs without
 an API key too: an offline stand-in gives canned replies, so you can try the whole system for free.
 
-> This is a demo and learning project. The agents listen on `127.0.0.1` without authentication. Run it on your own
-> machine and do not expose its ports to a network.
+> This is a demo and learning project. The agents listen on `127.0.0.1` only, and every call to an agent (except its public
+> agent card) must carry a token: a random value in the file `.token` in the registry folder (`A2A_REGISTRY`, or `bootagents-registry`
+> in the temp folder), readable by you only. The agents, `bootagents-send` and the monitor read it themselves; a web page cannot.
+> It keeps other local users and web pages out, not other processes of your own user. Run it on your own machine and do not
+> expose its ports to a network (that needs TLS and a per-peer credential; see `functions/auth.py`). To open an agent's
+> `/dashboard` page in a browser, add the token: `/dashboard#<token>`.
 
 **Contents:** [The agentic idea](#the-agentic-idea) · [How the system works](#how-the-system-works) ·
 [Quick start](#quick-start) · [Check that it works](#check-that-it-works) · [Reference](#reference)
@@ -1179,20 +1183,22 @@ By default the agents use the offline stand-in. To use real Claude, put the key 
 [Settings](#settings)). This starts the page, the lead agent and the context agent and keeps running (Ctrl+C stops
 everything it started). Open http://127.0.0.1:9000, then:
 
-1. Pick an agent in the list (the lead by default; any other top-level agent you start, such as `bootagents-dummy` or
-   `bootagents-worker <role> <port>`, appears there too). The line beside the list shows the input it takes and the
-   output it returns.
-2. Write the task and press **Send**.
-3. The task appears in the **Session** section as one card, newest first: the input you sent, the log of the run (the
-   agent's log lines stream in as it works, sub-agents included) and, when it ends, the result or the reason it failed.
-   If an agent asks a question, it is in the log with an answer box (press Enter or **Answer**), and your answer is
-   logged too. Between the input and the log the card shows the task's **context**: a short summary of where it stands,
-   rewritten after each step (see below).
+1. The page works like a chat. The box at the bottom is where you write; under it, pick the agent in the list (the lead
+   by default; any other top-level agent you start, such as `bootagents-dummy` or `bootagents-worker <role> <port>`,
+   appears there too). The line below shows the input it takes and the output it returns.
+2. Write the task and press Enter or **Send** (Shift+Enter is a new line).
+3. The task appears in the dialog above the box, oldest first, so the newest is at the bottom: what you sent, then the
+   run and, when it ends, the result or the reason it failed. The task's **context** (a short summary of where it
+   stands, rewritten after each step, see below) and its **log** (the agent's lines, sub-agents included) are folds: the
+   context opens when you click it, the log is open while the task runs. If an agent asks a question, it is shown with an
+   answer box (press Enter or **Answer**), and your answer is logged too.
 
-A banner at the top of the page says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
+A vertical line separates it from the column on the right; drag the line to size that column (the browser remembers
+it, a double click gives the default). The column holds the session, the **Standard parameters** sent with every task (context, earlier tasks, debug,
+guardrails) and the agent tree with each agent's status. A narrow window shows that column above the dialog.
+
+A banner at the top of that column says which mode the agents you can send to are in: yellow "OFFLINE stand-in" (they reply
 with canned text, because there was no `LLM_KEY` in `.env` when they started) or green "LIVE Claude" with the model.
-
-Below that is the agent tree, with each agent's status and recent log lines.
 
 #### The session
 
@@ -1237,7 +1243,7 @@ came before: the newest context summary and the last five completed tasks with t
 oldest are dropped first). So after "list five cities", the task "give it as CSV" arrives with the list. This reaches
 agents that use Claude (the lead, workers); plain agents and the offline stand-in work from the task text only, and the
 session still shows just what you typed. A lead's sub-agents get only the task the lead writes for them. **new session**
-starts a new conversation with nothing before it. Under the task box, **send with context** turns this off for one
+starts a new conversation with nothing before it. In the side column, under **Standard parameters**, **send with context** turns this off for the
 task (untick it and the agent gets the task alone), and **earlier tasks** is how many completed tasks go along, 0 to 20 (default 5;
 0 sends only the summary). Both are remembered in the browser. The same two options are `context` and `history` in the body of
 `POST /api/tasks`.
@@ -1517,8 +1523,10 @@ A skillset that does not parse fails the task; it never means "everything". To a
 
 The pages are grouped in four menu sections (Work, Skillsets, Roles, System) with the pages of a section as tabs. **Skillsets** (`/skillsets`) is the
 clean working page: *1. Suggest* (draft from a description), *2. Edit* (`?name=<skillset>` opens a saved one) and *3. Use*, a link to the **Tasks** page
-with the skillset picked. The Tasks page has the session on top (its id, the skillset it stores, **new session**), the send form, the live status of
-the agents and the tasks; **Sessions** (`/sessions`) lists the saved sessions to open and go on in (refused while a task of the current session
+with the skillset picked. The Tasks page is a chat: the session's tasks, oldest first, above the input box, and a side
+column on the right with the session (its id, the skillset it stores, **new session**), the standard parameters (context,
+earlier tasks, debug, guardrails) and the live status of
+the agents; **Sessions** (`/sessions`) lists the saved sessions to open and go on in (refused while a task of the current session
 is running). Clicking a role name in a log line or the agent list shows that role's rules; "view session" shows the session as Markdown or JSON, to copy or download. The monitor goes on in the session that was last open (with its skillset) when it is restarted; **Saved skillsets** (`/saved-skillsets`) lists the skillsets there are, with a filter, links to edit or run each and the downloads;
 **Run** (`/run?id=<task id>`, without an id the newest run of the session) is where a run opens: live log, an agent's question to answer,
 the result and its tokens, and the session's `.md`/`.json`.

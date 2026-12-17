@@ -54,9 +54,9 @@ def made(monkeypatch):
     return host, book, hook.ticket, cancelled
 
 
-def report(book, ticket, port, task, state=org.ACCEPTED, parent="", depth=0, role="r"):
+def report(book, ticket, port, task, state=org.ACCEPTED, parent="", depth=0, role="r", **more):
     return book.report({"ticket": ticket, "port": port, "task": task, "state": state, "parent": parent, "depth": depth,
-                        "role": role})
+                        "role": role, **more})
 
 
 def run(coroutine):
@@ -141,6 +141,17 @@ def test_a_last_report_after_the_request_ended_still_takes_the_task_off_the_tree
     run(go())
 
 
+def test_the_last_report_brings_the_last_counts(made):
+    async def go():
+        host, book, ticket, _ = made
+        host.child("w", 5000)
+        report(book, ticket, 5000, "t1", parent="root", activity="calling the model")
+        report(book, ticket, 5000, "t1", org.FINISHED, activity="", step=2, tokens=700)
+        last = book.tree()[-1]
+        assert (last["state"], last["activity"], last["step"], last["tokens"]) == (org.FINISHED, "", 2, 700)
+    run(go())
+
+
 def test_the_last_report_is_sent_although_the_sender_is_cancelled():
     async def go():
         sent, slow = [], asyncio.Event()
@@ -195,10 +206,13 @@ def test_a_sub_agent_gets_no_process_outside_its_rights(made):
 @pytest.mark.parametrize("answers", [False, True])
 def test_a_task_that_stops_reporting_is_looked_into(made, monkeypatch, answers):
     class Client:
+        def __init__(self, **kwargs): self.headers = kwargs.get("headers") or {}      # the probe carries the agents' token
         async def __aenter__(self): return self
         async def __aexit__(self, *exc): return False
         async def get(self, url, timeout=None):
+            assert self.headers.get("Authorization", "").startswith("Bearer "), "the probe must carry the token"
             if not answers: raise httpx.ConnectError("no")
+            return httpx.Response(200, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(org.httpx, "AsyncClient", Client)
 
@@ -218,9 +232,12 @@ def test_a_task_that_stops_reporting_is_looked_into(made, monkeypatch, answers):
 
 def test_a_process_that_answers_is_given_longer_before_a_task_is_written_off(made, monkeypatch):
     class Client:
+        def __init__(self, **kwargs): self.headers = kwargs.get("headers") or {}
         async def __aenter__(self): return self
         async def __aexit__(self, *exc): return False
-        async def get(self, url, timeout=None): return None
+        async def get(self, url, timeout=None):
+            assert self.headers.get("Authorization", "").startswith("Bearer "), "the probe must carry the token"
+            return httpx.Response(200, request=httpx.Request("GET", url))
 
     monkeypatch.setattr(org.httpx, "AsyncClient", Client)
 

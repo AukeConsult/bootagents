@@ -50,6 +50,8 @@ not keep per-task state on `self`, start processes itself, or finish a task by a
   a second time and takes the process to be busy.
 
 **Processes**
+- A child's parent is a process, not a port (`--parent-pid`): a restarted lead takes the same port, knows nothing of the
+  old sub-agents and would never stop them.
 - A process is shared only if `LoopAgent.parameter_set` is equal. Anything fixed at process start (arguments, stdin
   secrets and roles, what is resolved at intake from the environment) must be in that hash. What may differ per task must
   travel with the task.

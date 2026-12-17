@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 import skills
-from functions import vault
+from functions import auth, vault
 from functions.serve import connect
 from functions.task import MAX_DEPTH, Hook
 
@@ -164,7 +164,8 @@ class Organizer:
         key = (port, task)
         entry = self.tasks.get(key)
         if entry is not None and entry.ticket == ticket and state in ENDED:     # a last report counts whenever it comes,
-            self.end(key, state)                                                # also after the request it belongs to
+            self.note(entry, data)                                              # also after the request it belongs to
+            self.end(key, state)
             return {"ok": True}
         tree = self.trees.get(ticket)
         if tree is None:
@@ -184,14 +185,19 @@ class Organizer:
             return stop("that task belongs to another request")
         entry.seen = time.monotonic()
         entry.state = state if state != ACCEPTED else RUNNING
-        entry.activity = str(data.get("activity") or "")[:200]
-        for name in ("step", "tokens", "queued"):
-            if isinstance(data.get(name), int): setattr(entry, name, data[name])
+        self.note(entry, data)
         if state in ENDED:                      # a task whose first report is already its last
             self.end(key, state)
         elif entry.doomed:
             return stop("the task above this one has ended")
         return {"ok": True}
+
+    @staticmethod
+    def note(entry: Entry, data: dict) -> None:
+        """What a report says the task is doing."""
+        entry.activity = str(data.get("activity") or "")[:200]
+        for name in ("step", "tokens", "queued"):
+            if isinstance(data.get(name), int): setattr(entry, name, data[name])
 
     def end(self, key: tuple, state: str) -> None:
         """A task is over: give back what it had lent and stop whatever still runs below it."""
@@ -299,8 +305,8 @@ class Organizer:
     async def probe(self, port: int) -> None:
         try:
             try:
-                async with httpx.AsyncClient() as h:
-                    await h.get(f"http://127.0.0.1:{port}/status", timeout=CALL_SECONDS)
+                async with httpx.AsyncClient(headers=auth.headers()) as h:
+                    await h.get(f"http://127.0.0.1:{port}/status", timeout=CALL_SECONDS)       # any answer will do: it is alive
                 answers = True
             except Exception:
                 answers = False
@@ -369,7 +375,7 @@ class Remote:
         self.hook, self.port = hook, port
 
     async def post(self, what: str, data: dict, timeout: float) -> dict:
-        async with httpx.AsyncClient() as h:
+        async with httpx.AsyncClient(headers=auth.headers()) as h:
             r = await h.post(f"http://127.0.0.1:{self.hook.port}/organizer/{what}", timeout=timeout,
                              json={**data, "ticket": self.hook.ticket, "port": self.port})
         body = r.json()

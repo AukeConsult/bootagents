@@ -44,7 +44,10 @@ if ($('sendform')) {
     msg.textContent = '';
     if (!text || !who) { msg.textContent = 'pick a running agent and write a task'; return; }
     const r = await sendTask(+who, text, sendOptions());
-    if (r.ok) { $('txt').value = ''; refreshSession(); } else msg.textContent = r.error;
+    if (r.ok) { $('txt').value = ''; $('chat').scrollTop = $('chat').scrollHeight; refreshSession(); } else msg.textContent = r.error;
+  };
+  $('txt').onkeydown = ev => {                       // Enter sends, Shift+Enter is a new line (not while an input method composes)
+    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); $('sendform').requestSubmit(); }
   };
 }
 
@@ -60,6 +63,33 @@ if ($('runview')) every(refreshRun, 1000);             // a run is live
 if ($('debugview')) every(refreshDebug, 1000);         // records arrive as the agents work
 if ($('interfaces')) loadInterfaces();             // the definitions are files, so they are read once, not polled
 
+// The ruler between the Tasks page's main and right section: dragged (or moved with the arrow keys) it sizes the right
+// section, and the browser remembers the width. A double click gives the default back.
+function initSplitter() {
+  const bar = $('splitter'), frames = bar.parentElement, side = frames.querySelector('aside'), KEY = 'bootagents.sideWidth';
+  const set = width => frames.style.setProperty('--side', `${Math.round(Math.max(220, Math.min(width, innerWidth / 2)))}px`);
+  const keep = () => { try { localStorage.setItem(KEY, side.offsetWidth); } catch (err) { /* storage may be off: not fatal */ } };
+  let from = null, moved = false;                         // where the drag started: the pointer and the width
+  try { const saved = Number(localStorage.getItem(KEY)); if (saved) set(saved); } catch (err) { /* the default */ }
+  bar.onpointerdown = ev => {
+    ev.preventDefault();
+    from = {x: ev.clientX, width: side.offsetWidth}; moved = false;
+    bar.setPointerCapture(ev.pointerId);
+    bar.classList.add('dragging');
+  };
+  bar.onpointermove = ev => { if (from) { moved = true; set(from.width + from.x - ev.clientX); } };
+  bar.onlostpointercapture = () => { bar.classList.remove('dragging'); from = null; if (moved) keep(); };
+  bar.onkeydown = ev => {
+    const step = {ArrowLeft: 20, ArrowRight: -20}[ev.key];
+    if (step) { ev.preventDefault(); set(side.offsetWidth + step); keep(); }
+  };
+  bar.ondblclick = () => {
+    frames.style.removeProperty('--side');
+    try { localStorage.removeItem(KEY); } catch (err) { /* nothing was kept */ }
+  };
+}
+
+if ($('splitter')) initSplitter();
 if ($('doc')) {
   initSession();
   every(refreshSession, 1000);

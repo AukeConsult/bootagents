@@ -28,7 +28,7 @@ from a2a.helpers import new_text_message
 from a2a.types import CancelTaskRequest, SendMessageRequest, TaskState
 
 import skills
-from functions import env as values_file, guards, ports, request as requests, skillset
+from functions import auth, env as values_file, guards, ports, request as requests, skillset
 from functions.core.runnable import wait_for_http
 from functions.env import works_dir
 from functions.serve import connect, consume, send_task
@@ -255,7 +255,7 @@ class Stack:
 
     def tree(self) -> list:
         """What the organizer says: every task that runs, and the last that ended."""
-        return httpx.get(f"{self.url}/organizer/tasks", timeout=10).json()["tasks"]
+        return httpx.get(f"{self.url}/organizer/tasks", timeout=10, headers=auth.headers()).json()["tasks"]
 
     def active(self) -> list:
         return [t for t in self.tree() if t["state"] not in ("finished", "failed", "cancelled", "lost")]
@@ -438,6 +438,9 @@ async def nested_sub_agents(s: Stack):
     await until(lambda: not s.registered(), s.idle + 40, "every sub-agent to stop")
 
 
+nested_sub_agents.idle = 20          # the inner agent waits while its sibling starts and the next request arrives
+
+
 async def lead_stops(s: Stack):
     """The top agent is stopped: none of the processes it started is left."""
     await s.run(echo("Q1"))
@@ -617,9 +620,13 @@ async def forged_hooks_refused(s: Stack):
     async with httpx.AsyncClient() as h:
         for what, headers in (("lease", {}), ("lease", {"Origin": "http://evil.example"}), ("status", {"Host": "evil.example"}),
                               ("status", {})):
-            answer = await h.post(f"{s.url}/organizer/{what}", json=body, headers=headers, timeout=10)
+            # with the agents' token, so it is the organizer's own checks (host, origin, ticket) that are tried here
+            answer = await h.post(f"{s.url}/organizer/{what}", json=body, headers={**auth.headers(), **headers}, timeout=10)
             refused = answer.status_code == 403 or answer.json().get("cancel")
             check(refused, f"/organizer/{what} {headers} answered {answer.status_code} {answer.text[:200]}")
+        for what in ("lease", "release", "status", "tasks"):                # and without the token nothing gets as far as those checks
+            answer = await h.post(f"{s.url}/organizer/{what}", json=body, timeout=10)
+            check(answer.status_code == 401, f"/organizer/{what} without the token answered {answer.status_code}")
     check((await s.run(echo("V3"))).state == DONE, "the agents do not work after it")
 
 
@@ -651,7 +658,7 @@ SCENARIOS = [parallel_tasks, one_process_per_parameter_set, two_parameter_sets, 
 async def run_one(scenario, offline: bool, idle: float, limit: float) -> dict:
     started = time.monotonic()
     out = {"scenario": scenario.__name__, "passed": False, "seconds": 0, "pids": [], "tokens": 0, "why": ""}
-    stack = Stack(offline, idle, getattr(scenario, "lost", 15.0))
+    stack = Stack(offline, max(idle, getattr(scenario, "idle", 0)), getattr(scenario, "lost", 15.0))
     try:
         async with stack:
             try:
