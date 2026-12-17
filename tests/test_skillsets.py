@@ -7,12 +7,12 @@ from a2a.helpers import new_text_message
 from a2a.types import TaskState
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from functions import guards, llm, skillset as ss
 from functions.core.agent import Agent
 from functions.core.llm_agent import LLMAgent
 from functions.core.loop_agent import LoopAgent
-from functions.runs import Runs
+from client.runs import Runs
 from functions.session import Session
 from functions.task import SKILLSET_KEY, Task, skillset_of, with_skillset
 
@@ -215,7 +215,7 @@ def test_runs_send_each_task_under_the_sessions_skillset(monkeypatch):
     async def send(url, text, on_status=None, ask=None, brief="", service=None, skillset=None):
         seen.append(skillset)
         return dict(state=TaskState.TASK_STATE_COMPLETED, text="ok", artifacts=["ok"], task_id="t", context_id="c")
-    monkeypatch.setattr("functions.runs.send_task", send)
+    monkeypatch.setattr("client.runs.send_task", send)
     ss.save(READONLY)
     runs = Runs()
     runs.session.set_skillset("ro")
@@ -331,7 +331,7 @@ def test_an_agent_refuses_a_task_whose_skillset_does_not_allow_its_role_but_not_
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 
@@ -374,14 +374,14 @@ def test_a_session_can_be_started_under_a_skillset_and_changed_while_empty(clien
     assert client.post("/api/session/new", json={"name": "n1", "skillset": "default"}).status_code == 200
     assert client.get("/api/session").json()["settings"]["skillset"]["name"] == "default"
     assert client.post("/api/session/new", json={"name": "n2", "skillset": "missing"}).status_code == 404
-    monitor.RUNS.session.start("t", "lead", "x")
+    clientapi.RUNS.session.start("t", "lead", "x")
     assert client.post("/api/session/skillset", json={"name": "ro"}).status_code == 409
 
 
 def test_a_task_for_a_role_the_sessions_skillset_does_not_allow_is_refused(client, tmp_path, monkeypatch):
     ss.save(READONLY)
     client.post("/api/session/skillset", json={"name": "ro"})
-    monkeypatch.setattr(monitor, "agents", lambda: {9911: {"port": 9911, "role": "analyst", "name": "analyst"},
+    monkeypatch.setattr(clientapi, "agents", lambda: {9911: {"port": 9911, "role": "analyst", "name": "analyst"},
                                                     9912: {"port": 9912, "role": "lead", "name": "lead"}})
     refused = client.post("/api/tasks", json={"port": 9911, "text": "do it"})
     assert refused.status_code == 403 and "does not allow" in refused.json()["error"]

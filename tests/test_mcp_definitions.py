@@ -4,7 +4,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from bootagents import monitor
+from client import monitor
 from functions import env, mcp_definitions, setup
 
 KEY = "canary-51b0-mcp-key"

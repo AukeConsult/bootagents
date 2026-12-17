@@ -1,38 +1,34 @@
-"""The web page: every agent process (up/down, pid, counts, recent tasks and logs) and a form to send a task to a running
-top-level agent, with its log lines, questions and result shown as it works. http://127.0.0.1:9000 (if that port is taken
-it takes another and says which; `bootagents-server` prints the address)
+"""The JSON API under /api that serves the frontend (client/webui): every agent process, the tasks sent from the page, the
+session and the saved sessions, the roles, the skillsets, the setup and the MCP servers. `routes` is the list of them;
+client.monitor puts it in one app with the page's files.
 
 The page can start agents' work, so everything is local only: the Host header must be this page's own address (blocks DNS
 rebinding), a cross-site Origin is refused, and writes must be JSON (a browser cannot send that cross-site without a
-CORS preflight, which this server never grants). A task can only be sent to a registered top-level agent.
+CORS preflight, which this server never grants). Every route goes through local_only; keep new ones behind it. A task can
+only be sent to a registered top-level agent.
 
-The page is plain static files (HTML, CSS and ES modules, no build step) in the `webui` package; the JSON API under /api is
-all it uses. Routes: /, /agents, /roles, /skills, /workers, /sessions, /skillsets, /saved-skillsets, /run and /interfaces (the pages), /static/<file> (their files), /api/agents, /api/skills, /api/workers, /api/interfaces, /api/settings, /api/tasks, /api/tasks/<id>/answer, /api/setup (and the page /setup), /api/mcp/inspect and /api/mcp/servers... (and the page /mcp), /api/session(.md|.json),
-/api/session/name, /api/session/new, /api/session/open, /api/session/skillset, /api/session/attachments/<file>,
-/api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file> (a file of a result, only ever as a
-download), and the skillsets and the user skills (/api/skillsets..., /api/skills...)."""
-import asyncio, httpx, time, uvicorn
-from starlette.applications import Starlette
+Routes: /api/agents (also /api), /api/skills..., /api/skill-options, /api/skillsets..., /api/skillset-options|preview|import|
+draft|export, /api/setup, /api/mcp/inspect, /api/mcp/servers..., /api/settings, /api/workers, /api/interfaces, /api/tasks,
+/api/tasks/<id>/answer, /api/session(.md|.json), /api/session/debug/<id>, /api/session/name|new|open|skillset,
+/api/session/attachments/<file>, /api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file>
+(a file of a result, only ever as a download)."""
+import asyncio, httpx, inspect, json, time
+from urllib.parse import quote
+from a2a.types import TaskState
+from google.protobuf.json_format import MessageToDict
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
-import json
-from pathlib import Path
-from urllib.parse import quote
-from a2a.types import TaskState
-import inspect
-from dataclasses import replace
-from google.protobuf.json_format import MessageToDict
-import skills, webui
-from functions.request import Request
+import skills
+from client.runs import Runs
 from functions import agents as agent_list, context, tools, properties
 from functions import auth, task as task_contract, tokens
 from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
+from functions.core.runnable import watch_parent
 from functions.registry import REG
-from functions.core.runnable import Runnable, watch_parent
-from functions.session import Session, sessions_dir
-from functions.runs import Runs
+from functions.request import Request
 from functions.serve import build_card, send_task
+from functions.session import Session, sessions_dir
 
 PORT = ports.preferred("monitor")                 # 9000, or BOOTAGENTS_MONITOR_PORT: the port it prefers; Monitor.run sets HOSTS from the one it really gets
 HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
@@ -589,25 +585,7 @@ async def set_session_skillset(request):
     except PermissionError as e: return error(str(e), 409)
     return JSONResponse(RUNS.session.settings)
 
-# The page itself is static files in the `webui` package (index.html, style.css, ES modules). Only the names listed here are
-# served, never a path taken from the request, so there is nothing to traverse; tests/test_monitor.py checks the list is
-# the whole folder. The headers keep the page to its own scripts: nothing inline, so text an agent produces cannot run.
-PAGES = {"/": "index.html", "/agents": "agents.html", "/roles": "roles.html", "/skills": "skills.html", "/workers": "workers.html", "/sessions": "sessions.html", "/skillsets": "skillsets.html", "/saved-skillsets": "saved.html", "/run": "run.html", "/debug": "debug.html", "/interfaces": "interfaces.html", "/setup": "setup.html", "/mcp": "mcp.html"}          # the pages (each has the menu, see webui/menu.js)
-STATIC = ("api.js", "agents.js", "app.js", "debug.js", "session.js", "dom.js", "interfaces.js", "mcp.js", "menu.js", "roleview.js", "roles.js", "run.js", "saved.js", "sendoptions.js", "sessions.js", "sessionview.js", "setup.js", "skills.js", "skillsets.js", "style.css", "workers.js")
-MEDIA = {".html": "text/html", ".css": "text/css", ".js": "text/javascript"}
-WEBUI = Path(webui.__file__).parent
-PAGE_HEADERS = {"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
-                "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
-
-def asset(name):
-    media = MEDIA[Path(name).suffix]
-    async def serve(request):
-        return Response((WEBUI / name).read_bytes(), media_type=media, headers=PAGE_HEADERS)
-    return serve
-
-app = Starlette(routes=[
-    *[Route(path, local_only(asset(name))) for path, name in PAGES.items()],
-    *[Route(f"/static/{name}", local_only(asset(name))) for name in STATIC],
+routes = [
     Route("/api", local_only(api)),                      # the old name of /api/agents
     Route("/api/agents", local_only(api)),
     Route("/api/skills", local_only(list_skills), methods=["GET"]),
@@ -654,19 +632,4 @@ app = Starlette(routes=[
     Route("/api/sessions", local_only(list_sessions)),
     Route("/api/sessions/{name}/md", local_only(saved_session_markdown)),
     Route("/api/sessions/{name}/json", local_only(saved_session_json)),
-])
-
-class Monitor(Runnable):
-    port = PORT
-
-    def run(self):
-        RUNS.session.restore_latest()                                 # go on in the session that was last open, with its skillset
-        sock = self.listen()                                          # PORT if it is free, else whatever the OS gives
-        HOSTS.clear()
-        HOSTS.update({f"127.0.0.1:{self.port}", f"localhost:{self.port}"})   # the Host header must be this page's real address
-        uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[sock])
-
-main = Monitor.main
-
-if __name__ == "__main__":
-    main()
+]

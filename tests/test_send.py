@@ -2,7 +2,7 @@
 import asyncio, contextlib, io, json, subprocess, sys
 import pytest
 from bootagents.dummy import Dummy
-from bootagents.send import Send
+from client.send import Send
 from bootagents.worker import Worker
 from functions.core.agent import wait_for_card
 from functions.core.runnable import free_port
@@ -61,7 +61,7 @@ def agent(runnable, role, tmp_path, monkeypatch):
 
 def send(*args, stdin=""):
     """Run `bootagents-send` as a process, as a user would; returns the CompletedProcess."""
-    return subprocess.run([sys.executable, "-m", "bootagents.send", *map(str, args)], input=stdin,
+    return subprocess.run([sys.executable, "-m", "client.send", *map(str, args)], input=stdin,
                           capture_output=True, text=True, timeout=90)
 
 

@@ -6,7 +6,7 @@ from a2a.helpers import new_text_message
 from a2a.types import SendMessageRequest, TaskState
 from bootagents.dummy import Dummy
 from bootagents.lead import Lead
-from bootagents.monitor import tree_order
+from client.clientapi import tree_order
 from bootagents.worker import Worker
 from functions import llm
 from functions.core.agent import Agent, Done, Job, Pause, wait_for_card

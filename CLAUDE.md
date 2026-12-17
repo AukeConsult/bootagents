@@ -6,10 +6,14 @@ with one result. See README.md for the full description.
 
 ## Layout and terminology
 
-- `src/bootagents/` holds the **runnables**: `lead`, `worker`, `web_worker`, `sql_worker`, `dummy`, `context`, `send`, `monitor`, `server`, `demo`. Each
-  can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
+- `src/bootagents/` holds the agent **runnables** `lead`, `worker`, `web_worker`, `sql_worker`, `dummy`, `context` and the launcher `server`;
+  `src/client/` holds the human's side: the runnables `send`, `monitor`, `demo`, the page's JSON API (`client.clientapi`: every
+  `/api` handler and its `routes`), the page's runs (`client.runs`) and the page itself (`client/webui/`). `monitor.py` only
+  serves the page's files and runs the process; a new endpoint goes in `clientapi.py` and gets a row in `src/client/API.md`,
+  which documents the API (keep it in step when a request or an answer changes). Nothing in `functions` imports from `client` or `bootagents`; new client/frontend code goes in `src/client/`. Each
+  runnable can be started as its own process and has a `main()` plus a console script (`bootagents-demo`, `-lead`, `-worker`, `-dummy`, `-context`,
   `-send`, `-monitor`, `-server`). `server` starts `monitor` + `lead` + `context` and stays up; `monitor` is the web page (port 9000)
-  with a form that sends a task to a registered top-level agent. Its runs (`functions.runs.Runs`) are in memory: the
+  with a form that sends a task to a registered top-level agent. Its runs (`client.runs.Runs`) are in memory: the
   page polls them, and an agent's question holds the run until `POST /api/tasks/<id>/answer`. `Runs.session`
   (`functions.session.Session`) is the page's session: JSON `{"name", "steps"}`, an array of `input`, `log` and
   `result` steps that share the run id as `task_id`. `Runs.start()` adds the input and an empty log, `drive()` appends log
@@ -17,7 +21,7 @@ with one result. See README.md for the full description.
   failure). After each milestone (sent, question, answer, result) `Runs.milestone()` has the context written in the
   background, one summary at a time per task: `Runs(summarizer=...)` calls it with `functions.context.payload()` (goal,
   role, the previous context, the new log lines, the event) and adds the answer as a `context` step (`after` says which
-  milestone); `monitor.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
+  milestone); `clientapi.summarize` sends it to the running top-level agent with role `context` (`bootagents.context:Context`,
   port 9500, an `LLMAgent` with `can_ask = False`; offline it answers `functions.context.offline_summary`). No context
   agent, or a failure: no step, and the run is unaffected. The history also goes forward: `Runs.start()` sends each task
   with a **brief** (`functions.context.brief(*session.earlier())`: the newest summary plus the last 5 completed
@@ -33,7 +37,7 @@ with one result. See README.md for the full description.
   store, `Runs()` alone is in memory (what tests use, and `tests/conftest.py` points `BOOTAGENTS_WORKS` at a temp folder).
   Routes: `/api/agents` (also `/api`), `/api/session`, `.md`, `.json`, `POST /api/session/name` (rename) and `POST /api/session/new`. Every agent writes `live` and `model`
   (from `llm.LIVE`/`llm.MODEL`) into its registry entry; the page's mode banner is built from the top-level LLM/loop
-  agents' `live` flags. The page is static files in `src/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
+  agents' `live` flags. The page is static files in `src/client/webui/` (`index.html`, `style.css`, ES modules `app`, `api`, `agents`, `session`, `dom`;
   vanilla JS, no build step, DOM built with `textContent` never HTML strings), the pages of `monitor.PAGES`: Tasks at `/`, Agents at `/agents`, Roles at `/roles` (every role of the catalog with its definition, filterable, from `GET /api/skills` = `skills.describe`; `/roles?kind=plain` opens filtered), Skills at `/skills` (the editor of the user's own roles; `/skills?edit=<name>` opens one), Workers at `/workers` (the worker implementations from `GET /api/workers` = `agents.implementations()`), Sessions at `/sessions` (the saved sessions, to open one and go on in it: `Session.listing/open`, `GET /api/sessions`, `POST /api/session/open`, 409 while a task runs; `sessions.js`), Skillsets at `/skillsets` (the clean suggest/edit page, ends in a link to the Tasks page, `/?skillset=<name>`, which picks it for the session; `?name=` opens one, `skillsets.js`). The Tasks page has the session on top (id, the skillset it stores, "new session"; a session with tasks keeps its skillset), then the send form, the agent status and the cards; a role name in a log line or the agent list opens that role's rules in a popup (`roleview.js`), and "view session" opens the session as Markdown/JSON with copy and download (`sessionview.js`, also per saved session on the Sessions page via `GET /api/sessions/<name>/md|json`). A new session is saved at once (empty, with its skillset) and the monitor goes on in the last written session at start-up (`Session.restore_latest`, called in `Monitor.run`, not at import), so a restart keeps the session and its skillset; the Sessions list hides empty sessions that are not the current one, Saved skillsets at `/saved-skillsets` (the list, `saved.js`), Run at `/run` (`?id=<task id>`: one live run, `run.js`, reusing the cards of `session.js`) Setup at `/setup` (the credentials and parameters the roles declare, see the Parameters and the setup bullet) MCP at `/mcp` (`mcp.js`, `/api/mcp/...`: an MCP server's description and tools, read by `functions.mcp_client`, saved as pinned definitions in
   `works/mcp/` by `functions.mcp_definitions` (tool `access` is the human's mark; a definition never holds a key); no tool is
   called; a public server needs https, one on this computer or network may be http (the agent makes the call; the user's decision), link-local
@@ -42,7 +46,7 @@ with one result. See README.md for the full description.
   (a new page: an HTML file, a `PAGES` entry in `monitor.py` and one in `menu.js`), their files at `/static/<file>` from the fixed
   list `monitor.STATIC` (a test fails if a file in the folder is not listed) with a CSP that forbids inline scripts, so a new
   script is a new file there, not a `<script>` block; every endpoint the page calls is in `webui/api.js`. A new
-  file type or folder in `webui` needs a line in `pyproject.toml` package-data and `bootagents.spec`. Every monitor route goes
+  file type or folder in `client/webui` needs a line in `pyproject.toml` package-data and `bootagents.spec`. Every monitor route (`clientapi.routes` and the pages) goes
   through `local_only` (Host must be `127.0.0.1:9000`/`localhost:9000`, no foreign Origin, writes must be JSON); keep new
   routes behind it, because the page can start agents' work. `send` is the human's console client for one running agent (result on stdout, logs on stderr, exit codes
   0/1/2); `demo` and `send` share `functions.serve.send_task`, which relays an agent's questions to the human.
@@ -343,7 +347,7 @@ with one result. See README.md for the full description.
   other agent needed, on 127.0.0.1, with a key. The saved definitions of the servers we call are
   `functions/mcp_definitions.py`.
 
-Call the contents of `src/bootagents/` "runnables" in docs.
+Call the contents of `src/bootagents/`, and `send`/`monitor`/`demo` in `src/client/`, "runnables" in docs.
 
 ## Commands
 
@@ -374,7 +378,7 @@ the one test you need to understand a failure you are looking at. When asked, sa
   the process is alive (`wait_for_card` does). A failing agent reports `up.failed(...)` and does not re-raise.
 - Never block an agent's event loop: while it is blocked it cannot answer `/status`. `import anthropic` takes ~3s cold, so
   `llm._client()` does it in a thread and caches the client (the first live task used to freeze the lead, and the monitor
-  then deleted its registry entry). For the same reason the monitor (`monitor.one`) shows a silent agent as down and only
+  then deleted its registry entry). For the same reason the monitor (`clientapi.one`) shows a silent agent as down and only
   removes its registry entry after `GRACE` seconds of silence, never on one missed answer: an agent registers itself once.
 - Inside a `python -m pkg.mod` process a class's `__module__` is `__main__`; `Runnable.popen` resolves the real name so
   agents can start agents. Run runnables with `-m`, never as plain scripts.
@@ -397,7 +401,7 @@ the one test you need to understand a failure you are looking at. When asked, sa
   `ports.new_announce`/`popen(announce=)`/`ports.wait_announced`. Never `free_port()` in production code (racy; it is for
   tests). Anything that needs an agent's address reads the registry (`functions.registry.entries()/find(role)`), never a
   hardcoded port; `bootagents-send` takes a role. Registry entries carry the pid and are pruned when the pid is gone
-  (`ports.pid_alive`, which must never signal: `os.kill` terminates on Windows). `monitor.HOSTS` follows the real port.
+  (`ports.pid_alive`, which must never signal: `os.kill` terminates on Windows). `clientapi.HOSTS` follows the real port.
   A test that starts the real server must not assume 9000/9300/9500.
 - **Service id** (`BOOTAGENTS_SERVICE_ID`, `task.service_id()`; README "Settings"): `Task.service_id` is the incoming message's
   (`service_of`), else the process's environment. `Agent.message(up, text)` is how an agent sends anything about a task (it
@@ -412,6 +416,6 @@ the one test you need to understand a failure you are looking at. When asked, sa
   message metadata under `tokens.KEY`; `serve.consume` returns it as `r["tokens"]`. `Runs.drive` keeps it on the run and
   `Session.finish(tokens=)` stores it in the result step (`tokens` field, `### Tokens` in the Markdown); the page shows it
   under the result. A new agent type that calls a model must add its usage to the ledger.
-- `bootagents-server --reload` (development) polls the `.py`/`.md` files of `bootagents`, `functions`, `handlers` and `skills` under `src/` (`server.snapshot/changed`, `Server.wait_for_change`), waits until a burst of saves has stopped, stops the three processes and starts them again; a failed start or a dead process waits for the next change instead of ending it. `webui/` is read from disk on every request and user skills are re-scanned, so neither restarts anything. `tests/test_server_reload.py` covers the watcher.
+- `bootagents-server --reload` (development) polls the `.py`/`.md` files of `bootagents`, `client`, `functions`, `handlers` and `skills` under `src/` (`server.snapshot/changed`, `Server.wait_for_change`), waits until a burst of saves has stopped, stops the three processes and starts them again; a failed start or a dead process waits for the next change instead of ending it. `webui/` is read from disk on every request and user skills are re-scanned, so neither restarts anything. `tests/test_server_reload.py` covers the watcher.
 - `bootagents-server` starts children that `terminate()` does not stop on Windows (no cleanup hooks run), so a test that
   starts it must kill the whole tree (`taskkill /PID <pid> /T /F`, see `tests/test_server.py`).

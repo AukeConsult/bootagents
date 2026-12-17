@@ -6,7 +6,7 @@ from functions.core.runnable import Runnable, wait_for_http
 from functions.serve import send_task
 from functions import llm, ports, results, tokens
 from bootagents.lead import Lead
-from bootagents.monitor import Monitor
+from client.monitor import Monitor
 
 DEFAULT_REQUEST = "Compare SQLite, Postgres and DuckDB for a small analytics app, and suggest which to pick."
 T0 = time.time()

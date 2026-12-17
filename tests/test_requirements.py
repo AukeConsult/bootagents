@@ -3,10 +3,10 @@ sql connection credential, and how a role that is not ready (or that a skillset 
 import pytest
 from starlette.testclient import TestClient
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from functions import agents, requirements as req, skillset as ss, sql, vault
 from functions.core.loop_agent import LoopAgent
-from functions.runs import Runs
+from client.runs import Runs
 
 LOCAL = "http://127.0.0.1:9000"
 BODY = "Keeps orders. Describe the table first; create it only when it is missing."
@@ -175,7 +175,7 @@ def test_a_loop_agent_refuses_to_start_a_role_the_task_rules_deny_as_not_ready()
 
 @pytest.fixture
 def client(monkeypatch):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 

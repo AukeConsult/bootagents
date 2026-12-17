@@ -3,8 +3,8 @@
 import json
 import pytest
 from starlette.testclient import TestClient
-from bootagents import monitor
-from functions.runs import Runs
+from client import clientapi, monitor
+from client.runs import Runs
 from functions.session import Session
 
 LOCAL = "http://127.0.0.1:9000"
@@ -24,7 +24,7 @@ def made(store, name, tasks=1, finished=True):
 def client(tmp_path, monkeypatch):
     runs = Runs()
     runs.session.store = tmp_path / "sessions"
-    monkeypatch.setattr(monitor, "RUNS", runs)
+    monkeypatch.setattr(clientapi, "RUNS", runs)
     with TestClient(monitor.app, base_url=LOCAL) as c:
         yield c
 
@@ -109,8 +109,8 @@ def test_the_routes_list_and_open(client, tmp_path):
 
 def test_a_session_with_a_running_task_cannot_be_left(client, tmp_path, monkeypatch):
     made(tmp_path / "sessions", "saved")
-    monitor.RUNS.session.start("live-1", "lead", "still going")
-    monkeypatch.setattr(monitor.RUNS, "list", lambda: [{"id": "live-1", "state": "running"}])
+    clientapi.RUNS.session.start("live-1", "lead", "still going")
+    monkeypatch.setattr(clientapi.RUNS, "list", lambda: [{"id": "live-1", "state": "running"}])
     r = client.post("/api/session/open", json={"name": "saved"})
     assert r.status_code == 409 and "still running" in r.json()["error"]
     assert client.get("/api/session").json()["name"] != "saved"

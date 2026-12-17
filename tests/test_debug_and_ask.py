@@ -6,9 +6,9 @@ from starlette.testclient import TestClient
 from a2a.types import TaskState
 
 import skills
-from bootagents import monitor
+from client import clientapi, monitor
 from bootagents.lead import Lead
-from bootagents.send import Send
+from client.send import Send
 from functions import guards, llm, session as session_module, task as task_module, tools, trace, vault
 from functions.core.agent import Done, Job, Pause
 from functions.core.llm_agent import LLMAgent
@@ -16,7 +16,7 @@ from functions.core.loop_agent import LoopAgent
 from functions.core.repeat_agent import RepeatAgent
 from functions.core.web_agent import WebAgent
 from functions.request import Request
-from functions.runs import Runs
+from client.runs import Runs
 from functions.serve import TaskStore, send_task
 from functions.session import Session
 from functions.task import Task
@@ -150,7 +150,7 @@ def test_a_run_sends_the_request_and_stores_the_records(monkeypatch):
         on_debug(record())
         return dict(state=TaskState.TASK_STATE_COMPLETED, artifacts=["ok"], text="", task_id="t")
 
-    monkeypatch.setattr("functions.runs.send_task", fake)
+    monkeypatch.setattr("client.runs.send_task", fake)
     runs = Runs()
 
     async def go():
@@ -167,10 +167,10 @@ def test_a_run_sends_the_request_and_stores_the_records(monkeypatch):
 # ---------------------------------------------------------------- the monitor
 
 def test_the_monitor_checks_the_request_and_serves_the_records(monkeypatch, tmp_path):
-    monkeypatch.setattr(monitor, "RUNS", Runs())
-    monkeypatch.setattr(monitor, "agents", lambda: {5: {"role": "lead", "port": 5}})
+    monkeypatch.setattr(clientapi, "RUNS", Runs())
+    monkeypatch.setattr(clientapi, "agents", lambda: {5: {"role": "lead", "port": 5}})
     started = []
-    monkeypatch.setattr(monitor.RUNS, "start", lambda *a: started.append(a) or type("R", (), {"id": "r1"})())
+    monkeypatch.setattr(clientapi.RUNS, "start", lambda *a: started.append(a) or type("R", (), {"id": "r1"})())
     with TestClient(monitor.app, base_url="http://127.0.0.1:9000") as client:
         send = lambda **more: client.post("/api/tasks", json={"port": 5, "text": "go", **more})
         assert send(debug="yes").status_code == 400
@@ -179,9 +179,9 @@ def test_the_monitor_checks_the_request_and_serves_the_records(monkeypatch, tmp_
         assert send(debug=True, guardrails={"read_only": True}).status_code == 201
         assert started[-1][5] is True and started[-1][6].get("read_only") is True
         assert client.get("/api/session/debug/latest").status_code == 404
-        monitor.RUNS.session.start("r1", "lead", "go", debug=True)
+        clientapi.RUNS.session.start("r1", "lead", "go", debug=True)
         for i in range(3):
-            monitor.RUNS.session.debug("r1", record(name=f"n{i}"))
+            clientapi.RUNS.session.debug("r1", record(name=f"n{i}"))
         got = client.get("/api/session/debug/latest?from=1").json()
         assert got["id"] == "r1" and got["total"] == 3 and [r["name"] for r in got["records"]] == ["n1", "n2"]
         assert client.get("/api/session/debug/r1?from=x").status_code == 400
