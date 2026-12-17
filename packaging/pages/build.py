@@ -29,6 +29,7 @@ DOCUMENTS = (
     (MANUAL, "src/client/API.md"),
     ("Reference", "PROPERTIES.md"),
     ("Reference", "SKILLS.md"),
+    ("Reference", "TOOLS.md"),
     ("Evaluation", "EVALUATION.md"),
     ("Evaluation", "evals/README.md"),
     ("Plans", "*_PLAN.md"),
