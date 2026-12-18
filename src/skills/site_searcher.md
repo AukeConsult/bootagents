@@ -1,5 +1,6 @@
 ---
 name: site_searcher
+group: find
 runnable: bootagents.web_worker:WebWorker
 input: plain text: the site's address (a full https://... address) first, then what to find on that site and what a good answer needs.
 output: plain text: what was found, naming the page address each part came from, and how the site was searched. Says so when the site has no search that works without JavaScript, asks for a key, or does not have the answer.

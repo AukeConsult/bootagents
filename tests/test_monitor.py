@@ -323,8 +323,8 @@ def test_the_page_shows_context_blocks_and_whether_the_context_agent_runs(client
 
 
 def test_the_page_has_the_mode_banner(client):
-    page, agents = client.get("/").text, client.get("/static/agents.js").text
-    assert '<div id="mode"></div>' in page and "OFFLINE stand-in" in agents and "LIVE Claude" in agents
+    menu, agents = client.get("/static/menu.js").text, client.get("/static/agents.js").text
+    assert "id: 'mode'" in menu and "OFFLINE stand-in" in agents and "LIVE Claude" in agents
 
 
 def test_an_agent_without_an_api_key_reports_that_it_is_offline(client, registry):

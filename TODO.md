@@ -51,12 +51,12 @@ model only picks a described operation.
 
 ## 3. More web search engines (`search:` providers)
 
-`search: brave` is the only provider today (`web.PROVIDERS`). Make the provider list real.
+`search: brave` and `search: bing` (the RSS feed, no key: role `bing_search`) are the providers today (`web.PROVIDERS`).
 
 - [ ] Refactor `brave_search` into a small provider interface in `functions/web.py` (build request, parse hits into
   `{title, url, snippet}`, map errors to the same messages); `PROVIDERS` maps name -> (credential, function).
 - [ ] Providers, each with its own credential in `.env`: `tavily` (`tavily_api_key`), `serper` (`serper_api_key`),
-  `bing` (`bing_api_key`; Bing Search API is being retired, check first), `google_cse` (`google_api_key` + `google_cx`),
+  `google_cse` (`google_api_key` + `google_cx`),
   `searxng` (a self-hosted instance URL, no key; the URL is a skill field and the host is checked like `sites`),
   `duckduckgo` (no official API: instant answers only, or skip).
 - [ ] `search: brave, tavily` (several providers): the role may use them in order or the model picks one by a `provider` field.

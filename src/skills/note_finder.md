@@ -1,5 +1,6 @@
 ---
 name: note_finder
+group: data
 runnable: bootagents.worker:Worker
 input: the word or phrase to search for.
 output: a JSON list of the notes whose text contains it, oldest first, each {"id", "text", "created"}; [] if none match.

@@ -1,5 +1,6 @@
 ---
 name: fact_checker
+group: check
 runnable: bootagents.worker:Worker
 input: plain text listing the claims to check, one per line, with their source if known.
 output: plain text with one line per claim: correct, incorrect, outdated or unverifiable, and a one-line reason.

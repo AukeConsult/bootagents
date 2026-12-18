@@ -55,7 +55,9 @@ from pathlib import Path
 from functions import env, params as parameters, properties, refs, vault
 
 VAR = "BOOTAGENTS_SKILLSET"        # the skillset every agent of this stack applies, besides the one a task brings
-DEFAULT = "default"
+DEFAULT = "default"                # the small core skillset (see builtin and SLOW_EVOLVING.md)
+FULL = "full"                      # the whole catalog: only when somebody picks it
+CORE_ROLES = frozenset({"generalist", "writer"})   # what `default` lets a task start (the lead is the entry point, so it is not listed)
 MAX_WIRE = 20_000                  # the most characters of a skillset that is accepted from a message
 MAX_TEXT = 4_000
 ITEM = re.compile(r"[\w.-]{1,64}")
@@ -375,7 +377,12 @@ def parse_any(text: str) -> Skillset:
 # ---------------------------------------------------------------- the catalog of skillsets
 
 def builtin() -> dict[str, Skillset]:
-    return {DEFAULT: Skillset(name=DEFAULT, description="Every role, tool and credential of the catalog, with the standard limits.")}
+    """The two skillsets that are code. `default` is deliberately small (the "slow evolving" plan, SLOW_EVOLVING.md): the
+    spawnable roles of CORE_ROLES and nothing else, and everything in tests, demos and development runs under it. A role joins it
+    one step at a time. `full` is the whole catalog, an explicit choice that nothing picks by itself."""
+    return {DEFAULT: Skillset(name=DEFAULT, roles=CORE_ROLES,
+                              description="The core roles only (lead, generalist, writer). It grows one step at a time: see SLOW_EVOLVING.md."),
+            FULL: Skillset(name=FULL, description="Every role, tool and credential of the catalog, with the standard limits. Not used in tests.")}
 
 
 def skillsets_dir() -> Path:
@@ -542,18 +549,24 @@ def known_tools() -> list[str]:
 
 
 def tool_info() -> list[dict]:
-    """What the form shows of each of known_tools(): where the tool comes from, what it does and whether it changes data."""
+    """What the form shows of each of known_tools(): what it does, the group it is listed under and its marks ("network",
+    "writes"). The tools of an MCP server make a group of their own, `mcp:<server>`."""
     from functions import mcp_definitions, sql, tools, web
-    made = [("function", tools._REGISTRY), ("web", web.make_tools(web.Fetcher(("*",)), "brave")),
-            ("site search", web.make_site_tools("search https://example.com/", ("*",))),
-            ("database", sql.make_tools(sql.SQLite(Path(env.ROOT) / "works" / "tool-info.db")))]   # described only, never opened
-    names = known_tools()                                                    # (it has loaded the registry)
-    rows = {name: {"name": name, "source": source, "description": t.description, "writes": t.writes}
-            for source, found in made for name, t in found.items()}
+    names = known_tools()                                                    # (it loads the registry)
+    made = [("", tools._REGISTRY), ("find", web.make_tools(web.Fetcher(("*",)), "brave")),
+            ("find", web.make_site_tools("search https://example.com/", ("*",))),
+            ("data", sql.make_tools(sql.SQLite(Path(env.ROOT) / "works" / "tool-info.db")))]     # described only, never opened
+
+    def row(name, description, group, network, writes):
+        return {"name": name, "description": description, "group": group,
+                "marks": [mark for mark, there in (("network", network), ("writes", writes)) if there]}
+
+    rows = {name: row(name, t.description, t.group or group or "other", t.network or group == "find", t.writes)
+            for group, found in made for name, t in found.items()}
     for t in mcp_definitions.offered():
         name = f"{t['server']}__{t['tool']}"
-        rows[name] = {"name": name, "source": f"MCP {t['server']}", "description": t["description"], "writes": t["writes"]}
-    return [rows.get(n, {"name": n, "source": "", "description": "", "writes": False}) for n in names]
+        rows[name] = row(name, t["description"], f"mcp:{t['server']}", True, t["writes"])
+    return [rows.get(n) or row(n, "", "other", False, False) for n in names]
 
 
 def validate(sk: Skillset) -> None:
@@ -653,6 +666,24 @@ def warnings(sk: Skillset) -> list[str]:
             return requirements.skillset_warnings(sk)
     except ValueError:                                     # its roles are not valid: validate says so
         return []
+
+
+def tools_needed(sk: Skillset) -> list[str]:
+    """What "the tools follow the roles" stands for: the tools the roles `sk` lets run are built on, as they are under it (its
+    own roles and its shared values), and the one every agent with a model has to return a file."""
+    import skills
+    from functions.core.llm_agent import ATTACH
+
+    def used() -> set:
+        return {t for s in skills.load().values() if s.spawnable and sk.allows_role(s.name) for t in skills.role_tools(s)}
+    try:
+        with skills.view(sk.embedded):
+            token = parameters.use_layer(sk.values)
+            try: found = used()
+            finally: parameters.reset_layer(token)
+    except ValueError:                                     # its own roles are not valid yet: validate says so
+        found = used()
+    return sorted(found | {ATTACH})
 
 
 def save(sk: Skillset) -> Path:

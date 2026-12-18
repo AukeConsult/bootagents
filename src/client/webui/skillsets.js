@@ -1,5 +1,6 @@
 // The Skillsets page: a clean page to suggest, edit and run a skillset (the saved ones are listed on the Saved skillsets page, saved.js).
-// Three steps: draft one from a description, edit it (create, edit, duplicate, delete), use it (a link to the Tasks page, which has the session). Everything the form offers (roles, tools, credentials, limits) comes from the server, so only
+// A bar that stays in view names the skillset and holds Save, Use (a link to the Tasks page, which has the session), Duplicate and
+// Delete; under it, a draft from a description, and the form in folding sections that each say what is set in them. Everything the form offers (roles, tools, credentials, limits) comes from the server, so only
 // things that exist can be ticked; the server checks every save again, like a file edited by hand.
 //
 // The editor has three views of one skillset: the Form, the JSON document and the Markdown document. JSON and Markdown are shown as
@@ -12,7 +13,7 @@
 import {$, h} from './dom.js';
 import {showRole} from './roleview.js';
 import {getSkillsets, getSkillsetOptions, getSkillset, saveSkillset, deleteSkillset,
-        previewSkillset, importSkillset, draftSkillset} from './api.js';
+        previewSkillset, importSkillset, draftSkillset, getSkillsetTools} from './api.js';
 
 let options = null;          // what the form offers
 let form = null;             // the form's parts, once built: {fields..., fill(sk), read()}
@@ -21,6 +22,10 @@ let knownNames = new Set();  // the names that are saved (the list)
 let openSelect = null;       // the "open a saved skillset" select
 
 const csv = text => text.split(',').map(s => s.trim()).filter(Boolean);
+
+// what the marks of a role or a tool (from the server) read as
+const MARKS = {network: ['network', ''], writes: ['changes data', 'warn'], setup: ['needs setup', '']};
+
 
 // A list the skillset allows: a select (everything / only the ticked) over a grid of checkboxes. get() is null for "everything".
 function allowList(label, items, describe) {
@@ -41,60 +46,166 @@ function allowList(label, items, describe) {
   };
 }
 
-// The roles and the tools the skillset allows: a select (every one / only the ticked) over a search and a list with one row per
-// item that says what it does. get() is null for "every one", and then the rows have no checkboxes and are only there to be read.
-// An item is {name, tags: [[text, class]], description, acts: [buttons]}.
-function pickList(label, noun, items) {
-  const mode = h('select', {}, h('option', {value: 'all'}, `every ${noun}`), h('option', {value: 'some'}, 'only the ticked'));
+// The roles and the tools the skillset allows, each in two parts. `field` stands in the form: a select (every one / only the
+// ticked) and under it a badge for each one chosen. `panel` stands in the column beside the form: a search over a list with one
+// row per item that says what it does, and the boxes that choose. A tick while "every one" or "what the ticked roles need" is
+// selected turns the select to "only the ticked". get() is null for "every one".
+// An item is {name, tags: [[text, class]], description, acts: [buttons], group, needs: [names it cannot work without],
+// uses: [names in the other list, `other`], find}. Ticking an item ticks what it needs and uses; unticking one takes nothing
+// along, and a chosen item says what it is then without. With `groups` ({code, name, folded}) the rows stand under headings,
+// each of which folds its rows and ticks all of them. With `follows` there is a third choice, "what the ticked roles need":
+// `follow(names)` says what it stands for (null: every one) and get() is 'roles'.
+function pickList(label, noun, items, groups = [], other = null, follows = false) {
+  const mode = h('select', {}, follows && h('option', {value: 'roles'}, 'what the ticked roles need'),
+                 h('option', {value: 'all'}, `every ${noun}`), h('option', {value: 'some'}, 'only the ticked'));
+  let was = 'all';                                              // the choice before this one
+  let followed = null;                                          // what 'roles' stands for now
+  let kept = [];                                                // the ticks "every one" put away
+  let extra = [];                                               // badges of what is chosen elsewhere (the skillset's own roles)
+  let locked = false;
   const search = h('input', {type: 'search', placeholder: `Find a ${noun}: name or what it does`, 'aria-label': `find a ${noun}`});
   const tickedOnly = h('input', {type: 'checkbox'});
   const tickedLabel = h('label', {class: 'chk'}, tickedOnly, 'show ticked only');
   const count = h('small', {'aria-live': 'polite'});
   const none = h('small', {class: 'none'}, `No ${noun} matches.`);
+  const badges = h('div', {class: 'badges'});
   const rows = items.map(i => {
     const box = h('input', {type: 'checkbox', value: i.name});
+    const note = (i.needs || []).length || (i.uses || []).length ? h('small', {class: 'picknote'}) : null;
     const el = h('div', {class: 'pickrow'},
       h('label', {}, box,
         h('span', {class: 'pickname'}, i.name), ' ',
         h('span', {class: 'picktags'}, ...i.tags.map(([text, more]) => h('span', {class: 'tag' + (more ? ` ${more}` : '')}, text))),
-        h('span', {class: 'pickdesc'}, i.description)),
+        h('span', {class: 'pickdesc'}, i.description), note),
       h('div', {class: 'pickacts'}, ...(i.acts || [])));
-    return {box, el, text: [i.name, ...i.tags.map(t => t[0]), i.description].join(' ').toLowerCase()};
+    return {box, el, note, item: i, text: [i.name, ...i.tags.map(t => t[0]), i.description, i.find].join(' ').toLowerCase()};
   });
-  const list = h('div', {class: 'picklist'}, ...rows.map(r => r.el), none);
+  const byName = new Map(rows.map(r => [r.item.name, r]));
+  const sections = groups.map(g => {
+    const mine = rows.filter(r => r.item.group === g.code);
+    if (!mine.length) return null;
+    const all = h('input', {type: 'checkbox', 'aria-label': `tick all of ${g.name}`});
+    const fold = h('button', {type: 'button', class: 'pickfold'}, g.name);
+    const size = h('small', {});
+    const body = h('div', {}, ...mine.map(r => r.el));
+    const section = {rows: mine, all, fold, size, body, start: !!g.folded, folded: !!g.folded,
+                     el: h('div', {class: 'pickgroup'}, h('div', {class: 'pickhead'}, all, fold, size), body)};
+    fold.onclick = () => { section.folded = !section.body.hidden; filter(); };
+    all.onchange = () => {                                      // what a search hides is left as it is
+      const on = all.checked;                                   // read once: ticking redraws this box while the loop runs
+      choose();
+      for (const r of mine.filter(r => !r.el.hidden)) { r.box.checked = on; tickNeeded(r); }
+      changed();
+    };
+    return section;
+  }).filter(Boolean);
+  const list = h('div', {class: 'picklist'}, ...(sections.length ? sections.map(s => s.el) : rows.map(r => r.el)), none);
+  const inOrder = sections.length ? sections.flatMap(s => s.rows) : rows;
+  const check = wanted => { for (const r of rows) r.box.checked = wanted(r); };
+  const isFollowed = r => followed !== null && followed.includes(r.item.name);
+  const choose = () => { if (mode.value !== 'some') { mode.value = 'some'; kept = []; } };
+  const tickNeeded = r => {
+    if (!r.box.checked) return;
+    for (const name of r.item.needs || []) {
+      const needed = byName.get(name);
+      if (needed && !needed.box.checked) { needed.box.checked = true; tickNeeded(needed); }
+    }
+    if (other && r.item.uses) other.tick(r.item.uses);
+  };
+  let watcher = () => {};                                       // told after every change of what is ticked
+  const unticked = names => mode.value !== 'some' ? [] : names.filter(n => byName.has(n) && !byName.get(n).box.checked);
+  const problems = r => {                                       // what a chosen one is without
+    if (mode.value !== 'some' || !r.box.checked) return [];
+    const missing = unticked(r.item.needs || []), without = other ? other.unticked(r.item.uses || []) : [];
+    return [missing.length && `will fail: ${missing.join(' and ')} is not ticked`,
+            without.length && `without ${without.join(', ')}: not ticked under Tools`].filter(Boolean);
+  };
+  const noteLines = r => {
+    const bad = problems(r), {needs = [], uses = []} = r.item;
+    if (bad.length) return bad.map(t => h('span', {class: 'e'}, t));
+    return [needs.length && h('span', {}, `needs ${needs.join(' and ')}`), uses.length && h('span', {}, `uses ${uses.join(', ')}`)].filter(Boolean);
+  };
+  const drawBadges = () => {
+    const said = text => h('small', {}, text);
+    if (mode.value === 'all') return badges.replaceChildren(said(`Every ${noun}. Tick one in the list to allow only some.`), ...extra);
+    if (mode.value === 'roles' && followed === null) return badges.replaceChildren(said(`Every role is allowed, so every ${noun} is.`));
+    const chosen = inOrder.filter(r => r.box.checked).map(r => {
+      const bad = problems(r), name = r.item.name;
+      const remove = mode.value === 'some' && !locked &&
+        h('button', {type: 'button', 'aria-label': `remove ${name}`, title: 'remove', onclick: () => { r.box.checked = false; changed(); }}, '×');
+      return h('span', {class: bad.length ? 'badge bad' : 'badge', title: bad.join(' · ') || r.item.description}, name, remove);
+    });
+    badges.replaceChildren(...chosen, ...extra, ...(chosen.length || extra.length ? [] : [said(`No ${noun} is chosen yet.`)]));
+  };
   const summary = () => {
-    count.textContent = mode.value === 'all' ? `all ${rows.length} allowed` : `${rows.filter(r => r.box.checked).length} of ${rows.length} ticked`;
+    const all = mode.value === 'all';
+    count.textContent = all ? `all ${rows.length} allowed` : `${rows.filter(r => r.box.checked).length} of ${rows.length} ticked`;
+    for (const r of rows.filter(r => r.note)) r.note.replaceChildren(...noteLines(r));
+    for (const s of sections) {
+      const ticked = s.rows.filter(r => r.box.checked).length;
+      s.all.checked = ticked === s.rows.length;
+      s.all.indeterminate = ticked > 0 && ticked < s.rows.length;
+      s.size.textContent = all ? String(s.rows.length) : `${ticked} of ${s.rows.length}`;
+    }
+    drawBadges();
+    watcher();
   };
   const filter = () => {                                        // not run by a tick: a row never vanishes under the pointer
     const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
-    const only = mode.value === 'some' && tickedOnly.checked;
+    const only = mode.value !== 'all' && tickedOnly.checked;
     for (const r of rows) r.el.hidden = (only && !r.box.checked) || !words.every(w => r.text.includes(w));
+    for (const s of sections) {
+      s.el.hidden = s.rows.every(r => r.el.hidden);
+      s.body.hidden = s.folded && !words.length && !only;       // a search looks into a closed group too
+      s.fold.setAttribute('aria-expanded', String(!s.body.hidden));
+    }
     none.hidden = rows.some(r => !r.el.hidden);
   };
-  const sync = () => {
-    const all = mode.value === 'all';
-    for (const r of rows) r.box.disabled = all;
-    list.classList.toggle('all', all);
-    tickedLabel.hidden = all;
-    summary();
+  const changed = () => { was = mode.value; tickedLabel.hidden = was === 'all'; summary(); };
+  const unfold = () => { for (const s of sections) s.folded = s.start && !s.rows.some(r => r.box.checked); };
+  mode.onchange = () => {
+    if (mode.value === 'all') {
+      if (was === 'some') kept = rows.filter(r => r.box.checked).map(r => r.item.name);
+      check(() => false);
+    } else if (mode.value === 'roles') check(isFollowed);
+    else if (was === 'all') check(r => kept.includes(r.item.name));
+    else if (followed === null) check(() => true);              // from "what the roles need", which was every one
+    unfold();
+    changed();
     filter();
   };
-  mode.onchange = sync;
   search.oninput = tickedOnly.onchange = filter;
   search.onkeydown = ev => { if (ev.key === 'Enter') ev.preventDefault(); };      // Enter in the search must not save the skillset
-  for (const r of rows) r.box.onchange = summary;
-  sync();
+  for (const r of rows) r.box.onchange = () => { choose(); tickNeeded(r); changed(); };
+  changed();
+  filter();
   return {
-    el: h('div', {}, h('label', {class: 'row'}, h('span', {}, label), mode),
-      h('div', {class: 'pick'}, h('div', {class: 'pickbar'}, search, tickedLabel, count), list)),
-    get: () => mode.value === 'all' ? null : rows.filter(r => r.box.checked).map(r => r.box.value),
+    field: h('div', {}, h('label', {class: 'row'}, h('span', {}, label), mode), badges),
+    panel: h('div', {class: 'pick'}, h('div', {class: 'pickbar'}, search, tickedLabel, count), list),
+    get: () => mode.value === 'roles' ? 'roles' : mode.value === 'all' ? null : rows.filter(r => r.box.checked).map(r => r.box.value),
     set: v => {
-      mode.value = v == null ? 'all' : 'some';
-      for (const r of rows) r.box.checked = v != null && v.includes(r.box.value);
+      mode.value = v === 'roles' ? 'roles' : v == null ? 'all' : 'some';
+      check(v === 'roles' ? isFollowed : r => Array.isArray(v) && v.includes(r.item.name));
+      kept = [];
+      unfold();
       search.value = ''; tickedOnly.checked = false;
-      sync();
+      changed();
+      filter();
     },
-    lock: on => { mode.disabled = on; for (const r of rows) r.box.disabled = on || mode.value === 'all'; },
+    lock: on => { locked = on; mode.disabled = on; for (const b of [...rows.map(r => r.box), ...sections.map(s => s.all)]) b.disabled = on; drawBadges(); },
+    tick: names => {                                            // what a role uses, ticked with it
+      if (mode.value === 'all') kept = [...new Set([...kept, ...names])];
+      else if (mode.value === 'some') for (const n of names) if (byName.has(n)) byName.get(n).box.checked = true;
+      summary();
+    },
+    follow: names => { followed = names; if (mode.value === 'roles') check(isFollowed); summary(); },
+    extra: els => { extra = els; drawBadges(); },
+    state: () => mode.value === 'all' ? `every ${noun}`
+      : mode.value === 'roles' ? `follows the roles: ${followed === null ? `every ${noun}` : followed.length}`
+      : `${rows.filter(r => r.box.checked).length} of ${rows.length} ticked`,
+    unticked,
+    refresh: summary,
+    watch: fn => { watcher = fn; },
   };
 }
 
@@ -149,10 +260,11 @@ function overlayCard(def, f) {
     own.replaceChildren(...fields.map(p => row(p.label, p.name === 'operations' && role.kind === 'api' ? lines(p.name, p.label)
         : input(p.name, p.label, secret(p) ? '@name' : ''), p.text)),
       h('small', {}, 'Each field takes a value or @name, a value in .env; a secret one only @name.'));
-    tag.textContent = `based on ${base.value}`;
+    const group = role && options.catalog_groups.find(g => g.code === role.group);
+    tag.textContent = ['custom', group && group.name, `based on ${base.value}`].filter(Boolean).join(' · ');
     title.textContent = name.value.trim() || '(no name yet)';
   };
-  base.onchange = () => { build(); };
+  base.onchange = () => { build(); f.tools.tick((options.roles.find(r => r.name === base.value) || {}).tools || []); };
   name.addEventListener('input', () => { title.textContent = name.value.trim() || '(no name yet)'; });
   const remove = h('button', {type: 'button', title: 'remove this role from the skillset'}, 'Remove');
   const card = {
@@ -195,6 +307,7 @@ function addRole(f, role) {
   let name = stem;
   for (let i = 0; taken.has(name) && i < 26; i++) name = `${stem}_${String.fromCharCode(97 + i)}`;
   const card = overlayCard({name, role: found.name, open: true}, f);
+  f.tools.tick(found.tools);
   f.own.push(card);
   f.showOwn();
   f.msg.className = '';
@@ -294,26 +407,21 @@ function buildForm() {
   const f = {};
   f.name = h('input', {type: 'text', size: 30, maxLength: 80});
   f.description = h('input', {type: 'text', maxLength: 400});
+  f.tools = pickList('Tools that may be called', 'tool', o.tool_info.map(t => ({
+    name: t.name, description: t.description, group: t.group, tags: t.marks.map(m => MARKS[m])})), o.tool_groups, null, true);
   f.roles = pickList('Roles that may run', 'role', o.roles.map(r => ({
-    name: r.name, description: r.description, tags: [[r.user ? `${r.kind} · yours` : r.kind, r.user ? 'user' : '']],
-    acts: [h('button', {type: 'button', class: 'embedbtn', title: `add your own role to this skillset, based on ${r.name}`, onclick: () => addRole(f, r.name)}, '+ own'),
-           h('button', {type: 'button', title: `everything about ${r.name}: when to use it and its rules`, onclick: () => showRole(r.name)}, 'details')]})));
+    name: r.name, description: r.description, group: r.group, needs: r.needs, uses: r.tools, find: r.kind,
+    tags: [...(r.user ? [['custom', 'user']] : []), ...r.marks.map(m => MARKS[m])],
+    acts: [h('button', {type: 'button', class: 'embedbtn', title: `add your own role to this skillset, based on ${r.name}`, onclick: () => { f.openRoles(); addRole(f, r.name); }}, '+ own'),
+           h('button', {type: 'button', title: `everything about ${r.name}: when to use it and its rules`, onclick: () => showRole(r.name)}, 'details')]})), o.catalog_groups, f.tools);
+  f.tools.watch(f.roles.refresh);
   f.deny_roles = h('input', {type: 'text', placeholder: 'role, role (refused even if allowed above)'});
   f.own = [];                                                   // the roles this skillset defines: cards, see overlayCard
   f.ownList = h('div', {});
-  const addApi = h('button', {type: 'button'}, 'Add an API');
-  addApi.onclick = () => addRole(f, 'api_reader');
-  const addFiles = h('button', {type: 'button'}, 'Add a file share');
-  addFiles.onclick = () => addRole(f, 'file_reader');
-  const addDatabase = h('button', {type: 'button'}, 'Add a database');
-  addDatabase.onclick = () => addRole(f, 'sql');
   f.ownEl = h('div', {class: 'c ownbox'}, h('h3', {}, 'Roles in this skillset'),
-    h('small', {}, 'Your own roles, each based on a standard one and never able to do more than it: add several for several APIs, databases or folders. They exist only for sessions under this skillset, are stored in its file and are allowed by it (the refused-roles list still refuses them). The "+ own" button on a role above adds one based on it.'),
-    h('div', {class: 'btns'}, addApi, addDatabase, addFiles),
+    h('small', {}, 'Your own roles, each based on a standard one and never able to do more than it: add several for several APIs, databases or folders. They exist only for sessions under this skillset, are stored in its file and are allowed by it (the refused-roles list still refuses them). To add one, tick a role and press "+ own" on its row in the Roles list.'),
     f.ownList);
   f.showOwn = () => { f.ownList.replaceChildren(...f.own.map(c => c.el), ...(f.own.length ? [] : [h('small', {class: 'none'}, 'None yet.')])); };
-  f.tools = pickList('Tools that may be called', 'tool', o.tool_info.map(t => ({
-    name: t.name, description: t.description, tags: [[t.source, ''], ...(t.writes ? [['changes data', 'warn']] : [])]})));
   f.deny_tools = h('input', {type: 'text', placeholder: 'tool, tool (refused even if allowed above)'});
   f.credentials = allowList('Credentials handed down', o.credentials.map(c => ({value: c})), c => h('code', {}, c.value));
   f.values = sharedValues(o.shared);
@@ -322,26 +430,49 @@ function buildForm() {
   f.max_children = number(0, o.limits.max_children, `${o.limits.max_children} (standard)`);
   f.max_tokens = number(o.limits.max_tokens[0], o.limits.max_tokens[1], 'no limit');
   f.text = h('textarea', {rows: 5, maxLength: o.text_chars, placeholder: 'Rules for the agents, added to the planner\'s prompt: for example "Research only. Cite a source for every claim."'});
-  f.msg = h('span', {class: 'e'});
+  f.msg = h('span', {class: 'e', role: 'status'});
   f.report = h('div', {class: 'report', hidden: true});
   f.save = h('button', {type: 'submit'}, 'Save');
+  f.save.setAttribute('form', 'skform');                        // it stands in the bar, outside the form
+  f.use = h('a', {class: 'btn'}, 'Use');
   f.dup = h('button', {type: 'button'}, 'Duplicate');
   f.del = h('button', {type: 'button'}, 'Delete');
-  f.fresh = h('button', {type: 'button'}, 'New');
+  f.more = h('details', {class: 'more'},
+    h('summary', {'aria-label': 'more actions', title: 'duplicate or delete'}, '\u22ef'), h('div', {}, f.dup, f.del));
+  document.addEventListener('click', ev => { if (ev.target.tagName === 'BUTTON' || !f.more.contains(ev.target)) f.more.open = false; });
+  f.title = h('strong', {class: 'skname'});
+  f.state = h('span', {class: 'tag'});
+  $('skbar').replaceChildren(h('div', {class: 'skhead'}, f.title, f.state, h('span', {class: 'grow'}), f.save, f.use, f.more),
+                             h('div', {class: 'skmsg'}, f.msg), f.report);
 
   const row = (label, el, hint) => h('label', {class: 'row'}, h('span', {}, label), el, hint && h('small', {}, hint));
-  const rows = h('div', {},
+  const basics = section('Basics', true,
     row('Name', f.name, 'a file name: letters, digits, spaces, . - _'),
     row('Description', f.description),
-    f.roles.el, f.ownEl, row('Refused roles', f.deny_roles),
-    f.tools.el, row('Refused tools', f.deny_tools),
+    h('label', {}, 'Rules for the planner', f.text));
+  const roles = section('Roles', true, f.roles.field, f.ownEl);
+  const tools = section('Tools', false, f.tools.field);
+  const advanced = section('Advanced', false,
+    row('Refused roles', f.deny_roles), row('Refused tools', f.deny_tools),
     f.credentials.el, f.values.el,
     h('div', {class: 'nums'},
       row('Max depth', f.max_depth, 'levels of sub-agents below the root'),
       row('Max agents', f.max_agents, 'sub-agents for the whole request'),
       row('Max children', f.max_children, 'per spawn call'),
-      row('Max tokens', f.max_tokens, 'per agent, its sub-agents counted as they report')),
-    h('label', {}, 'Rules for the planner', f.text));
+      row('Max tokens', f.max_tokens, 'per agent, its sub-agents counted as they report')));
+  const rows = h('div', {}, basics.el, roles.el, tools.el, advanced.el);
+
+  // ---- the column beside the form: what there is to choose from, roles or tools
+  const picks = [{key: 'roles', label: 'Roles', list: f.roles}, {key: 'tools', label: 'Tools', list: f.tools}];
+  for (const p of picks) p.btn = h('button', {type: 'button', role: 'tab', onclick: () => showPick(p.key)}, p.label);
+  const showPick = key => { for (const p of picks) { p.btn.classList.toggle('on', p.key === key); p.list.panel.hidden = p.key !== key; } };
+  $('skpick').replaceChildren(h('div', {class: 'tabs', role: 'tablist'}, ...picks.map(p => p.btn)), ...picks.map(p => p.list.panel));
+  for (const type of ['click', 'focusin']) {                    // working on one part of the form brings up its list
+    roles.el.addEventListener(type, () => showPick('roles'));
+    tools.el.addEventListener(type, () => showPick('tools'));
+  }
+  showPick('roles');
+  f.openRoles = () => { roles.el.open = true; f.show('form'); };
 
   f.views = [textView(f, 'json', 'JSON', 'application/json', 'json',
                       'The skillset as the JSON document that is stored (works/skillsets/<name>.json). Edit it and press Apply to form, or copy or download it.'),
@@ -351,6 +482,7 @@ function buildForm() {
   for (const t of tabs) t.btn = h('button', {type: 'button', role: 'tab'}, t.label);
   f.show = async key => {
     for (const t of tabs) { t.btn.classList.toggle('on', t.key === key); t.el.hidden = t.key !== key; }
+    $('skpick').classList.toggle('away', key !== 'form');       // a tick would not show in a document view
     const view = f.views.find(v => v.key === key);
     if (view && !view.dirty) await view.refresh();               // show what a save would write now
   };
@@ -358,8 +490,68 @@ function buildForm() {
   f.body = () => f.read();
   f.syncSave = () => { f.save.disabled = f.builtin || f.views.some(v => v.dirty); f.save.title = f.views.some(v => v.dirty) ? 'apply or undo your edits in the JSON or Markdown view first' : ''; };
 
-  $('skform').replaceChildren(h('div', {class: 'tabs', role: 'tablist'}, ...tabs.map(t => t.btn)), ...tabs.map(t => t.el),
-    h('div', {class: 'btns'}, f.save, f.dup, f.del, f.fresh, f.msg), f.report);
+  $('skform').replaceChildren(h('div', {class: 'tabs', role: 'tablist'}, ...tabs.map(t => t.btn)), ...tabs.map(t => t.el));
+
+  // ---- what the bar and the headings of the sections say, after every change
+  const short = t => t.length > 70 ? `${t.slice(0, 68)}\u2026` : t;
+  f.snapshot = () => JSON.stringify(f.read());
+  f.blank = () => !loadedName && !f.unsaved && !f.builtin && f.snapshot() === f.clean;      // a new form nobody has touched
+  f.saved = () => !!loadedName && !f.builtin && !f.unsaved && f.snapshot() === f.clean;
+  f.refresh = () => {
+    const changed = f.snapshot() !== f.clean;
+    const saved = !!loadedName && !changed && !f.unsaved;     // unsaved: a draft, an import or a change filled in
+    f.title.textContent = f.name.value.trim() || 'New skillset';
+    f.state.textContent = f.builtin ? 'built in, read only' : saved ? 'saved' : changed || f.unsaved || loadedName ? 'not saved' : 'new';
+    f.state.className = f.state.textContent === 'not saved' ? 'tag warn' : 'tag';
+    if (saved) f.use.href = `./?skillset=${encodeURIComponent(loadedName)}`; else f.use.removeAttribute('href');
+    f.use.title = saved ? 'open the Tasks page with this skillset picked for the session' : 'save it first: a session uses the saved file';
+    if (f.report.dataset.saved) f.report.hidden = changed;      // what a save reported is stale after a change
+    const go = $('skgo');
+    if (go && !go.disabled) go.textContent = f.blank() ? 'Suggest a skillset' : 'Update the skillset';
+    basics.sum.textContent = [short(f.description.value.trim()) || 'no description', f.text.value.trim() && 'rules set'].filter(Boolean).join(' \u00b7 ');
+    f.roles.extra(f.own.map(card => h('button', {type: 'button', class: 'badge own', title: 'your own role: show it',
+      onclick: () => { card.el.open = true; card.el.scrollIntoView({behavior: 'smooth', block: 'center'}); }}, card.name() || '(no name yet)')));
+    roles.sum.textContent = [f.roles.state(), f.own.length && `${f.own.length} of your own`].filter(Boolean).join(' \u00b7 ');
+    tools.sum.textContent = f.tools.state();
+    const limits = [f.max_depth, f.max_agents, f.max_children, f.max_tokens].filter(el => el.value !== '').length;
+    advanced.sum.textContent = [f.deny_roles.value.trim() && 'refused roles', f.deny_tools.value.trim() && 'refused tools',
+      f.credentials.get() && 'only some credentials', Object.keys(f.values.get()).length && 'shared values',
+      limits && `${limits} limit${limits > 1 ? 's' : ''}`].filter(Boolean).join(' \u00b7 ') || 'nothing set';
+  };
+
+  // ---- "what the ticked roles need": the server says what that is (its own roles and shared values can add to it)
+  const needed = async sk => {                                  // names, null for every tool, undefined when it could not say
+    if (sk.roles === null) return null;
+    const r = await getSkillsetTools({...sk, name: sk.name || 'draft', tools: null});
+    return r.ok ? r.data.tools : undefined;
+  };
+  let asked = '', timer = 0;                                    // asked: what the last question was about
+  const follow = async () => {
+    const sk = f.read();
+    const key = JSON.stringify([sk.roles, sk.overlays, sk.values]);
+    if (key === asked) return;
+    asked = key;
+    const names = await needed(sk);
+    if (key !== asked || names === undefined) return;           // changed meanwhile: that question is on its way
+    f.tools.follow(names);
+    f.refresh();
+  };
+  // a stored list that is just what its roles need is shown as following them
+  const recognize = async () => {
+    const sk = f.read(), was = JSON.stringify(sk);
+    if (!Array.isArray(sk.tools) || sk.roles === null) return;
+    const names = await needed(sk);
+    if (!names || f.snapshot() !== was || names.join() !== [...sk.tools].sort().join()) return;
+    const untouched = f.clean === was;
+    f.tools.follow(names);
+    f.tools.set('roles');
+    if (untouched) f.clean = f.snapshot();
+    f.refresh();
+  };
+  f.changed = () => { f.refresh(); clearTimeout(timer); timer = setTimeout(follow, 150); };
+  for (const el of [$('skform'), $('skpick')]) for (const type of ['input', 'change', 'click']) el.addEventListener(type, () => f.changed());
+  new ResizeObserver(() => document.documentElement.style.setProperty('--skbar', `${$('skbar').offsetHeight}px`)).observe($('skbar'));
+  $('skform').addEventListener('invalid', () => { advanced.el.open = true; }, true);   // a limit out of range must be seen
 
   const locked = on => {
     for (const el of [f.name, f.description, f.deny_roles, f.deny_tools, f.max_depth, f.max_agents, f.max_children, f.max_tokens, f.text]) el.disabled = on;
@@ -367,25 +559,26 @@ function buildForm() {
     for (const b of f.ownEl.querySelectorAll('button, input, select, textarea')) b.disabled = on;
     for (const b of f.values.el.querySelectorAll('input')) b.disabled = on;
   };
-  f.fill = sk => {                                              // sk: a skillset as the server gives it, or null for an empty form
+  f.fill = (sk, unsaved = false) => {                           // sk: a skillset as the server gives it, or null for an empty form
     sk = sk || {name: '', description: '', roles: null, deny_roles: [], tools: null, deny_tools: [], credentials: null, text: ''};
     f.name.value = sk.name; f.description.value = sk.description || '';
     f.roles.set(sk.roles); f.deny_roles.value = (sk.deny_roles || []).join(', ');
-    f.tools.set(sk.tools); f.deny_tools.value = (sk.deny_tools || []).join(', ');
+    f.tools.set(sk.tools == null && sk.roles == null ? 'roles' : sk.tools); f.deny_tools.value = (sk.deny_tools || []).join(', ');
     f.credentials.set(sk.credentials);
     f.own = (sk.overlays || []).map(d => overlayCard(d, f));
     f.showOwn();
     for (const k of ['max_depth', 'max_agents', 'max_children', 'max_tokens']) f[k].value = sk[k] == null ? '' : sk[k];
     f.text.value = sk.text || '';
     f.msg.className = 'e';
-    f.msg.textContent = (sk.warnings || []).join(' · ');            // what it takes away from the roles it allows
+    f.msg.textContent = '';
     f.values.set(sk.values || {});
-    f.report.hidden = true;
+    delete f.report.dataset.saved;
+    const warnings = sk.warnings || [];                             // what it takes away from the roles it allows
+    f.report.replaceChildren(h('b', {}, 'What it takes away from the roles it allows:'), h('ul', {}, ...warnings.map(w => h('li', {class: 'e'}, w))));
+    f.report.hidden = !warnings.length;
     const exists = knownNames.has(sk.name);
     loadedName = exists ? sk.name : null;
-    $('skhead').textContent = '2. Edit: ' + (!sk.name ? 'a new skillset' : sk.builtin ? `${sk.name} (built in, read only)` : exists ? sk.name : `${sk.name} (not saved yet)`);
     history.replaceState(null, '', exists ? `skillsets?name=${encodeURIComponent(sk.name)}` : 'skillsets');
-    showUse(sk.name, exists);
     f.builtin = !!sk.builtin;
     locked(f.builtin);
     for (const v of f.views) { v.dirty = false; v.shown = ''; }
@@ -393,7 +586,14 @@ function buildForm() {
     f.save.hidden = f.builtin;
     f.del.hidden = !exists || f.builtin;
     f.dup.hidden = !sk.name;
+    f.more.hidden = f.del.hidden && f.dup.hidden;
     f.show('form');
+    f.unsaved = unsaved;
+    f.clean = f.snapshot();
+    asked = '';
+    if (sk.roles == null) f.tools.follow(null);
+    f.changed();
+    return recognize();
   };
   f.read = () => ({
     name: f.name.value.trim(), description: f.description.value.trim(), text: f.text.value,
@@ -405,19 +605,23 @@ function buildForm() {
 
   $('skform').onsubmit = async ev => {
     ev.preventDefault();
+    if (!f.name.value.trim()) {
+      f.msg.className = 'e'; f.msg.textContent = 'give the skillset a name';
+      f.show('form'); basics.el.open = true; f.name.focus();
+      return;
+    }
     const r = await saveSkillset(f.body());
     f.msg.textContent = r.ok ? '' : r.error;
     if (r.ok) {
-      await loadSkillsets(); await edit(r.data.name, false);
-      f.msg.className = '';
-      f.msg.textContent = 'saved';
+      await loadSkillsets(); await edit(r.data.name);
       showReport(f, r.data);
     }
     else f.msg.className = 'e';
   };
   f.dup.onclick = () => {                                       // the same rules under a new name, still unsaved
     const sk = f.read();
-    f.fill({...sk, name: ''});
+    f.fill({...sk, name: ''}, true);
+    basics.el.open = true;
     f.name.focus();
     f.msg.className = ''; f.msg.textContent = `copied from ${sk.name}: give it a name and save`;
   };
@@ -427,8 +631,14 @@ function buildForm() {
     f.msg.className = 'e'; f.msg.textContent = r.ok ? '' : r.error;
     if (r.ok) { await loadSkillsets(); f.fill(null); }
   };
-  f.fresh.onclick = () => f.fill(null);
+  f.fresh = () => { f.fill(null); basics.el.open = roles.el.open = true; tools.el.open = advanced.el.open = false; showPick('roles'); f.name.focus(); };
   return f;
+}
+
+// A part of the form that folds, with what is set in it on its heading.
+function section(title, open, ...body) {
+  const sum = h('small', {class: 'foldsum'});
+  return {el: h('details', {class: 'fold', open}, h('summary', {}, title, sum), ...body), sum};
 }
 
 // What a save left to do: the secrets the roles need that .env does not have, and what that costs.
@@ -440,40 +650,85 @@ function showReport(f, r) {
   }
   for (const w of r.warnings || []) items.push(h('li', {class: 'e'}, w));
   f.report.replaceChildren(h('b', {}, 'Saved.'), h('ul', {}, ...items));
+  f.report.dataset.saved = 'yes';
   f.report.hidden = false;
 }
 
-async function edit(name, scroll = true) {
+async function edit(name) {
   const r = await getSkillset(name).catch(err => { form.msg.className = 'e'; form.msg.textContent = String(err.message); return null; });
-  if (r) { form.fill(r); if (scroll) $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'}); }
+  if (r) await form.fill(r);
 }
 
-// "Draft a skillset from a description": the model's proposal goes into the form (unsaved), with its explanation and what it changed.
+// The description box. For a new, untouched form the model drafts a skillset from the description. Otherwise it changes the
+// skillset in the form as the description says: one that was saved and unchanged is saved again with the change, and Undo puts
+// back what was there; any other is left in the form for Save.
 function buildDraft() {
-  const area = h('textarea', {rows: 4, maxLength: 2000, 'aria-label': 'what the skillset is for',
-    placeholder: 'What are sessions under this skillset for? For example: "A read-only research assistant that looks things up on the web and summarizes what it finds, and never changes any data."'});
-  const go = h('button', {type: 'button'}, 'Suggest a skillset');
-  const status = h('span', {class: 'e'});
+  const area = h('textarea', {rows: 4, maxLength: 2000, 'aria-label': 'what the skillset is for, or what should change',
+    placeholder: 'What is the skillset for, or what should change? For example: "add web search", or "never change any data".'});
+  const go = h('button', {type: 'button', id: 'skgo'}, 'Suggest a skillset');
+  const status = h('span', {class: 'e', role: 'status'});
   const out = h('div', {class: 'report', hidden: true});
-  go.onclick = async () => {
-    if (!area.value.trim()) { status.className = 'e'; status.textContent = 'describe what the skillset is for'; return; }
-    go.disabled = true; status.className = ''; status.textContent = 'asking the model... (this can take half a minute)'; out.hidden = true;
-    const r = await draftSkillset(area.value);
-    go.disabled = false;
-    if (!r.ok) { status.className = 'e'; status.textContent = r.error; return; }
-    const d = r.data;
-    status.textContent = '';
-    form.fill(d.skillset);
-    form.msg.className = ''; form.msg.textContent = 'a draft: not saved yet. Read it, change what you want, then Save';
-    const items = [];
-    if (d.explanation) items.push(h('p', {}, d.explanation));
-    const list = (title, texts, bad) => texts.length && items.push(h('div', {}, h('b', {}, title), h('ul', {class: bad ? 'e' : ''}, ...texts.map(t => h('li', {}, t)))));
-    list('Cannot be saved yet', d.problems, true);
-    list('Worth checking', d.warnings, false);
-    list('Changed from the model\'s answer', d.notes, false);
-    out.replaceChildren(h('b', {}, d.source === 'model' ? 'Draft from the model, loaded in the form below.' : 'Draft from the offline stand-in (no API key), loaded in the form below.'), ...items);
+  const say = (text, bad) => { status.className = bad ? 'e' : ''; status.textContent = text; };
+  const report = (title, d, ...more) => {
+    const list = (heading, texts, bad) => texts && texts.length && h('div', {}, h('b', {}, heading), h('ul', {class: bad ? 'e' : ''}, ...texts.map(t => h('li', {}, t))));
+    const rest = [list('Worth checking', d.warnings), list('Changed from the model\'s answer', d.notes)].filter(Boolean);
+    out.replaceChildren(...[h('b', {}, title), d.explanation && h('p', {}, d.explanation), list('Changed', d.changes),
+      list('Cannot be saved yet', d.problems, true), rest.length && h('details', {}, h('summary', {}, 'Details'), ...rest), ...more].filter(Boolean));
     out.hidden = false;
-    $('skform').scrollIntoView({behavior: 'smooth', block: 'start'});
+  };
+
+  const suggest = async () => {
+    const r = await draftSkillset(area.value);
+    if (!r.ok) return say(r.error, true);
+    const d = r.data;
+    say('');
+    form.fill(d.skillset, true);
+    form.msg.className = ''; form.msg.textContent = 'a draft: not saved yet. Read it, change what you want, then Save';
+    report(d.source === 'model' ? 'Draft from the model, loaded in the form below.' : 'Draft from the offline stand-in (no API key), loaded in the form below.', d);
+  };
+
+  const change = async () => {
+    const before = form.read(), was = form.snapshot(), saved = form.saved(), builtin = form.builtin;
+    const r = await draftSkillset(area.value, builtin ? {...before, name: ''} : before);      // a copy of default gets its own name
+    if (!r.ok) return say(r.error, true);
+    if (form.snapshot() !== was) return say('the skillset was changed while the model worked: ask again', true);
+    const d = r.data;
+    say('');
+    if (!d.changes.length) return report('Nothing was changed.', d);
+    const next = d.skillset;
+    // what throws much away is not written to the file by itself: the person presses Save
+    const none = v => Array.isArray(v) && !v.length;
+    const drastic = (before.overlays.length > next.overlays.length) || (Object.keys(before.values).length > Object.keys(next.values).length)
+      || (none(next.roles) && !none(before.roles) && !next.overlays.length);
+    let stored = saved && !d.problems.length && !drastic;
+    if (stored) {
+      const s = await saveSkillset(next);
+      if (!s.ok) { stored = false; say(s.error, true); }
+    }
+    if (stored) { await loadSkillsets(); await edit(next.name); }
+    else await form.fill(next, true);
+    const after = form.snapshot();
+    const undo = h('button', {type: 'button'}, 'Undo');
+    undo.onclick = async () => {                                 // only what this did, never what came after
+      if (form.snapshot() !== after) return say('it was changed since: Undo would drop that', true);
+      if (stored) {
+        const s = await saveSkillset(before);
+        if (!s.ok) return say(s.error, true);
+        await edit(before.name);
+      } else await form.fill(before, !saved);
+      out.hidden = true;
+      say('undone');
+    };
+    report(stored ? `${next.name} is updated and saved.`
+           : builtin ? 'The built-in skillset is read only: this is a copy. Press Save to keep it.' : 'Updated in the form. Press Save to keep it.',
+           d, h('div', {class: 'btns'}, undo));
+  };
+
+  go.onclick = async () => {
+    if (!area.value.trim()) return say('describe what the skillset is for, or what should change', true);
+    go.disabled = true; say('asking the model... (this can take half a minute)'); out.hidden = true;
+    try { await (form.blank() ? suggest() : change()); }
+    finally { go.disabled = false; form.refresh(); }
   };
   $('skdraftbody').replaceChildren(area, h('div', {class: 'btns'}, go, status), out);
 }
@@ -483,7 +738,7 @@ function buildTools() {
   openSelect = h('select', {'aria-label': 'open a saved skillset', title: 'open a saved skillset in the editor below'});
   openSelect.onchange = () => { if (openSelect.value) edit(openSelect.value); };
   const fresh = h('button', {type: 'button'}, 'New skillset');
-  fresh.onclick = () => { form.fill(null); openSelect.value = ''; $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'}); form.name.focus(); };
+  fresh.onclick = () => { form.fresh(); openSelect.value = ''; };
   const msg = h('span', {class: 'e'});
   const file = h('input', {type: 'file', accept: '.json,.md,.txt,application/json,text/markdown', hidden: true, 'aria-label': 'a skillset file to import'});
   const imp = h('button', {type: 'button', title: 'read a skillset from a JSON or Markdown file into the form; nothing is saved until you press Save'}, 'Import a file...');
@@ -495,23 +750,14 @@ function buildTools() {
     if (chosen.size > 200000) { msg.className = 'e'; msg.textContent = 'the file is too large for a skillset'; return; }
     const r = await importSkillset(await chosen.text());
     if (!r.ok) { msg.className = 'e'; msg.textContent = `${chosen.name}: ${r.error}`; return; }
-    form.fill(r.data.skillset);
+    form.fill(r.data.skillset, true);
     form.msg.className = ''; form.msg.textContent = `read from ${chosen.name} (${r.data.format}): not saved yet` +
       (r.data.problems.length ? ' · ' + r.data.problems.join(' · ') : '');
     if (r.data.problems.length) form.msg.className = 'e';
     showReaches(form, r.data.reaches);
     msg.textContent = '';
-    $('skhead').scrollIntoView({behavior: 'smooth', block: 'start'});
   };
   $('sktools').replaceChildren(h('label', {}, h('small', {}, 'Open '), openSelect), fresh, imp, file, msg);
-}
-
-// The last step: a saved skillset is used from the Tasks page, where the session (which stores its skillset) is set up and tasks are sent.
-function showUse(name, exists) {
-  const box = $('skuse');
-  if (!name || !exists) { box.replaceChildren(h('small', {}, name ? 'Save the skillset to use it in a session.' : '')); return; }
-  box.replaceChildren(h('a', {class: 'btn', href: `./?skillset=${encodeURIComponent(name)}`}, `Use ${name} in a session`),
-                      h('small', {}, ' opens the Tasks page with it picked as the skillset of the session.'));
 }
 
 export async function loadSkillsets() {
@@ -525,7 +771,7 @@ export async function loadSkillsets() {
     buildTools();
     buildDraft();
     const wanted = new URLSearchParams(location.search).get('name');
-    if (wanted && knownNames.has(wanted)) await edit(wanted, false); else form.fill(null);
+    if (wanted && knownNames.has(wanted)) await edit(wanted); else form.fill(null);
   }
   const mine = loadedName || '';
   if (openSelect.dataset.names !== names.join('\n')) {                    // only rebuilt when the files changed (the page is read again now and then)

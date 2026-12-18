@@ -1,5 +1,6 @@
 ---
 name: note_editor
+group: data
 runnable: bootagents.worker:Worker
 input: the id of the note to change and its new text.
 output: a JSON object with the updated note {"id", "text", "created"}; an error if the id does not exist.

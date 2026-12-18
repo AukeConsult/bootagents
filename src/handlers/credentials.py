@@ -12,7 +12,7 @@ DEMO = "demo_token"
 
 
 @tool("credential_check", "Report whether the demo_token credential reached this agent, with a short fingerprint of it. "
-      "Never returns the credential itself.", credentials=[DEMO])
+      "Never returns the credential itself.", credentials=[DEMO], group="example")
 def credential_check():
     if not vault.available(DEMO):
         return {"credential": DEMO, "available": False, "fingerprint": None}

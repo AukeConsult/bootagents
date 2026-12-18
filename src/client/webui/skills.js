@@ -108,6 +108,8 @@ function buildSkillForm() {
   F.asks_user = h('select', {}, ...o.asks_user.map(t => h('option', {value: t}, t)));      // the fixed texts, from the server
   F.returns = h('select', {}, h('option', {value: 'text'}, 'text'), h('option', {value: 'json'}, 'JSON, checked'));
   F.kind = h('select', {}, ...o.kinds.map(k => h('option', {value: k.kind}, k.label)));
+  F.group = h('select', {}, ...o.catalog_groups.map(g => h('option', {value: g.code}, g.name)));
+  F.group.onchange = () => { F.groupPicked = true; };               // until then it follows the kind
   F.copy = h('select', {'aria-label': 'copy from an existing role'});
   F.runnable = h('select', {}, ...o.runnables.map(r => h('option', {value: r}, r)));
   F.handler = h('select', {}, ...o.tools.map(t => h('option', {value: t.handler}, `${t.handler}  (${t.name})`)));
@@ -192,6 +194,7 @@ function buildSkillForm() {
       ? `guardrail: ${g.text}. Comma-separated: ${o.filter_types.join(', ')} or text:words (* for the rest of a word)`
       : `guardrail: ${g.text}`));
   const show = () => {
+    if (!F.groupPicked) F.group.value = o.kind_group[F.kind.value] || 'other';
     for (const [k, kinds] of Object.entries(groups)) rows[k].hidden = !kinds.includes(F.kind.value);
     F.guards.forEach((g, i) => {
       const top = g.kinds[F.kind.value], has = top !== undefined;
@@ -221,7 +224,8 @@ function buildSkillForm() {
   };
   $('skform').replaceChildren(
     field('Name', F.name, 'lowercase letters, digits and _; also the file name'),
-    field('Description', F.description), field('Kind', F.kind), F.copyRow, F.need, field('Runnable', F.runnable),
+    field('Description', F.description), field('Kind', F.kind),
+    field('Group', F.group, 'the heading it is listed under where a skillset picks its roles'), F.copyRow, F.need, field('Runnable', F.runnable),
     ...Object.values(rows),
     field('Input', F.std.input, 'the format of the task it takes'), field('Output', F.std.output, 'the format of the result it returns'),
     field('Returns', F.returns, 'JSON: the result is checked before it is sent, and the task fails if it is not JSON'),
@@ -234,7 +238,7 @@ function buildSkillForm() {
   show();
   $('skform').onsubmit = async ev => {
     ev.preventDefault();
-    const fields = {name: F.name.value.trim(), kind: F.kind.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
+    const fields = {name: F.name.value.trim(), kind: F.kind.value, group: F.group.value, runnable: F.runnable.value, spawnable: F.spawnable.checked};
     for (const k of KEYS_TEXT) fields[k] = F[k].value.trim();
     fields.asks_user = F.asks_user.value;
     for (const g of F.guards) {
@@ -308,6 +312,7 @@ function fillForm(fields, instructions, existing, copied = false) {
   F.asks_user.value = fields.asks_user || DEFAULTS.asks_user;
   F.returns.value = fields.returns || 'text';
   F.kind.value = fields.kind || 'llm';
+  F.groupPicked = !!fields.group; F.group.value = fields.group || '';
   if (fields.runnable) F.runnable.value = fields.runnable;
   else if (F.fresh && options.runnables.includes(WORKER)) F.runnable.value = WORKER;
   if (fields.handler) F.handler.value = fields.handler;

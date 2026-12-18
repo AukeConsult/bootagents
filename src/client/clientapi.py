@@ -7,7 +7,7 @@ rebinding), a cross-site Origin is refused, and writes must be JSON (a browser c
 CORS preflight, which this server never grants). Every route goes through local_only; keep new ones behind it. A task can
 only be sent to a registered top-level agent.
 
-Routes: /api/agents (also /api), /api/skills..., /api/skill-options, /api/skillsets..., /api/skillset-options|preview|import|
+Routes: /api/agents (also /api), /api/skills..., /api/skill-options, /api/skillsets..., /api/skillset-options|preview|tools|import|
 draft|export, /api/setup, /api/mcp/inspect, /api/mcp/servers..., /api/settings, /api/workers, /api/interfaces, /api/tasks,
 /api/tasks/<id>/answer, /api/session(.md|.json), /api/session/debug/<id>, /api/session/name|new|open|skillset,
 /api/session/attachments/<file>, /api/sessions, /api/sessions/<name>/md|json and /api/sessions/<name>/attachments/<file>
@@ -24,6 +24,7 @@ from client import documents
 from client.runs import Runs
 from functions import agents as agent_list, context, tools, properties
 from functions import auth, task as task_contract, tokens
+from dataclasses import replace
 from functions import guards, mcp_client, mcp_definitions, params, ports, registry, requirements, results, setup, skillset, skillset_draft, vault, web
 from functions.core.runnable import watch_parent
 from functions.registry import REG
@@ -154,6 +155,7 @@ async def skill_options(request):
     tools.ensure_loaded()
     return JSONResponse({
         "kinds": [{"kind": k, "label": skills.KIND_LABEL[k]} for k in skills.KINDS],
+        "catalog_groups": catalog_groups(), "kind_group": properties.KIND_GROUP,
         "kind_runnable": skills.KIND_RUNNABLE,
         "runnables": sorted({s.runnable for s in skills.builtin().values()}),
         "tools": [{"name": n, "description": t.description, "handler": f"{t.fn.__module__}:{t.fn.__name__}"}
@@ -227,14 +229,28 @@ def shared_options() -> list[dict]:
                         "secret": True, "default": "@" + params.target(rows[0][1], name, {}), "kinds": []})
     return out
 
+def catalog_groups() -> list[dict]:
+    return [{"code": code, "name": name, "folded": code in properties.FOLDED_GROUPS} for code, name in properties.CATALOG_GROUPS]
+
+def tool_groups(rows: list[dict]) -> list[dict]:
+    """The roles' groups, and one for each MCP server that has tools here, before the last two."""
+    groups = catalog_groups()
+    servers = sorted({r["group"] for r in rows if r["group"].startswith("mcp:")})
+    return groups[:-2] + [{"code": code, "name": f"From {code[4:]}", "folded": False} for code in servers] + groups[-2:]
+
 async def skillset_options(request):
     """What the form that writes a skillset offers: the roles a sub-agent may be, the tools and credentials, the limits."""
     roles = [{"name": s.name, "kind": s.kind, "description": s.description, "user": skills.is_user(s.name),
+              "group": properties.group_of(s.kind, s.group), "marks": skills.marks(s),
+              "needs": [s.worker, s.check] if s.kind == "repeat" else [],          # the roles it cannot work without
+              "tools": skills.role_tools(s),                                       # ticked with it
               "settable": [p for p in properties.table(s.kind) if p["skillset"] != properties.FIXED]}     # what a role based on it may set
              for s in skills.load().values() if s.spawnable]
     credentials = sorted({n for s in skills.load().values() for n in skills.declared_credentials(s)} | setup.referenced())
+    tool_rows = skillset.tool_info()
     return JSONResponse({"roles": roles, "tools": skillset.known_tools(), "credentials": credentials,
-                         "tool_info": skillset.tool_info(),                      # what each tool does, for the form's list
+                         "catalog_groups": catalog_groups(),                           # the headings of the form's role list
+                         "tool_info": tool_rows, "tool_groups": tool_groups(tool_rows),      # the form's tool list
                          "credential_info": skillset.credential_info(),          # who uses each, and whether .env has it (yes/no only)
                          "shared": shared_options(),                             # what the `values` section may set
                          "limits": {"max_depth": task_contract.MAX_DEPTH, "max_agents": task_contract.MAX_AGENTS,
@@ -254,7 +270,8 @@ async def get_skillset(request):
 
 def skillset_from_body(body):
     """The skillset the page's form describes. The body is its data form (functions.skillset.Skillset.to_dict) with `overlays` and
-    `values`; ValueError says what is wrong (never quoting a value typed for a secret)."""
+    `values`; `tools` may be "roles", for the tools its roles need (skillset.tools_needed), which is stored as that list.
+    ValueError says what is wrong (never quoting a value typed for a secret)."""
     if not isinstance(body, dict):
         raise ValueError("a skillset is a JSON object")
     body = dict(body)
@@ -265,7 +282,19 @@ def skillset_from_body(body):
     if "values" not in body:                                       # a form that does not send them keeps them
         kept = skillset.values_of(body.get("name"))
         if kept: body = {**body, "values": kept}
-    return skillset.from_dict(body, files=True)                     # (the form may define roles: a message may not)
+    follow = body.get("tools") == "roles"
+    if follow: body = {**body, "tools": None}
+    sk = skillset.from_dict(body, files=True)                       # (the form may define roles: a message may not)
+    if follow and sk.roles is not None:                             # every role: every tool
+        sk = replace(sk, tools=frozenset(skillset.tools_needed(sk)))
+    return sk
+
+async def skillset_tools(request):
+    """The tools the roles of the form's skillset need, for its "follow the roles". Saves nothing."""
+    body = await body_of(request)
+    try: sk = skillset_from_body(body)
+    except ValueError as e: return error(str(e), 400)
+    return JSONResponse({"tools": skillset.tools_needed(sk)}, headers={"Cache-Control": "no-store"})
 
 async def save_skillset(request):
     """Create or replace a skillset (a JSON file in works/skillsets), checked like a file made by hand. The answer says where each
@@ -352,13 +381,23 @@ DRAFTING = asyncio.Lock()                                           # one draft 
 
 async def draft_skillset(request):
     """A draft skillset for a description (functions.skillset_draft): proposed by the model from the whole catalog and cleaned, for
-    the person to read, change and save. Saves nothing."""
+    the person to read, change and save. With `skillset` (the form's data form) it is that one, changed as the description says.
+    Saves nothing."""
     body = await body_of(request)
     description = body.get("description") if body else None
     if not isinstance(description, str):
         return error("send the description of what the skillset is for", 400)
     async with DRAFTING:
-        try: return JSONResponse(await asyncio.wait_for(skillset_draft.draft(description), 120), headers={"Cache-Control": "no-store"})
+        try:
+            current = body.get("skillset")
+            if current is None:
+                made = skillset_draft.draft(description)
+            else:
+                follow = isinstance(current, dict) and current.get("tools") == "roles"
+                unnamed = isinstance(current, dict) and not current.get("name")
+                if unnamed: current = {**current, "name": "unnamed"}      # a stand-in: the model names it
+                made = skillset_draft.update(skillset_from_body(current), description, follow, unnamed)
+            return JSONResponse(await asyncio.wait_for(made, 120), headers={"Cache-Control": "no-store"})
         except ValueError as e: return error(str(e), 400)
         except asyncio.TimeoutError: return error("the model took too long: try again", 504)
         except Exception as e: return error(vault.scrub(f"the draft failed: {type(e).__name__}: {e}")[:300], 502)
@@ -614,6 +653,7 @@ routes = [
     Route("/api/skillsets", local_only(save_skillset, write=True), methods=["POST"]),
     Route("/api/skillset-options", local_only(skillset_options)),
     Route("/api/skillset-preview", local_only(preview_skillset, write=True), methods=["POST"]),
+    Route("/api/skillset-tools", local_only(skillset_tools, write=True), methods=["POST"]),
     Route("/api/skillset-import", local_only(import_skillset, write=True), methods=["POST"]),
     Route("/api/skillset-draft", local_only(draft_skillset, write=True), methods=["POST"]),
     Route("/api/skillset-export", local_only(export_skillsets), methods=["GET"]),

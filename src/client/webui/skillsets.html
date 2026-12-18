@@ -7,7 +7,6 @@
 </head>
 <body>
 <nav id="menu"></nav>
-<div id="mode"></div>
 
 <div class="pagehead">
   <h1>Skillsets</h1>
@@ -18,8 +17,9 @@ need and let a model suggest one, or write one yourself; then use it in a sessio
   <summary>How skillsets work</summary>
   <p class="note">A skillset only narrows what the <a href="skills">skill catalog</a> offers, and every agent applies it: a role, tool or credential it
   does not allow is refused, and each sub-agent is handed the same rules with its task. A session keeps a snapshot of its skillset, so editing one
-  later never changes a session that already used it. They are JSON files in <code>works/skillsets/</code>; the one called <code>default</code> is built
-  in and allows everything.</p>
+  later never changes a session that already used it. They are JSON files in <code>works/skillsets/</code>; two are built
+  in: <code>default</code>, a small set of core roles that grows one step at a time (<a href="docs?doc=SLOW_EVOLVING.md">Slow evolving</a>), and
+  <code>full</code>, which allows everything.</p>
   <p class="note">A property takes a value or <code>@name</code>, the name of a value in <code>.env</code> (set on the <a href="setup">Setup</a> page); a
   secret one only <code>@name</code>, so a skillset file never holds a password or a key. The highest level that sets a property wins: a role
   of this skillset, then its shared values, then the standard role, then the built-in default.</p>
@@ -27,19 +27,19 @@ need and let a model suggest one, or write one yourself; then use it in a sessio
 
 <div class="toolbar" id="sktools"></div>
 
-<h2>1. Suggest</h2>
-<div class="c wide draftbox">
-  <p class="note">Say what sessions under the skillset are for. A model reads every role of the catalog (what it is for, what it can change, its
-  tools, credentials and sites) and proposes the few that the purpose needs. The draft is only put in the form below for you to read, change and
-  save. The description and the catalog of roles are sent to the model (when an API key is set), so never put a secret in the description.</p>
-  <div id="skdraftbody"></div>
+<div class="skbar" id="skbar"></div>
+
+<div class="skgrid">
+  <div class="skleft">
+    <details class="c draftbox">
+      <summary>Ask a model to write or change it</summary>
+      <p class="note">Say what it is for, or what to change. Your text goes to the model: no secrets.</p>
+      <div id="skdraftbody"></div>
+    </details>
+    <form id="skform" class="c f"></form>
+  </div>
+  <div class="c skpick" id="skpick"></div>
 </div>
-
-<h2 id="skhead">2. Edit</h2>
-<form id="skform" class="c wide f"></form>
-
-<h2>3. Use</h2>
-<div class="c wide" id="skuse"></div>
 
 <div id="skillsets"></div>
 <script type="module" src="static/app.js"></script>

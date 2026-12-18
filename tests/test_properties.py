@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CANARY = "LITERAL-KEY-9f3a2b7c"
 KINDS = ("plain", "llm", "loop", "repeat", "sql", "web", "api", "files")
 COMMON_NEEDED = ("name", "description", "use_when", "avoid_when", "asks_user", "runnable", "input", "output")
-COMMON_ACCEPTED = ("kind", "returns", "credentials", "spawnable", "param")
+COMMON_ACCEPTED = ("kind", "group", "returns", "credentials", "spawnable", "param")
 
 # kind: (needed besides the common ones, exactly one of, accepted besides the common ones)
 EXPECTED = {
@@ -163,6 +163,7 @@ MINIMAL = {
 }
 # a value each property would be accepted with, on a role whose kind declares it
 SAMPLE = {
+    "group": "data",
     "handler": "handlers.text:word_stats", "tools": "note_list", "credentials": "demo_token", "worker": "writer", "check": "done_check",
     "max_rounds": "2", "database": "y.db", "connection": "@my_db", "llm_model": "claude-x", "llm_key": "@llm_key_x", "table": "people", "sites": "example.com", "search": "brave",
     "max_requests": "5", "endpoint": "https://api.example.com/v1", "auth_header": "X-API-Key",

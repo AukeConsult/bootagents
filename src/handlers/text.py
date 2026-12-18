@@ -4,7 +4,7 @@ from functions.tools import tool
 
 
 @tool("word_stats", "Count the words and sentences in a text and find its longest word.",
-      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]})
+      {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}, group="write")
 def word_stats(text):
     words = re.findall(r"[\w'-]+", text)
     sentences = [s for s in re.split(r"[.!?]+", text) if s.strip()]

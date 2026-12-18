@@ -33,7 +33,7 @@ input, output. Optional:
   llm_model, llm_key   an llm, loop, sql or web role, optional: the model it runs on (default `@llm_model`) and `@name` of its
             API key (default `@llm_key`, which only a name starting with llm_key may be)
   sites, search, max_requests   a web role only: the domains it may read (a site and its subdomains, comma-separated) or `*`
-            for any public site; optionally `search`: brave (a web search; needs the role's `auth_token`) or site (searches
+            for any public site; optionally `search`: brave (a web search; needs the role's `auth_token`), bing (a web search; no key) or site (searches
             the one site whose address the task names, with that site's own search; if `sites` lists the site by name it also
             sends the role's optional `auth_token` to it as a bearer token); and the most web requests one task may make
             (1 to 50, default 10)
@@ -101,6 +101,7 @@ class Skill:
     instructions: str
     spawnable: bool = True          # False for roles that only run as a root agent (the planner never picks them)
     kind: str = "llm"
+    group: str = ""                 # the group the pages list it under (properties.CATALOG_GROUPS); "": by its kind
     returns: str = "text"           # "json": the result is checked to be JSON before it is sent
     handler: str = ""               # plain agents: "module.path:function"
     tools: tuple[str, ...] = ()     # llm/loop agents: tool names from functions.tools
@@ -175,6 +176,9 @@ def parse(text: str) -> Skill:
     vault.check_names(credentials)
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    group = meta.get("group", "").strip().lower()
+    if group and group not in dict(properties.CATALOG_GROUPS):
+        raise ValueError(f"group must be one of {', '.join(dict(properties.CATALOG_GROUPS))}, not {group[:40]!r}")
     if not re.fullmatch(PATH, meta["runnable"]):
         raise ValueError("runnable must look like module.path:Class")
     if kind in KIND_RUNNABLE and meta["runnable"] != KIND_RUNNABLE[kind]:
@@ -305,7 +309,7 @@ def parse(text: str) -> Skill:
     if both:
         raise ValueError(f"{', '.join(both)} cannot be both a parameter and a credential: a parameter is not a secret")
     return Skill(**{f: meta[f] for f in FIELDS}, instructions=body, params=declared, returns=returns,
-                 spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, handler=handler, tools=tools,
+                 spawnable=meta.get("spawnable", "yes").lower() != "no", kind=kind, group=group, handler=handler, tools=tools,
                  credentials=credentials, refs=tuple(sorted(used.items())),
                  wrote=frozenset("operations" if k.startswith(OPERATION) else "mcp" if k.startswith(MCP) else k
                                  for k, v in meta.items() if v), **extra)
@@ -867,6 +871,13 @@ def kind_tools(s: Skill) -> tuple[str, ...]:
     return ()
 
 
+def role_tools(s: Skill) -> tuple[str, ...]:
+    """Every tool a role is built on, by the name a skillset allows it under: its own `tools` and those of its kind. A plain
+    role's handler is not one: it runs whatever the tools list says."""
+    named = dict.fromkeys((*s.tools, *kind_tools(s)))
+    return tuple(t for t in named if s.keep_tools is None or t in s.keep_tools)
+
+
 def overlay(base: Skill, d: dict) -> Skill:
     """The role an overlay makes of the standard role `base`. ValueError if it would be more than a subset of it."""
     base, absent, problems = _apply(base, dict(base.refs), "")          # the standard role as it is (level 2)
@@ -921,7 +932,7 @@ def overlay(base: Skill, d: dict) -> Skill:
         if s.kind == "api":
             if s.auth == "none":
                 raise ValueError("this role sends no token: set its auth (bearer, header, query or basic)")
-        elif not (s.endpoint or "endpoint" in given or s.search in web.PROVIDERS or (s.search == "site" and "*" not in s.sites)):
+        elif not (s.endpoint or "endpoint" in given or web.PROVIDERS.get(s.search) or (s.search == "site" and "*" not in s.sites)):
             raise ValueError("this role sends no token: give a web role an endpoint (or a site search its sites by name)")
         declared["auth_token"] = parameters.Param(name="auth_token", type=parameters.SECRET, default=d["auth_token"], own=True,
                                                   description="The token of the site or API the role calls")
@@ -1051,6 +1062,19 @@ def configured(s: Skill) -> bool:
     return s.kind not in properties.CONNECTORS or bool(s.endpoint)
 
 
+def marks(s: Skill) -> list[str]:
+    """What a person weighs before allowing a role, worked out from what it can do: "network" (it goes out), "writes" (it can
+    change data), "setup" (it has nothing to reach until a skillset points it at something)."""
+    from functions import mcp_definitions, tools
+    tools.ensure_loaded()
+    mine = [tools.get(n) for n in s.tools] + ([tools.resolve_handler(s.handler)] if s.handler else [])
+    remote = {(t["server"], t["tool"]) for t in mcp_definitions.offered() if t["writes"]} if s.mcp else set()
+    writes = s.kind == "sql" or any(t.writes for t in mine) or any((server, t) in remote for server, chosen in s.mcp for t in chosen)
+    out = {"network": s.kind in ("web", "api") or bool(s.mcp) or any(t.network for t in mine),
+           "writes": writes and not s.read_only, "setup": not configured(s)}
+    return [name for name, there in out.items() if there]
+
+
 def spawnable_names(allowed=None) -> list[str]:
     """Roles an agent may start as sub-agents (only those in `allowed`, if given: a skillset's roles)."""
     return [s.name for s in load().values() if s.spawnable and configured(s) and (allowed is None or s.name in allowed)]
@@ -1074,7 +1098,7 @@ def own_credentials(s: Skill) -> tuple[str, ...]:
     names = set(s.credentials)
     if s.handler: names |= set(tools.resolve_handler(s.handler).credentials)
     for t in s.tools: names |= set(tools.get(t).credentials)
-    if s.search in web.PROVIDERS: names.add(web.PROVIDERS[s.search])     # the key of the search service a web role uses
+    if web.PROVIDERS.get(s.search): names.add(web.PROVIDERS[s.search])   # the key of the search service a web role uses
     if s.search == "site" and "*" not in s.sites: names.add(web.SITE_CREDENTIAL)   # the token of the sites it lists (never sent by a `*` role)
     if s.kind == "web" and s.endpoint: names.add(web.AUTH)              # the token of the API it is pointed at
     if s.kind in properties.CONNECTORS and s.auth not in ("", "none"): names.add(web.AUTH)     # the key of its API

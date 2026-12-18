@@ -1,5 +1,6 @@
 ---
 name: writer
+group: write
 runnable: bootagents.worker:Worker
 input: plain text giving the audience, the purpose and the facts to use.
 output: plain text: the finished draft itself, not a description of it.

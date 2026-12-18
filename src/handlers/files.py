@@ -11,7 +11,7 @@ from functions.tools import tool
       {"type": "object", "properties": {
           "name": {"type": "string", "description": "the file name with its suffix, such as cities.csv or report.md"},
           "content": {"type": "string", "description": "the whole content of the file"}},
-       "required": ["name", "content"]})
+       "required": ["name", "content"]}, group="write")
 def attach_file(name, content):
     name = results.clean_name(name)
     suffix = "." + name.rpartition(".")[2].lower() if "." in name else ""
@@ -22,7 +22,7 @@ def attach_file(name, content):
 
 @tool("sample_file", "Attach a binary file of a given size (a repeating pattern), to check that files arrive whole.",
       {"type": "object", "properties": {"size": {"type": "integer"}, "name": {"type": "string"}},
-       "required": ["size"]})
+       "required": ["size"]}, group="example")
 def sample_file(size, name="sample.bin"):
     if not 0 <= size <= results.MAX_BYTES:
         raise ValueError(f"size is 0 to {results.MAX_BYTES} bytes")

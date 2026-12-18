@@ -1,5 +1,6 @@
 ---
 name: done_check
+group: check
 runnable: bootagents.worker:Worker
 input: JSON text {"task": what was asked, "result": the latest attempt, "round": the attempt number}.
 output: a JSON object {"done": true or false, "feedback": what is still missing or wrong}, and nothing else.

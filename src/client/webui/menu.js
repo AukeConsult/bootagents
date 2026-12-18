@@ -38,6 +38,8 @@ export function mountMenu() {
   const nav = $('menu');
   nav.setAttribute('aria-label', 'Pages');
   const service = h('span', {class: 'service', title: 'the service id this stack runs for (BOOTAGENTS_SERVICE_ID); it is stamped on every message'});
+  // LIVE or OFFLINE (agents.js fills it in), empty until the agents have answered
+  const mode = h('span', {id: 'mode', role: 'status'});
   const current = SECTIONS.find(s => s.pages.some(p => here(p.href))) || SECTIONS[0];
   nav.replaceChildren(
     h('strong', {class: 'brand'}, 'Agent monitor'),
@@ -46,7 +48,7 @@ export function mountMenu() {
       if (s === current) { link.classList.add('current'); link.setAttribute('aria-current', 'true'); }
       return link;
     }),
-    service);
+    h('span', {class: 'status'}, mode, service));
   if (current.pages.length > 1) {                          // the tabs of the section, in their own row under the menu
     const sub = h('nav', {id: 'submenu', 'aria-label': current.label},
       ...current.pages.map(p => {

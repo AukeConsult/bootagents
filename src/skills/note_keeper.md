@@ -1,5 +1,6 @@
 ---
 name: note_keeper
+group: data
 runnable: bootagents.worker:Worker
 input: the text of the note to store.
 output: a JSON object with the stored note {"id", "text", "created"}.

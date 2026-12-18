@@ -601,7 +601,7 @@ whose tools read the web. It is **read-only**: no logins, no forms, no JavaScrip
 kind: web
 runnable: bootagents.web_worker:WebWorker   # required: web roles run in their own executable (see below)
 sites: docs.python.org, example.com         # domains it may read (subdomains included), or `*` for any public site
-search: brave                               # optional: a search provider; adds web_search and the credential auth_token
+search: brave                               # optional: brave (credential auth_token) or bing (none); adds web_search
 endpoint: https://docs.python.org/3/        # optional: the API or site it calls; it then reads that exact host only
 auth_header: X-API-Key                      # optional, with endpoint: the header the token goes in
 max_requests: 10                            # 1 to 50; searches and page reads in one task (default 10)
@@ -701,6 +701,7 @@ and what a kind already has: `sites`, `table`, `operations`, `files`, `max_reque
 
 A refused call comes back to the model as an error that names the guardrail and whether the role or the task set it. A function
 says it changes data with `@tool(..., writes=True)` and that it uses the network with `network=True`: **mark new tools**.
+`group=` (a tool) and `group:` (a skill file) name the heading the pages list it under (`properties.CATALOG_GROUPS`).
 A role that lists a tool its own `read_only` or `no_network` forbids is refused when it is saved. Which values a guardrail
 takes is declared once (`functions.properties.Guard`: form, smallest and largest, the class's ceiling) and verified by every
 way of writing one. A new agent type that sends anything out passes it through `filters.out`. [PROPERTIES.md](PROPERTIES.md)

@@ -1,5 +1,6 @@
 ---
 name: credential_check
+group: example
 runnable: bootagents.worker:Worker
 input: any text (it is ignored).
 output: a JSON object {"credential": "demo_token", "available": true or false, "fingerprint": the first 8 hex characters of the SHA-256 of the value, or null}.

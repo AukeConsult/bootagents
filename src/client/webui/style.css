@@ -10,10 +10,12 @@ summary { cursor: pointer; color: #777; font-size: 13px; }
 /* the top menu, on every page (menu.js); it cancels the body margin so it spans the window and stays on top when scrolling */
 #menu { position: sticky; top: 0; z-index: 10; display: flex; align-items: stretch; gap: 22px; min-height: 48px;
         margin: -2rem -2rem 1.5rem; padding: 0 2rem; background: #fff; border-bottom: 1px solid #ddd; }
-#menu .brand { display: flex; align-items: center; margin-right: 10px; }
+#menu .brand { display: flex; align-items: center; margin-right: 10px; white-space: nowrap; }
+@media (max-width: 1050px) { #menu { gap: 14px; } #menu .brand { margin-right: 0; } }
 #menu a { display: flex; align-items: center; color: #555; text-decoration: none; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 #menu a:hover { color: #222; }
-#menu .service { align-self: center; margin-left: auto; font: 13px ui-monospace, monospace; color: #0b5a49; background: #e6f6f1;
+#menu .status { display: flex; align-items: center; gap: 8px; margin-left: auto; min-width: 0; }
+#menu .service { white-space: nowrap; font: 13px ui-monospace, monospace; color: #0b5a49; background: #e6f6f1;
                  border: 1px solid #1a9; border-radius: 10px; padding: 1px 10px; }
 #menu .service.none { color: #777; background: #f4f4f4; border-color: #ddd; }
 #menu .service:empty { display: none; }
@@ -27,11 +29,11 @@ summary { cursor: pointer; color: #777; font-size: 13px; }
 .c h3 { margin: 0 0 4px; display: flex; align-items: center; gap: 8px; }
 .counts { margin-top: 6px; }
 
-/* the mode banner */
-#mode { max-width: 820px; box-sizing: border-box; padding: 8px 14px; border-radius: 8px; margin-bottom: 14px; }
+/* the mode, in the header beside the service id */
+#mode { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; border: 1px solid; border-radius: 10px; padding: 1px 10px; }
 #mode:empty { display: none; }
-#mode.off { background: #fff3cd; border: 1px solid #e6c200; color: #6b5200; }
-#mode.on { background: #e6f6f1; border: 1px solid #1a9; color: #0b5a49; }
+#mode.off { background: #fff3cd; border-color: #e6c200; color: #6b5200; }
+#mode.on { background: #e6f6f1; border-color: #1a9; color: #0b5a49; }
 #msg { color: #c33; margin-left: 8px; }
 
 /* status dots */
@@ -134,10 +136,16 @@ form.f label.row > .chks { grid-column: 2; }
 .chks.off { opacity: .45; }
 label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 /* the Skillsets page's lists of roles and tools: a search over a scrolling list, one row per item with what it does */
-.pick { margin: 0 0 8px 162px; border: 1px solid #ddd; border-radius: 8px; overflow: hidden; }
+.pick { border: 1px solid #ddd; border-radius: 8px; overflow: hidden; }
 .pickbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 8px; background: #f4f4f4; border-bottom: 1px solid #ddd; }
 .pickbar input[type=search] { flex: 1; min-width: 180px; padding: 3px 8px; font-size: 13px; }
-.picklist { max-height: 340px; overflow-y: auto; }
+.picklist { overflow-y: auto; }
+.pickhead { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: #fafafa; border-bottom: 1px solid #ddd; }
+.pickhead input { margin: 0; }
+.pickhead .pickfold { border: 0; background: none; padding: 0; font-size: 13px; font-weight: 600; color: #333; }
+.pickfold::before { content: "\25BE  "; }
+.pickfold[aria-expanded=false]::before { content: "\25B8  "; }
+.picknote { grid-column: 2 / -1; display: flex; flex-direction: column; }
 .picklist > .none { display: block; padding: 8px 10px; }
 .pickrow { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-bottom: 1px solid #eee; }
 .pickrow > label { flex: 1; min-width: 0; display: grid; grid-template-columns: auto auto 1fr; justify-items: start; align-items: center; column-gap: 8px; cursor: pointer; }
@@ -146,13 +154,47 @@ label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .picktags { display: flex; gap: 6px; }
 .pickdesc { grid-column: 2 / -1; font-size: 13px; line-height: 1.35; color: #555; }
 .pickrow:has(input:checked) { background: #f3fbf8; }
-.picklist.all .pickrow > label { cursor: default; }
-.picklist.all .pickrow > label input { visibility: hidden; }
 .pickacts { display: flex; gap: 6px; flex: none; }
 .pickacts button { font-size: 12px; padding: 0 8px; }
 .pickacts .embedbtn { display: none; }
 .pickrow:has(input:checked) .embedbtn { display: inline-block; }
-@media (max-width: 760px) { .pick { margin-left: 0; } }
+/* the Skillsets page in two columns: the skillset, and beside it what there is to choose from */
+.skgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; max-width: 1200px; }
+.skleft { min-width: 0; }
+.skpick { position: sticky; top: calc(56px + var(--skbar, 56px)); display: flex; flex-direction: column; min-width: 0; box-sizing: border-box;
+          max-height: calc(100vh - 68px - var(--skbar, 56px)); margin-top: 10px; }
+.skpick.away { visibility: hidden; }
+.skpick .tabs { margin-top: 0; }
+.skpick .pick { display: flex; flex-direction: column; min-height: 0; }
+.skpick .picklist { min-height: 0; }
+.badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 8px 162px; }
+.badge { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 10px; font-size: 13px; line-height: 1.6; color: #0b5a49; background: #e6f6f1; border: 1px solid #1a9; border-radius: 12px; }
+.badge:not(:has(button)) { padding-right: 10px; }
+.badge button { border: 0; background: none; padding: 0 5px; font-size: 15px; line-height: 1; color: inherit; cursor: pointer; }
+.badge.bad { color: #8a1f1f; background: #fdecec; border-color: #c33; }
+button.badge.own { padding: 1px 10px; font-family: inherit; color: #3a2a7a; background: #efeaff; border-color: #96c; cursor: pointer; }
+@media (max-width: 880px) {
+  .skgrid { grid-template-columns: minmax(0, 1fr); }
+  .skpick { position: static; max-height: 560px; }
+}
+@media (max-width: 560px) { .badges { margin-left: 0; } }
+/* the Skillsets page: the bar that stays under the menu, and the folding parts of the form */
+.skbar { position: sticky; top: 48px; z-index: 5; max-width: 1200px; box-sizing: border-box; margin: 10px 0; padding: 8px 14px; background: #fff; border: 1px solid #bbb; border-radius: 10px; box-shadow: 0 2px 8px rgba(0, 0, 0, .08); }
+.skhead { display: flex; align-items: center; gap: 8px; }
+.skhead .grow { flex: 1; }
+.skname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 16px; }
+.skmsg { font-size: 13px; }
+.skbar .report { max-height: 25vh; overflow: auto; }
+a.btn:not([href]) { opacity: .45; }
+.more { position: relative; }
+.more > summary { list-style: none; cursor: pointer; padding: 0 10px; border: 1px solid #bbb; border-radius: 4px; background: #f6f6f6; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > div { position: absolute; right: 0; top: 100%; display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding: 6px; background: #fff; border: 1px solid #ddd; border-radius: 8px; box-shadow: 0 4px 12px rgba(0, 0, 0, .12); }
+details.fold { border-top: 1px solid #eee; }
+details.fold > summary { cursor: pointer; padding: 9px 0; font-weight: 600; }
+details.fold[open] { padding-bottom: 10px; }
+details.fold > * + * { margin-top: 8px; }
+.foldsum { margin-left: 12px; font-weight: normal; color: #667; }
 .ownbox { margin: 8px 0; }
 .owncard { border: 1px solid #d8d8d8; border-radius: 6px; padding: 4px 10px; margin: 6px 0; background: #fff; }
 .owncard summary { cursor: pointer; font-weight: 600; }
@@ -221,7 +263,6 @@ body.tasks > .frames { flex: 1; min-height: 0; }
 aside h1 { font-size: 16px; margin: 12px 0 6px; }
 aside h1:first-of-type { margin-top: 0; }
 aside .c { padding: 10px 12px; }
-aside #mode { margin-bottom: 10px; padding: 6px 12px; }
 aside .arow { flex-wrap: wrap; row-gap: 0; }                 /* narrow: what an agent is doing gets a line of its own, not cut */
 aside .arow .what { order: 1; flex-basis: 100%; white-space: normal; padding-left: 18px; }
 aside .arow .cnt { margin-left: auto; }

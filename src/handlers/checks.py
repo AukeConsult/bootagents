@@ -6,7 +6,7 @@ from functions.tools import tool
 
 
 @tool("json_valid", "Say whether a text is valid JSON; if not, say what is wrong with it.",
-      {"type": "object", "properties": {"result": {"type": "string"}}, "required": ["result"]})
+      {"type": "object", "properties": {"result": {"type": "string"}}, "required": ["result"]}, group="check")
 def json_valid(result):
     try:
         json.loads(result)

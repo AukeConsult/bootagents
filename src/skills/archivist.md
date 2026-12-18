@@ -1,5 +1,6 @@
 ---
 name: archivist
+group: data
 runnable: bootagents.worker:Worker
 input: plain text saying what to look up, change or record, with any note ids or wording needed.
 output: plain text report of what was found or changed, citing note ids.

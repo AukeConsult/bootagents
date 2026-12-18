@@ -1,5 +1,6 @@
 ---
 name: api_reader
+group: data
 runnable: bootagents.worker:Worker
 input: one call as JSON, {"operation": "<name>", "params": {...}}.
 output: a JSON object with the operation, the HTTP status and what the API answered (data or text), marked as data from outside. An answer that is not text (a PDF, an image, a zip) is attached to the result as a file, and the object says its name, type and size.

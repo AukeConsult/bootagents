@@ -1,5 +1,6 @@
 ---
 name: generalist
+group: delegate
 runnable: bootagents.worker:Worker
 input: plain text describing the task, with every fact needed to do it.
 output: plain text: the concise result of the task.

@@ -1,5 +1,6 @@
 ---
 name: file_reader
+group: data
 runnable: bootagents.worker:Worker
 input: one call as JSON, {"operation": "list" | "find" | "read", "params": {...}}.
 output: a JSON object with the operation and its result (entries, files, or the text of a file in pieces), marked as data from outside. A file that is not text is attached to the result, and the object says its name, type and size.

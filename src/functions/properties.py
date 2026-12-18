@@ -36,6 +36,21 @@ GROUPS = (SKILL, SETTING, CREDENTIAL)
 FIXED, DESCRIBE, NARROW, POINT = "fixed", "describe", "narrow", "point"
 
 DEFAULT_KIND = "llm"
+
+# the groups the pages list roles and tools under, in the order shown: a skill file's `group:` and a tool's `group=` are one of
+# these codes, so a heading can be renamed without touching them. A role that says none goes by its kind where that is plain, else under "other".
+CATALOG_GROUPS = (("find", "Find information"), ("check", "Think and check"), ("write", "Write and code"),
+               ("data", "Data, files and APIs"), ("delegate", "Lead other roles"), ("other", "Other"),
+               ("example", "Examples and tests"))
+FOLDED_GROUPS = ("example",)         # shown closed until asked for
+KIND_GROUP = {"web": "find", "sql": "data", "api": "data", "files": "data", "loop": "delegate", "repeat": "delegate"}
+
+
+def group_of(kind: str, written: str = "") -> str:
+    """The code of the group a role is listed under."""
+    return written or KIND_GROUP.get(kind, "other")
+
+
 DEFAULT_ROUNDS = 3                   # rounds a repeat role runs when it does not say
 DEFAULT_REQUESTS = 10                # web requests one task of a web role may make when it does not say
 DEFAULT_BYTES = 2_000_000            # the largest answer or file a connector reads; also the most a role may say
@@ -199,6 +214,7 @@ class Agent:
     )
     accepts = (
         Property("kind", "Kind", "which agent class runs it", default=DEFAULT_KIND),
+        Property("group", "Group", "the heading it is listed under: " + ", ".join(code for code, _ in CATALOG_GROUPS)),
         Property("returns", "Returns", "what its result is: text, or json (checked before it is sent; a result that is not JSON "
                  "fails the task)", default="text"),
         Property("credentials", "Credentials", "names of extra credentials it holds", CREDENTIAL, NARROW, default=()),
@@ -339,7 +355,7 @@ class Web(LLM):
     kind = "web"
     needs = (Property("sites", "Sites", "* or the domains it may read", SETTING, NARROW, shared=True),)
     accepts = (
-        Property("search", "Search", "brave (a web search) or site (searches the one site the task names), if it may search", default=""),
+        Property("search", "Search", "brave (a web search, with a key), bing (one without) or site (searches the one site the task names), if it may search", default=""),
         Property("max_requests", "Max requests", "web requests one task may make", SETTING, NARROW, default=DEFAULT_REQUESTS,
                  shared=True),
         Property("endpoint", "Endpoint", "the https address of the API or site it calls; it then reads that host only", SETTING,

@@ -1,5 +1,6 @@
 ---
 name: refine
+group: delegate
 runnable: bootagents.worker:Worker
 input: plain text: what to write, and what makes it good enough (the checker judges the result against this).
 output: plain text: the final version, which the checker accepted.

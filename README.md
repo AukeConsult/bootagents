@@ -827,14 +827,14 @@ Four things keep that down (`TODO.md` section 4 has the next one, a cheaper mode
 
 A `web` role reads web pages (text, links, tables) and, if its skill names a search provider, searches the web. The agent
 only reads; it cannot log in, submit forms or run JavaScript. `web_reader` (reads pages at given addresses) and
-`web_researcher` (reads the pages it is pointed to, follows links and compares sources) are the examples; no built-in role searches the
-web yet (a role per search engine is on `TODO.md`), but any role of yours may name `search: brave`. The role says what it may do:
+`web_researcher` (reads the pages it is pointed to, follows links and compares sources) are the examples; `bing_search` searches the
+web with Bing, and any role of yours may name `search: brave` or `search: bing`. The role says what it may do:
 
 ```
 kind: web
 runnable: bootagents.web_worker:WebWorker   # web roles run in their own executable (see "Standalone exe")
 sites: docs.python.org, example.com         # the sites it may read, subdomains included; `*` is any public site
-search: brave                               # optional: the search provider (needs the role's auth_token, see Credentials)
+search: brave                               # optional: brave (needs the role's auth_token, see Credentials) or bing (no key)
 max_requests: 10                            # most web requests (searches and page reads) one task may make; 1 to 50
 ```
 
@@ -859,6 +859,12 @@ act. Rules that are in the code, not left to the model (`functions/web.py`):
   as an error telling it to answer with what it has). No cookies are kept between requests.
 - **Search privacy.** A `web_search` query goes to the search provider, so the skill tells the model not to put anything private
   in it. The key is the role's `auth_token` (`<ROLE>_AUTH_TOKEN` in `.env`, see Credentials) read only inside the tool.
+
+**Bing (`search: bing`, the role `bing_search`).** It needs no key, because it is not an API: Microsoft closed the Bing Search
+API in 2025, and this reads Bing's public results page as an RSS feed. Bing's robots.txt refuses `/search` to crawlers, so
+this is the one request that does not follow robots.txt, and Microsoft may block it or change it at any time. The hits are
+uneven: names and words in the language of the pages work well, some English phrases give unrelated pages. A skillset that
+lists its roles has to allow `bing_search`.
 
 **Searching one site (`search: site`).** `site_searcher` finds information on a single website by using that site's own
 search, which is what to use when the answer is on a known site (documentation, a shop, a wiki, a knowledge base). Its task
@@ -900,7 +906,7 @@ what to do as one call, and the connector checks it, runs it and returns the res
 
 Both classes derive from `ConnectorAgent`. The address, the key and the operations are configuration, never part of a task, and
 both only read. The two standard roles do nothing until they are set up (and are not offered to a planner until then); the
-usual way is a role of a skillset, one per API or folder ("Add an API", "Add a file share" on the Skillsets page).
+usual way is a role of a skillset, one per API or folder (**+ own** on a ticked `api_reader` or `file_reader` on the Skillsets page).
 
 **An API.** `.env` holds `CRM_KEY=...`; the skillset's role names the rest:
 
@@ -1418,6 +1424,7 @@ Built-in roles:
 To add a role, drop a new `<name>.md` into `src/skills/`: frontmatter with `name` (same as the file name),
 `description`, `use_when`, `avoid_when`, `asks_user` (one of three fixed texts: `never`, `only if essential information is
 missing`, `only if it is unclear which item is meant`), `runnable`, `input` and `output`, plus optionally `kind`,
+`group` (the heading the pages list it under: `find`, `check`, `write`, `data`, `delegate`, `other` or `example`),
 `handler` (plain agents), `tools` (llm and loop agents) and `worker`, `check` and `max_rounds` (repeat agents), then the
 agent's instructions as the body.
 
@@ -1573,7 +1580,7 @@ the same one: two databases, five APIs.
 ```
 
 In the Markdown form each is a `=== overlay ===` line followed by the same properties as a `---` block, and the notes as its
-body. On the Skillsets page: **Add an API**, **Add a database**, or the **+ own** button on a ticked role.
+body. On the Skillsets page: the **+ own** button on a ticked role.
 
 What an overlay may set depends on the kind of its standard role; [PROPERTIES.md](PROPERTIES.md) is the full table (generated
 from the code). In short:

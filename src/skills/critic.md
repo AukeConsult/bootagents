@@ -1,5 +1,6 @@
 ---
 name: critic
+group: check
 runnable: bootagents.worker:Worker
 input: plain text containing the plan, answer or design to examine, written out in full.
 output: plain text: the top few issues ranked by importance, each with a one-line fix or mitigation.

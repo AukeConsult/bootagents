@@ -1,5 +1,6 @@
 ---
 name: summarizer
+group: write
 runnable: bootagents.worker:Worker
 input: plain text that includes the material to condense in full, and who the summary is for.
 output: plain text: a short summary of the key points in the order a reader needs them, with no new facts.

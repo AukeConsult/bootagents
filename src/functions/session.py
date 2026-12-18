@@ -351,10 +351,16 @@ class Session:
         settings = doc.get("settings") if isinstance(doc.get("settings"), dict) else {}
         try:
             policy = (settings.get("skillset") or {}).get("policy")
-            if policy is None:                                          # an older session, from before skillsets: it ran under the default
-                settings = {**self.fresh_settings(skillset.DEFAULT), "service_id": settings.get("service_id")}
+            if policy is None:                                          # an older session, from before skillsets: it ran with no limits
+                settings = {**self.fresh_settings(skillset.FULL), "service_id": settings.get("service_id")}
             else:
-                skillset.from_dict(policy)                              # checked now, so a task is never sent under rules that do not parse
+                kept = skillset.from_dict(policy)                       # checked now, so a task is never sent under rules that do not parse
+                if kept.name == skillset.DEFAULT and kept.is_open:      # saved when `default` was the whole catalog (before "slow evolving")
+                    snap = settings["skillset"]
+                    if not steps:                                       # nothing ran in it: it simply gets today's default
+                        settings = {**settings, "skillset": skillset.snapshot(skillset.get(skillset.DEFAULT))}
+                    else:                                               # tasks ran open: the record and any later task say so
+                        settings = {**settings, "skillset": {**snap, "name": skillset.FULL, "policy": {**policy, "name": skillset.FULL}}}
         except (ValueError, TypeError, KeyError, AttributeError) as e:
             raise ValueError(f"the session's skillset is not usable: {e}") from None
         return name, settings, steps

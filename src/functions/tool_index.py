@@ -133,6 +133,7 @@ def markdown() -> str:
         "",
         "Write a function in a module in `src/handlers/` and mark it `@tool(name, description, schema)`, with `writes=True` if it",
         "changes data and `network=True` if it goes out on the network. Name it in a skill file, as `tools:` (a model asks for it)",
-        "or `handler:` (a plain role runs it), then run `python -m skills --tools TOOLS.md`.",
+        "or `handler:` (a plain role runs it); `group=` says which heading the pages list it under. Then run",
+        "`python -m skills --tools TOOLS.md`.",
     ]
     return "\n".join(lines) + "\n"

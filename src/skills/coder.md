@@ -1,5 +1,6 @@
 ---
 name: coder
+group: write
 runnable: bootagents.worker:Worker
 input: plain text describing what to write or review; include the language or framework and any code to review.
 output: plain text with the code in fenced blocks, naming the language and any assumptions.

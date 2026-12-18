@@ -9,7 +9,7 @@ running agent refuses a role that sets a property its class does not declare.
 ## The hierarchy
 
 ```
-Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, returns, spawnable, param, max_seconds, result_filter; credentials: credentials
+Agent           properties: name, description, use_when, avoid_when, asks_user, runnable, input, output, kind, group, returns, spawnable, param, max_seconds, result_filter; credentials: credentials
   Plain         properties: handler, read_only, no_network
     Connector   properties: endpoint, auth, max_bytes; credentials: auth_token; not: handler
       API       properties: operations, auth_name, auth_user
@@ -109,6 +109,7 @@ A class has everything of the class above it. A kind that drops an inherited gua
 | `input` | skill | yes |  |  |  | what the task must contain, and its format |
 | `output` | skill | yes |  |  |  | the format of the result |
 | `kind` | skill |  | `llm` |  |  | which agent class runs it |
+| `group` | skill |  |  |  |  | the heading it is listed under: find, check, write, data, delegate, other, example |
 | `returns` | skill |  | `text` |  |  | what its result is: text, or json (checked before it is sent; a result that is not JSON fails the task) |
 | `credentials` | credential |  |  | narrow |  | names of extra credentials it holds |
 | `spawnable` | skill |  | `yes` |  |  | no: the planner never picks it |
@@ -211,7 +212,7 @@ Everything of LLM except `mcp`, and:
 | Name | Group | Needed | Default | A skillset role may | Shared | What it is |
 |---|---|---|---|---|---|---|
 | `sites` | setting | yes |  | narrow | yes | * or the domains it may read |
-| `search` | skill |  |  |  |  | brave (a web search) or site (searches the one site the task names), if it may search |
+| `search` | skill |  |  |  |  | brave (a web search, with a key), bing (one without) or site (searches the one site the task names), if it may search |
 | `max_requests` | setting |  | `10` | narrow | yes | web requests one task may make |
 | `endpoint` | setting |  |  | point |  | the https address of the API or site it calls; it then reads that host only |
 | `auth_header` | setting |  |  | point |  | the header its token goes in (default: Authorization: Bearer) |

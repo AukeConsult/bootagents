@@ -1,5 +1,6 @@
 ---
 name: json_check
+group: check
 runnable: bootagents.worker:Worker
 input: a JSON object {"result": the text to check}.
 output: a JSON object {"done": true when the text is valid JSON, "feedback": what is wrong with it}.

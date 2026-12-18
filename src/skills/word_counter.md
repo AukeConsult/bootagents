@@ -1,5 +1,6 @@
 ---
 name: word_counter
+group: write
 runnable: bootagents.worker:Worker
 input: the text to analyse.
 output: a JSON object {"words", "sentences", "longest_word"}.

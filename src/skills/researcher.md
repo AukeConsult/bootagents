@@ -1,5 +1,6 @@
 ---
 name: researcher
+group: find
 runnable: bootagents.worker:Worker
 input: plain text naming the topic and what to find out about it.
 output: plain text of concrete, checkable facts, options and background, with anything uncertain marked; no final recommendation.

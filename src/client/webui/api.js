@@ -49,8 +49,9 @@ export const newSession = (name, skillset) => post('api/session/new', {...(name 
 export const setSessionSkillset = name => post('api/session/skillset', {name});   // only while the session has no task
 export const saveSkillset = sk => post('api/skillsets', sk);
 export const previewSkillset = sk => post('api/skillset-preview', sk);         // {json, md, problems, warnings, status} of what a save would write; saves nothing
+export const getSkillsetTools = sk => post('api/skillset-tools', sk);        // {tools}: what the roles of this form need
 export const importSkillset = text => post('api/skillset-import', {text});     // a JSON or Markdown document -> {skillset, format, reaches, problems}; saves nothing
-export const draftSkillset = description => post('api/skillset-draft', {description});   // {skillset, explanation, notes, problems, warnings, source}: a model's proposal; saves nothing
+export const draftSkillset = (description, skillset) => post('api/skillset-draft', {description, ...(skillset && {skillset})});   // {skillset, explanation, notes, problems, warnings, source}: a model's proposal; saves nothing
 export const skillsetFileUrl = (name, kind, download = true) => `api/skillsets/${encodeURIComponent(name)}/${kind}${download ? '?download=1' : ''}`;   // kind: json | md
 export const skillsetsExportUrl = 'api/skillset-export?download=1';             // every skillset in one JSON document
 export const deleteSkillset = name => post(`api/skillsets/${encodeURIComponent(name)}/delete`, {});

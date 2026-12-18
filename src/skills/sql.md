@@ -1,5 +1,6 @@
 ---
 name: sql
+group: data
 runnable: bootagents.sql_worker:SQLWorker
 input: plain text: what to store, read or change in the database, in words (or as a SQL statement), with the table, the columns and the values; say which column is the key when rows must not be entered twice.
 output: plain text: what was done, with the number of rows read, added, skipped as already there, or changed, and the rows asked for; a file that was asked for (CSV or JSON) is attached to the result.

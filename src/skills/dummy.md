@@ -1,5 +1,6 @@
 ---
 name: dummy
+group: example
 runnable: bootagents.dummy:Dummy
 input: any text.
 output: a JSON object {"echo": the text, "length": its number of characters}.

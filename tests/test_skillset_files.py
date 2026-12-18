@@ -167,7 +167,7 @@ def test_an_import_reads_either_form_and_says_what_it_points_at(client, tmp_path
 
 
 @pytest.mark.parametrize("method, path", [("get", "/api/skillsets/default/json"), ("get", "/api/skillsets/default/md"), ("get", "/api/skillset-export"),
-                                          ("post", "/api/skillset-preview"), ("post", "/api/skillset-import"), ("post", "/api/skillset-draft")])
+                                          ("post", "/api/skillset-preview"), ("post", "/api/skillset-tools"), ("post", "/api/skillset-import"), ("post", "/api/skillset-draft")])
 def test_the_new_routes_are_only_for_this_page(client, method, path):
     kw = {"json": {"name": "x", "text": "x", "description": "x"}} if method == "post" else {}
     assert getattr(client, method)(path, headers={"Origin": "http://evil.example"}, **kw).status_code == 403
@@ -179,7 +179,7 @@ def test_the_new_routes_are_only_for_this_page(client, method, path):
 def test_the_skillset_pages_are_split_into_editor_saved_list_and_run():
     page = TestClient(monitor.app, base_url=LOCAL)
     html, js = page.get("/skillsets").text, page.get("/static/skillsets.js").text
-    assert 'id="skdraftbody"' in html and 'id="skform"' in html and 'id="skuse"' in html and 'id="sklist"' not in html      # a clean page: suggest, edit, use
+    assert 'id="skdraftbody"' in html and 'id="skform"' in html and 'id="skbar"' in html and 'id="sklist"' not in html      # a clean page: the bar, the draft, the form
     for needle in ("Apply to form", "Import a file", "Suggest a skillset", "'json'", "'md'", "?skillset="):
         assert needle in js
     saved = page.get("/saved-skillsets").text
@@ -301,3 +301,24 @@ def test_a_file_saved_with_a_byte_order_mark_is_read(tmp_path):
     """Windows PowerShell's Set-Content -Encoding utf8 and some editors start a file with a BOM."""
     (folder(tmp_path) / "bom.json").write_bytes(b"\xef\xbb\xbf" + ss.dump_json(ss.Skillset(name="bom", description="d")).encode("utf-8"))
     assert ss.get("bom").description == "d"
+
+
+def test_tools_can_follow_the_roles(client):
+    form = {"name": "follows", "roles": ["archivist"], "tools": "roles"}
+    assert client.post("/api/skillset-tools", json=form).json()["tools"] == ["attach_file", "note_add", "note_list", "note_search", "note_update"]
+    preview = client.post("/api/skillset-preview", json=form).json()
+    assert json.loads(preview["json"])["tools"] == ["attach_file", "note_add", "note_list", "note_search", "note_update"]
+    every = client.post("/api/skillset-preview", json={"name": "every", "tools": "roles"}).json()
+    assert json.loads(every["json"]).get("tools") is None          # every role: every tool
+
+
+def test_the_model_changes_only_the_fields_it_gives(client, monkeypatch):
+    seen = ask_model(monkeypatch, {"roles": ["critic", "web_reader"], "explanation": "added the reader"})
+    form = {"name": "keep", "description": "d", "roles": ["critic"], "tools": ["note_list"], "text": "Cite.", "max_depth": 1}
+    r = client.post("/api/skillset-draft", json={"description": "add a web reader", "skillset": form}).json()
+    sk = r["skillset"]
+    assert sk["name"] == "keep" and sk["text"] == "Cite." and sk["max_depth"] == 1
+    assert sk["roles"] == ["critic", "web_reader"] and sk["tools"] == ["note_list", "web_fetch", "web_tables"]
+    assert any(c.startswith("roles: added web_reader") for c in r["changes"])
+    assert "add a web reader" in seen[0]["prompt"] and '"text": "Cite."' in seen[0]["prompt"]
+

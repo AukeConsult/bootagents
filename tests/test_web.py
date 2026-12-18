@@ -410,7 +410,7 @@ def test_the_web_skills_describe_what_they_may_read_and_search(brave_role):
 
 def test_a_web_skill_is_checked_when_it_is_read():
     for extra, message in [("", "sites must be"), ("sites: http://a.com\n", "must be a domain name"),
-                           ("sites: a.com\nsearch: bing\n", "search must be one of brave"),
+                           ("sites: a.com\nsearch: yahoo\n", "search must be one of brave"),
                            ("sites: a.com\nmax_requests: 0\n", "max_requests must be a number from 1 to 50"),
                            ("sites: a.com\nmax_requests: 51\n", "max_requests must be a number from 1 to 50")]:
         with pytest.raises(ValueError, match=message):
@@ -519,3 +519,16 @@ def test_a_refusal_tells_the_model_and_the_person_what_to_do(monkeypatch):
     fetcher = web.Fetcher(("*",), httpx.MockTransport(handler), lambda h, p: ["93.184.216.34"], 0, lambda s: None)
     out = web.make_tools(fetcher)["web_fetch"].fn(url="https://example.org/page")
     assert out["status"] == 403 and web.CONTACT_ENV in out["note"] and seen[-1] == web.USER_AGENT
+
+
+def test_bing_needs_no_key_and_answers_with_the_hits_of_the_feed():
+    feed = ("<?xml version='1.0'?><rss version='2.0'><channel><item><title>The Paper</title><link>https://paper.example/</link>"
+            "<description>News &amp;amp; more</description></item></channel></rss>")
+    def handler(request):
+        assert request.url.host == "www.bing.com" and request.url.params["format"] == "rss"
+        return httpx.Response(200, text=feed if request.url.params["q"] == "news" else "<html/>")
+    search = web.make_tools(Net().fetcher(), "bing", httpx.MockTransport(handler))["web_search"]
+    assert search.credentials == ()
+    assert search.fn("news")["results"] == [{"title": "The Paper", "url": "https://paper.example/", "snippet": "News & more"}]
+    with pytest.raises(web.WebError):
+        search.fn("refused")

@@ -281,7 +281,6 @@ def skillset_warnings(rules) -> list[str]:
     """What a skillset takes away from the roles it allows, for the page that edits it: a refused credential a role cannot work
     without, and tools a role is built on."""
     import skills
-    from functions import sql, web
     out = []
     for s in skills.load().values():
         if not s.spawnable or not rules.allows_role(s.name):
@@ -289,21 +288,11 @@ def skillset_warnings(rules) -> list[str]:
         for n in (params.target(s, slot) for slot in required_credentials(s) if slot != refs.MODEL_KEY):
             if not rules.allows_credential(n):
                 out.append(f"{s.name} needs the credential {n}, which this skillset does not allow: the role cannot work under it")
-        listed = set(s.tools)
-        if s.mcp:
-            from functions import mcp_tools
-            listed |= set(mcp_tools.names(s.mcp))
-        if s.kind == "sql":
-            listed |= set(sql.TOOL_NAMES)
-        if s.kind == "web":
-            listed |= set(web.SITE_TOOLS) if s.search == "site" else {"web_fetch", "web_tables"} | ({"web_search"} if s.search else set())
-        if s.keep_tools is not None:
-            listed &= set(s.keep_tools)
         if s.based_on:                                   # a role the skillset itself points somewhere: say when its token or
             for n in (params.target(s, slot) for slot in skills.own_credentials(s) if slot != refs.MODEL_KEY):   # not handed down
                 if not rules.allows_credential(n) and n not in (params.target(s, x) for x in required_credentials(s)):
                     out.append(f"{s.name} uses the credential {n}, which this skillset does not allow")
-        refused = sorted(t for t in listed if not rules.allows_tool(t))
+        refused = sorted(t for t in skills.role_tools(s) if not rules.allows_tool(t))
         if refused:
             denied = [t for t in refused if t in rules.deny_tools]
             why = ("refused by it, under Refused tools" if len(denied) == len(refused)

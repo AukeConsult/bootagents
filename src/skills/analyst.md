@@ -1,5 +1,6 @@
 ---
 name: analyst
+group: check
 runnable: bootagents.worker:Worker
 input: plain text naming the options to compare and the goal or constraints that matter, with the known facts included.
 output: plain text: the criteria used, the trade-offs, then a clear recommendation with its main reason.

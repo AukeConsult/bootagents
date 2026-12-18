@@ -26,15 +26,14 @@ function updateTargets() {
 function updateBanner() {
   const mode = $('mode'), llm = agents.filter(a => topLevel(a) && a.kind !== 'plain' && typeof a.live === 'boolean');
   const off = llm.filter(a => !a.live);
-  if (off.length) {
-    mode.className = 'off';
-    mode.textContent = `OFFLINE stand-in: ${off.map(a => a.name).join(', ')} reply with canned text, not real answers. Set LLM_KEY in .env and restart the server to use Claude.`;
+  const show = (kind, text, title) => { mode.className = kind; mode.textContent = text; mode.title = title; };
+  if (off.length) {                             // the header is narrow: what to do about it is in the tooltip
+    show('off', 'OFFLINE stand-in: canned replies',
+         `${off.map(a => a.name).join(', ')} reply with canned text, not real answers. Set LLM_KEY in .env and restart the server to use Claude.`);
   } else if (llm.length) {
-    mode.className = 'on';
-    mode.textContent = `LIVE Claude · ${llm[0].model}`;
+    show('on', `LIVE Claude · ${llm[0].model}`, 'the agents answer with this model');
   } else {
-    mode.className = '';
-    mode.textContent = '';
+    show('', '', '');
   }
 }
 

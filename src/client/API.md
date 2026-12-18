@@ -127,12 +127,14 @@ Errors: 400 (the role breaks a rule), 404 (no such role), 409 (it cannot be dele
 | Call | `api.js` | Body | Answer |
 |---|---|---|---|
 | `GET /api/skillsets` | `getSkillsets` | | `[{name, description, builtin, summary, error, stored_as}]` |
-| `GET /api/skillset-options` | `getSkillsetOptions` | | roles, tools (`tool_info`: what each does), credentials, shared values and limits for the form |
+| `GET /api/skillset-options` | `getSkillsetOptions` | | roles (each with `group`, `marks`, `needs`, `tools`), `catalog_groups`, tools (`tool_info`: what each does, with `group` and `marks`; `tool_groups`), credentials, shared values and limits for the form |
 | `GET /api/skillsets/{name}` | `getSkillset` | | the data form, plus `builtin`, `file`, `json`, `md`, `warnings`, `status` |
 | `POST /api/skillsets` | `saveSkillset` | the data form | `{name, warnings, status}` |
+| `POST /api/skillset-tools` | `getSkillsetTools` | the data form | `{tools}`: what its roles need; saves nothing. `save` and `preview` also take `tools: "roles"` for that list |
 | `POST /api/skillset-preview` | `previewSkillset` | the data form | `{json, md, problems, warnings, status}`; saves nothing |
 | `POST /api/skillset-import` | `importSkillset` | `{text}`, at most 200,000 characters | `{skillset, format, reaches, problems}`; saves nothing |
 | `POST /api/skillset-draft` | `draftSkillset` | `{description}` | `{skillset, explanation, notes, problems, warnings, source, tokens}`; saves nothing |
+| `POST /api/skillset-draft` with `skillset` | `draftSkillset` | `{description, skillset}` | that skillset changed as the description says: `{skillset, changes, explanation, notes, problems, warnings, source}`; saves nothing |
 | `GET /api/skillsets/{name}/json`, `/md` | `skillsetFileUrl` | | the document; `?download=1` saves it |
 | `GET /api/skillset-export` | `skillsetsExportUrl` | | every skillset of your own in one JSON document |
 | `POST /api/skillsets/{name}/delete` | `deleteSkillset` | `{}` | `{ok}` |
